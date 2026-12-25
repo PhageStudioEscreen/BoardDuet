@@ -10,8 +10,8 @@ from urllib.request import Request, urlopen
 from boardduet.core import ROOT, Fault, require
 
 VERSION = (ROOT / "VERSION").read_text("ascii").strip()
-RELEASES = "https://github.com/Egahp/BoardDuet/releases"
-LATEST = "https://api.github.com/repos/Egahp/BoardDuet/releases/latest"
+RELEASES = "https://github.com/PhageStudioEscreen/BoardDuet/releases"
+LATEST = "https://api.github.com/repos/PhageStudioEscreen/BoardDuet/releases/latest"
 
 
 def version_tuple(value):

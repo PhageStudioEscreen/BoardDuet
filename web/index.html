@@ -2,12 +2,13 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>BoardDuet · 设备调试工作台</title>
+<title>BoardDuet · PGS escreen 191</title>
+<link rel="icon" href="/boardduet.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/app.css"><script src="/app.js" defer></script><script src="/workstation.js" defer></script>
 </head>
 <body class="locked">
 <header><div class="wrap bar">
-  <div class="brand"><svg viewBox="0 0 36 36" width="36" height="36" fill="none" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#087e71"/><path d="M6 18h6l3-9 6 18 3-9h6" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>BoardDuet</div>
+  <div class="brand"><img src="/boardduet.svg" width="36" height="36" alt="">BoardDuet</div>
   <span class="divider"></span><span id="subtitle" class="subtitle" hidden>远端工作台</span>
   <select id="station" aria-label="设备来源" hidden><option value="">本机直连</option></select>
   <span class="spacer"></span><span id="online" class="status">连接中</span><span class="divider"></span>
@@ -71,7 +72,7 @@
         <button class="tab" id="jobsTab" data-i="list">任务记录 <span id="count">0</span></button>
       </div>
       <div id="flash">
-        <div class="seg"><button id="rockusb" class="selected">Rockchip</button><button id="fastboot">Fastboot</button></div>
+        <div class="seg"><button id="rockusb" class="selected">Rockchip · 主用</button><button id="fastboot">Fastboot · 兼容</button></div>
         <div class="row"><label for="inputMode">固件来源</label><select id="inputMode">
           <option value="folder">本机目录</option><option value="files">选择镜像文件</option><option value="build">构建清单</option><option value="cache">缓存摘要</option></select>
         </div>
@@ -116,6 +117,9 @@
 <form id="configForm">
   <div class="title"><h2>设备设置</h2><button type="button" class="icon" data-i="x" data-close></button></div>
   <div class="body">
+    <div class="boardProfile"><strong>PGS escreen 191</strong><span>RK3506 · eMMC</span>
+      <p>运行时使用 ADB，升级使用 Rockusb。229 暂未适配，板卡别名不改变硬件档案。</p>
+    </div>
     <div class="row"><p>选择实际接线的同一块板。不同模式可分别检测并保存绑定。</p><button id="rescan" type="button" data-i="refresh">重新检测</button></div>
     <div class="grid">
       <label>板卡别名<input name="board" required pattern="[A-Za-z0-9_\-]+"></label>
@@ -138,8 +142,9 @@
     <label id="sourceLabel">固件目录 · 接板电脑上的路径<input name="source" placeholder="如 /Volumes/SDK/rockdev 或 D:\rockdev"></label>
     <details id="toolDetails"><summary>设备工具与路径</summary>
       <div class="stack"><div id="toolList"></div>
+      <div id="usbSupport" class="stack" hidden></div>
       <label>Android Platform Tools 目录<input name="platform_tools" placeholder="留空自动检测；仅使用可信官方工具"></label>
-      <p>已内置 Fastboot。使用外部版本时填写同时含 adb 和 fastboot 的目录。<a target="_blank" rel="noreferrer" href="https://developer.android.com/tools/releases/platform-tools">获取官方工具</a></p>
+      <p>已内置 ADB 和 Fastboot。使用外部版本时填写同时含 adb 和 fastboot 的目录。<a target="_blank" rel="noreferrer" href="https://developer.android.com/tools/releases/platform-tools">获取官方工具</a></p>
       <label>Rockchip 工具目录<input name="rockchip_tools" placeholder="包含 upgrade_tool 的目录，留空自动检测"></label>
       <p>已内置 Rockchip 升级工具。留空使用内置版本。</p>
       </div>
@@ -148,7 +153,7 @@
       <summary>软件更新 · <span id="appVersion"></span><span id="newVersion"></span></summary>
       <div class="stack">
         <div class="row"><button id="checkUpdate" type="button">检查更新</button>
-          <a href="https://github.com/Egahp/BoardDuet/releases" target="_blank" rel="noreferrer">GitHub 发布页</a></div>
+          <a href="https://github.com/PhageStudioEscreen/BoardDuet/releases" target="_blank" rel="noreferrer">GitHub 发布页</a></div>
         <label class="check"><input type="checkbox" id="autoUpdate">每天自动检查 GitHub 正式版（仅提醒）</label>
         <p id="updateStatus" role="status" hidden></p>
         <div class="stack" id="updateLinks" hidden></div>
@@ -229,11 +234,11 @@
         <label class="check"><input id="control" type="checkbox">交互控制（串口、ADB、文件传输和重启）</label>
         <p>交互控制可以修改设备数据。只需自动烧录时，不必开启交互。</p>
         <div class="grid">
-          <label>自动烧录分区<input id="allowed" placeholder="如 boot,uboot"></label>
+          <label>自动烧录分区<input id="allowed" placeholder="boot 或 boot,rootfs"></label>
           <label>授权时长<select id="minutes"><option value="30">30 分钟</option><option value="120">2 小时</option><option value="480">8 小时</option></select></label>
         </div>
         <p id="expires"></p>
-        <p>整包、擦除和 userdata 必须由本机确认。更改设备绑定或新配对会清除授权。</p>
+        <p>仅 boot、rootfs 可限时授权；引导链、分区表、整包、擦除和其他分区须由接板端确认。更改设备绑定或新配对会清除授权。</p>
         <div class="row"><button id="readonly" type="button">恢复只读</button><span class="spacer"></span><button class="primary">保存授权</button></div>
       </form>
     </details>

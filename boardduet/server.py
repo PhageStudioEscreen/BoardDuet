@@ -14,13 +14,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from boardduet.agent_link import Link
 from boardduet.backend import Backend
-from boardduet.core import ROOT, Fault, atomic_json, instance_lock, require
+from boardduet.core import ROOT, TOOL_DIRS, USB_SUPPORT, Fault, atomic_json, instance_lock, require
 from boardduet.pairing import profile
 from boardduet.stations import Stations
 from boardduet.updates import VERSION, check_update
 from boardduet.web_auth import WebAuth
 
 WEB_FILES = {
+    "/boardduet.svg": "image/svg+xml",
     "/workstation.js": "text/javascript", "/": "text/html", "/app.js": "text/javascript", "/app.css": "text/css",
     "/vendor/xterm.mjs": "text/javascript", "/vendor/addon-fit.mjs": "text/javascript",
     "/vendor/xterm.css": "text/css",
@@ -114,9 +115,11 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass  # Requests and credentials do not belong in the audit stream.
 
-    def send_content(self, data, mime="application/json", code=200):
+    def send_content(self, data, mime="application/json", code=200, attachment=None):
         self.send_response(code)
-        self.send_header("Content-Type", mime + "; charset=utf-8")
+        if attachment:
+            self.send_header("Content-Disposition", f'attachment; filename="{attachment}"')
+        self.send_header("Content-Type", mime if attachment else mime + "; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -243,6 +246,7 @@ class Handler(BaseHTTPRequestHandler):
         if not unlock and (self.path != "/v1" or not self.authorized()):
             return self.send_content(b'{"v":1,"ok":false,"code":"UNAUTHORIZED","error":"Access denied"}', code=403)
         response = {"v": 1}
+        stop_after_reply = False
         try:
             n = int(self.headers.get("Content-Length", 0))
             require(0 < n <= (32768 if unlock else 1024**2), "BAD_SIZE", "请求超出范围")
@@ -262,6 +266,11 @@ class Handler(BaseHTTPRequestHandler):
                 result = {}
             elif self.server.auth and action == "ui.update" and not station and self.local_origin():
                 result = check_update()
+            elif self.server.auth and action == "ui.usb" and not station and self.local_origin():
+                name = p.get("name")
+                require(name in USB_SUPPORT.get(sys.platform, ()), "BAD_TOOL", "未知的 USB 支持文件")
+                path = ROOT / "tools" / TOOL_DIRS[sys.platform] / name
+                return self.send_content(path.read_bytes(), "application/octet-stream", attachment=name)
             elif self.server.station_rpc:
                 result = self.server.station_rpc.rpc(self.headers["Authorization"][7:], action, p, session,
                                                      self.server.closing)
@@ -279,12 +288,14 @@ class Handler(BaseHTTPRequestHandler):
             elif body["action"] == "service.stop" and not self.server.remote:
                 with backend.exclusive():
                     backend.stopping = True
-                    threading.Thread(target=self.server.shutdown, daemon=True).start()
+                    stop_after_reply = True
                 result = {"stopping": True}
             else:
                 result = backend.dispatch(body["action"], p, self.server.remote, body.get("session", "cli"))
             if not unlock and body["action"] == "doctor":
                 result["web_terminal"] = True
+                if self.server.auth and not station:
+                    result["usb_support"] = USB_SUPPORT.get(sys.platform, ())
                 result["remote_enabled"] = bool(getattr(self.server, "bridge", self.server.remote))
                 if self.server.link and not station:
                     result["link"] = self.server.link.status()
@@ -297,6 +308,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_content(json.dumps(response, ensure_ascii=False).encode())
         except OSError:
             pass
+        finally:
+            # Request handlers run on daemon threads: finish the HTTP reply
+            # before the main serve_forever loop is allowed to exit.
+            if stop_after_reply:
+                self.server.shutdown()
 
 
 def serve(state, port, bridge, browser, listen="127.0.0.1"):

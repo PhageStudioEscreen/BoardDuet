@@ -15,7 +15,7 @@
 | [packaging/](./packaging/) | 操作系统安装资源，例如 Linux 桌面入口。 |
 | [docs/](./docs/) | 用户操作、Agent 命令、旧版 GUI 和设计记录。 |
 | [legacy/](./legacy/) | Windows Tk 回退工具，不参与独立桌面版构建。 |
-| [tools/](./tools/) | 按平台隔离的 Fastboot、Rockchip 烧录工具和随附声明；打包前检查摘要。 |
+| [tools/](./tools/) | 按平台隔离的 ADB、Fastboot、Rockchip 工具、USB 支持文件和随附声明；打包前检查摘要。 |
 | [licenses/](./licenses/) | 需额外随包分发的第三方许可。 |
 
 `dist/` 是本地构建输出，不提交。运行状态默认保存在用户目录 `~/.rkctl`，不要放进源码或分发包。新增运行模块或资源时，同步检查[兼容包白名单](./scripts/build_packages.py)和[独立版资源收集](./scripts/build_native.py)。
@@ -47,12 +47,13 @@ python -m pip install --only-binary=:all: -r requirements-build.txt
 python -m scripts.build_native
 ```
 
-[打包脚本](./scripts/build_native.py)将 Web 资源、远端单文件客户端、运行环境和许可声明打包，使用临时状态目录与随机端口启动成品，验证页面、版本、诊断和退出。产物写入 `dist/native/`，Linux 有 dpkg-deb 时额外生成 DEB。独立版仅内置当前平台的 Fastboot 和 Rockchip 烧录工具，不包含固件或账户数据。构建依赖和 Python 的许可证位于程序资源的 `licenses/` 下。
+[打包脚本](./scripts/build_native.py)将 Web 资源、远端单文件客户端、运行环境和许可声明打包，使用临时状态目录与随机端口启动成品，验证页面、版本、诊断和退出。产物写入 `dist/native/`，Linux 有 dpkg-deb 时额外生成 DEB。独立版仅内置当前平台的 ADB、Fastboot、Rockchip 工具及 USB 支持文件，不包含固件或账户数据。构建依赖和 Python 的许可证位于程序资源的 `licenses/` 下。
 
 [桌面构建工作流](./.github/workflows/release.yml)支持两种入口：
 
-- **试构建**：Actions → Desktop packages → Run workflow。版本来自 [VERSION](./VERSION)，只生成 Actions artifacts，不创建 Release。私有仓库的运行会消耗 Actions 用量。
-- **正式发布**：从包含该工作流的提交在 GitHub 网页创建并发布 `vX.Y.Z` 格式的正式 Release。仅推送 tag 或发布预览版不触发。工作流将 tag 写入成品，Windows x64、macOS Intel / Apple 芯片、Linux x86_64 四个任务并行；都成功后才上传五个附件，最后上传 `SHA256SUMS` 供客户端判断是否已就绪。更新 [VERSION](./VERSION) 可使源码版显示相同版本。
+- **试构建**：Actions → Desktop packages → Run workflow。版本来自 [VERSION](./VERSION)，默认不勾选 preview，只生成 Actions artifacts，不创建 Release。私有仓库的运行会消耗 Actions 用量。
+- **验收预览版**：在 main 分支手动运行同一工作流并明确勾选 preview。使用 VERSION 中未占用的 0.x.y 版本号，四个构建全部通过后才创建对应提交的 GitHub Pre-release，附五个安装包、rkctl-remote.zip 和 SHA256SUMS。正式版更新检查不推送预览版。
+- **正式发布**：从包含该工作流的提交在 GitHub 网页创建并发布 `vX.Y.Z` 格式的正式 Release。单独推送 tag 不触发；手动发布 GitHub Release（含预览）会触发附件构建。工作流将 tag 写入成品，Windows x64、macOS Intel / Apple 芯片、Linux x86_64 四个任务并行；都成功后才上传五个桌面附件和 Agent 包，最后上传 `SHA256SUMS` 供客户端判断是否已就绪。更新 [VERSION](./VERSION) 可使源码版显示相同版本。
 
 当前流程需要允许发布后添加附件。若仓库启用不可变发行版，请先通过试构建获取附件，上传到草稿后再发布，并调整自动上传步骤。不要给应用分发 GitHub 令牌。更换签名方案后要对签名后的最终文件重新计算校验和。
 
@@ -60,7 +61,7 @@ python -m scripts.build_native
 
 1. 从干净的检出构建，使用 `python -m scripts.build_packages`。已有可信 wheel 缓存时可改用 `python -m scripts.build_packages --wheels dist/wheels`。生成 DEB 需要 `dpkg-deb`。
 2. 检查 `dist/release/SHA256SUMS`。在该目录运行 `sha256sum -c SHA256SUMS`。校验和用于检测文件变化，不代替发布者身份认证。
-3. 核对许可证和[第三方声明](./THIRD_PARTY_NOTICES.md)，检查压缩包、DEB 和 Git 历史，仅纳入已核对授权和摘要的工具，不发布整个 SDK、USB 驱动、私人配置、日志、密钥或固件。只使用本次清单列出的产物。
+3. 核对许可证和[第三方声明](./THIRD_PARTY_NOTICES.md)，检查压缩包、DEB 和 Git 历史，仅纳入已核对授权和摘要的工具，不发布整个 SDK、白名单之外的驱动、私人配置、日志、密钥或固件。只使用本次清单列出的产物。
 4. 在目标平台验证启动、登录、退出及无工具时的提示。实板写入仅在获准的测试板上进行，并事先准备恢复手段。
 
 提交改动时描述目的、测试环境和已知限制。请确保有权贡献代码；第三方代码需标明来源与授权，不要用项目 MIT 声明替换上游版权信息。

@@ -1,12 +1,14 @@
 """Release boundary checks: no network, devices, SDK or native build tools needed."""
 import hashlib
+import shutil
+import struct
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from boardduet.core import ROOT, TOOL_DIRS, tool_paths
+from boardduet.core import ROOT, TOOL_DIRS, tool_paths, windows_adb_cache
 from scripts import build_packages as packages
 
 
@@ -30,12 +32,61 @@ class Distribution(unittest.TestCase):
                 suffix = ".exe" if system == "win32" else ""
                 bundled = ROOT / "tools" / directory
                 paths = tool_paths(system=system)
+                self.assertEqual(paths["adb"], bundled / ("adb" + suffix))
                 self.assertEqual(paths["fastboot"], bundled / ("fastboot" + suffix))
                 self.assertEqual(paths["rockusb"], bundled / ("upgrade_tool" + suffix))
                 custom = ROOT / "alternate"
                 explicit = tool_paths(str(custom), system=system, rockchip_tools=str(custom))
+                self.assertEqual(explicit["adb"].parent, custom)
                 self.assertEqual(explicit["fastboot"].parent, custom)
                 self.assertEqual(explicit["rockusb"].parent, custom)
+
+    def test_macos_universal_tools(self):
+        # Mach-O fat_header and fat_arch are big-endian. Check both slices
+        # even on a Linux builder, before PyInstaller thins them for the app.
+        for name in ("adb", "fastboot", "upgrade_tool"):
+            with self.subTest(name=name):
+                data = (ROOT / "tools/macos" / name).read_bytes()
+                self.assertEqual(struct.unpack_from(">II", data), (0xCAFEBABE, 2))
+                arches = set()
+                for index in range(2):
+                    cpu, _, offset, size, _ = struct.unpack_from(">5I", data, 8 + index * 20)
+                    arches.add(cpu)
+                    self.assertLessEqual(offset + size, len(data))
+                    self.assertEqual(struct.unpack_from("<II", data, offset), (0xFEEDFACF, cpu))
+                    if name == "upgrade_tool":
+                        self.assertIn(b"v2.44", data[offset:offset + size])
+                self.assertEqual(arches, {0x01000007, 0x0100000C})  # x86_64, arm64
+
+    def test_frozen_windows_adb_outlives_extraction(self):
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder)
+            source = ROOT / "tools/windows"
+            adb = windows_adb_cache(source, state)
+            self.assertTrue(adb.is_relative_to(state))
+            self.assertEqual(adb.read_bytes(), (source / "adb.exe").read_bytes())
+            self.assertEqual({p.name for p in adb.parent.iterdir()},
+                             {"adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll"})
+            dll = adb.with_name("AdbWinApi.dll")
+            dll.write_bytes(b"changed")
+            with patch("boardduet.core.shutil.copyfile", wraps=shutil.copyfile) as copy:
+                self.assertEqual(windows_adb_cache(source, state), adb)
+                self.assertEqual(copy.call_count, 1)
+            self.assertEqual(dll.read_bytes(), (source / dll.name).read_bytes())
+
+    def test_usb_support_files(self):
+        windows = ROOT / "tools/windows"
+        with ZipFile(windows / "DriverAssitant_v5.13.zip") as z:
+            self.assertIsNone(z.testzip())
+            self.assertIn("DriverAssitant_v5.13/DriverInstall.exe", z.namelist())
+            self.assertIn("DriverAssitant_v5.13/Driver/x64/win10/rockusb.inf", z.namelist())
+        with ZipFile(windows / "usb_driver_r13-windows.zip") as z:
+            self.assertIsNone(z.testzip())
+            self.assertIn("usb_driver/android_winusb.inf", z.namelist())
+        with tempfile.TemporaryDirectory() as folder:
+            packages.install_linux_resources(Path(folder))
+            rule = Path(folder) / "lib/udev/rules.d/70-boardduet.rules"
+            self.assertEqual(rule.read_bytes(), (ROOT / "tools/linux-x86_64/70-boardduet.rules").read_bytes())
 
     def test_changed_tool_is_rejected(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -43,7 +94,7 @@ class Distribution(unittest.TestCase):
             for name in packages.tool_files("linux"):
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / name).write_bytes((ROOT / name).read_bytes())
-            (root / "tools/linux-x86_64/fastboot").write_bytes(b"changed")
+            (root / "tools/linux-x86_64/adb").write_bytes(b"changed")
             with patch.object(packages, "ROOT", root), self.assertRaisesRegex(ValueError, "checksums"):
                 packages.tool_files("linux")
 
@@ -64,7 +115,7 @@ class Distribution(unittest.TestCase):
                     files = set(z.namelist())
                     self.assertEqual(z.read("LICENSE"), (packages.ROOT / "LICENSE").read_bytes())
                     if name == "rkctl-remote.zip":
-                        self.assertEqual(files, {"rkctl-remote", "AGENT_GUIDE.md", "LICENSE"})
+                        self.assertEqual(files, {"rkctl-remote", "AGENT_GUIDE.md", "boardduet/SKILL.md", "LICENSE"})
                         continue
                     self.assertTrue({"THIRD_PARTY_NOTICES.md", "SECURITY.md", "boardduet/web_auth.py",
                                      "web/vendor/xterm.LICENSE", "web/vendor/addon-fit.LICENSE",

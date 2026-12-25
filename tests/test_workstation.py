@@ -18,7 +18,7 @@ import asyncssh
 from boardduet.agent_link import Link, settings
 from boardduet.backend import Backend
 from boardduet.core import Fault, commands, instance_lock, rock_targets, tool_paths
-from boardduet.server import Listener
+from boardduet.server import Handler, Listener
 from rkctl import reopen
 from rkctl_remote import Client
 from tests.fakes import PARAMETER, FakeTools
@@ -238,6 +238,40 @@ class Workstation(unittest.TestCase):
         with Listener(self.b, port) as restarted:
             self.assertEqual(restarted.server_port, port)
 
+    def test_stop_sends_reply_before_shutdown(self):
+        sent = threading.Event()
+        send = Handler.send_content
+        stopped = threading.Event()
+        observed = []
+
+        def reply(handler, *args, **kwargs):
+            send(handler, *args, **kwargs)
+            sent.set()
+
+        with listener(self.b) as server:
+            shutdown = server.shutdown
+
+            def stop():
+                observed.append(sent.is_set())
+                stopped.set()
+                shutdown()
+
+            with patch.object(Handler, "send_content", reply), patch.object(server, "shutdown", stop):
+                client = Client(dict(port=server.server_port, token=server.secret), True)
+                self.assertEqual(client.call("service.stop")["result"], {"stopping": True})
+                self.assertTrue(stopped.wait(2))
+            self.assertEqual(observed, [True])
+
+    def test_usb_download_requires_login_and_allowlist(self):
+        with listener(self.b) as server:
+            port = server.server_port
+            self.assertFalse(request(port, "ui.usb", params={"name": "70-boardduet.rules"})["ok"])
+            password = secrets.token_urlsafe(18)
+            token = server.auth.unlock("test", dict(password=password, confirm=password, setup=True))
+            for name in ("adb", "../../VERSION", "SHA256SUMS"):
+                result = request(port, "ui.usb", token, params={"name": name})
+                self.assertEqual(result["code"], "BAD_TOOL")
+
     def test_update_check_needs_a_management_session(self):
         with listener(self.b) as server, patch("boardduet.server.check_update", return_value={"newer": False}) as check:
             self.assertFalse(request(server.server_port, "ui.update")["ok"])
@@ -312,7 +346,7 @@ class Workstation(unittest.TestCase):
         self.b.configure(dict(agent_control=True, minutes=30))
         self.b.term.device = object()
         self.b.term.acquire("Agent/old")
-        key = self.b.dispatch("artifact.browser", {"board": "bench-1", "size": 3}, True, "old")["upload"]
+        key = self.b.dispatch("artifact.browser", {"board": "escreen-191", "size": 3}, True, "old")["upload"]
         self.b.configure(dict(agent_control=False, minutes=0))
         self.assertNotIn(key, self.b.storage.uploads)
         self.assertFalse(self.b.term.state()["owner"])
@@ -361,7 +395,7 @@ class DeviceStations(SSHFixture):
         self.assertEqual((await run("adb.shell", args=["uname", "-r"]))["text"], "6.1.test\n")
         self.assertEqual((await run("devices.list"))["fastboot"][0]["id"], "FB1")
         other = await asyncio.to_thread(server.stations.route, reverse, "config.get", {}, "test")
-        self.assertEqual(other["board"], "bench-1")
+        self.assertEqual(other["board"], "escreen-191")
         self.assertEqual(other["source"], self.server_board.cfg["source"])
         self.assertNotIn("agent_control", other)
         for action in ("service.stop", "station.attach", "link.revoke", "serial.takeover", "config.set"):
@@ -396,7 +430,7 @@ class DeviceStations(SSHFixture):
 
         async def run(action, **params):
             return await asyncio.to_thread(server.stations.route, target, action,
-                                           dict(board="bench-1", **params), "qa")
+                                           dict(board="escreen-191", **params), "qa")
 
         layout = await run("flash.scan", mode="rockusb")
         plan = await run("flash.plan", mode="rockusb", parts=["boot"],
@@ -422,8 +456,8 @@ class DeviceStations(SSHFixture):
         await self.wait("online")
         target = server.stations.status()["devices"][0]["id"]
         self.b.term.device = object()
-        await asyncio.to_thread(server.stations.route, target, "serial.claim", {"board":"bench-1"}, "tab")
-        await asyncio.to_thread(server.stations.route, target, "artifact.browser", {"board":"bench-1","size":2}, "tab")
+        await asyncio.to_thread(server.stations.route, target, "serial.claim", {"board":"escreen-191"}, "tab")
+        await asyncio.to_thread(server.stations.route, target, "artifact.browser", {"board":"escreen-191","size":2}, "tab")
         self.assertTrue(self.b.term.state()["owner"].startswith("远程/"))
         self.assertTrue(self.b.storage.uploads)
         self.link.dispatch("station.disconnect", {})

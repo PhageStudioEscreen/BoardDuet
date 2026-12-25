@@ -50,6 +50,11 @@ FB_PART_SPECS = [
 FB_DEFAULT_ON = {p[0] for p in FB_PART_SPECS}
 FB_KEY = {p[0]: p for p in FB_PART_SPECS}
 DEFAULT_PARTITIONS = frozenset(("boot", "rootfs"))
+# PGS escreen 191 eMMC, RK3506 SDK parameter-escreen-191-emmc.txt (512-byte sectors).
+ESCREEN_191 = {"model": "PGS escreen 191", "soc": "RK3506", "storage": "eMMC",
+               "capacities": {"uboot": 0x2000 * 512, "boot": 0x6000 * 512, "rootfs": 0x300000 * 512}}
+ESCREEN_LAYOUT = ("0x00002000@0x00002000(uboot),0x00006000@0x00004000(boot),"
+                  "0x00300000@0x0000a000(rootfs),-@0x0030a000(userdata:grow)")
 
 
 class Fault(Exception):
@@ -107,6 +112,13 @@ def instance_lock():
 TOOL_DIRS = {"win32": "windows", "darwin": "macos", "linux": "linux-x86_64"}
 
 
+# Only these inert attachments are offered for manual installation in the local UI.
+USB_SUPPORT = {
+    "win32": ("DriverAssitant_v5.13.zip", "usb_driver_r13-windows.zip"),
+    "linux": ("70-boardduet.rules",),
+}
+
+
 def tool_paths(platform_tools="", system=sys.platform, root=ROOT, *, rockchip_tools=""):
     """Prefer explicit settings, then the platform bundle, legacy locations, SDK and PATH."""
     windows = system == "win32"
@@ -124,7 +136,7 @@ def tool_paths(platform_tools="", system=sys.platform, root=ROOT, *, rockchip_to
             result[mode] = Path(configured) / name
             continue
         dirs = [root / "Android" if windows and mode == "adb" else root]
-        if mode in ("fastboot", "rockusb") and system in TOOL_DIRS:
+        if system in TOOL_DIRS:
             dirs.insert(0, root / "tools" / TOOL_DIRS[system])
         if mode != "rockusb":
             dirs.extend([root / "platform-tools", sdk / "platform-tools"])
@@ -143,6 +155,27 @@ def tool_paths(platform_tools="", system=sys.platform, root=ROOT, *, rockchip_to
             candidates.append(Path(external).absolute())
         result[mode] = next((p for p in candidates if executable(p)), candidates[0])
     return result
+
+
+def windows_adb_cache(source, state):
+    # adb devices can leave an ADB server running. Windows locks its EXE and
+    # DLLs, so it must not run out of PyInstaller's one-file extraction tree.
+    files = [source / name for name in ("adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll")]
+    hashes = [digest(path) for path in files]
+    key = hashlib.sha256("".join(hashes).encode("ascii")).hexdigest()
+    directory = state / "runtime" / key / "tools/windows"
+    directory.mkdir(parents=True, exist_ok=True)
+    for path, expected in zip(files, hashes):
+        dest = directory / path.name
+        if dest.is_file() and digest(dest) == expected:
+            continue
+        tmp = directory / (uuid.uuid4().hex + ".tmp")
+        try:
+            shutil.copyfile(path, tmp)
+            os.replace(tmp, dest)
+        finally:
+            tmp.unlink(missing_ok=True)
+    return directory / "adb.exe"
 
 
 def executable(path):
@@ -189,6 +222,14 @@ def parse_parameter(text):
                     "BAD_PARAMETER", "parameter 分区表包含无效的分隔符")
             return names
         pos = rest.end()
+
+
+def check_escreen_layout(text):
+    """Do not confuse the 229 SD card layout with the 191 eMMC one."""
+    lines = [line.split("#", 1)[0] for line in text.lstrip("\ufeff").splitlines()]
+    layouts = [re.sub(r"\s+", "", line).lower() for line in lines if re.search(r"(mtd|blkdev)parts\s*=", line, re.I)]
+    require(layouts == ["cmdline:mtdparts=rk29xxnand:" + ESCREEN_LAYOUT],
+            "WRONG_LAYOUT", "分区表与 PGS escreen 191 eMMC 不一致，229 暂不支持")
 
 
 def rock_targets(out):

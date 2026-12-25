@@ -88,6 +88,7 @@ async function api(action, params={}) {
   if(code)headers.Authorization="Bearer "+code;
   const response=await fetch("/v1",{method:"POST",headers,
     body:JSON.stringify({v:1,station:action.startsWith("station.")?"":station,action,params:{board:cfg.board,...params},session})});
+  if(action==="ui.usb"&&response.headers.get("Content-Type")==="application/octet-stream")return response.blob();
   const data=await response.json();
   if(!data.ok){
     if(data.code==="STATION_OFFLINE"&&station)showOffline();
@@ -106,7 +107,8 @@ function action(id, fn) {
   };
 }
 function save(text,name) {
-  const a=el("a");a.href=URL.createObjectURL(new Blob([text],{type:"text/plain;charset=utf-8"}));
+  const blob=text instanceof Blob?text:new Blob([text],{type:"text/plain;charset=utf-8"});
+  const a=el("a");a.href=URL.createObjectURL(blob);
   a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);
 }
 function card(key,label,sub,status,up,field) {
@@ -135,7 +137,7 @@ function renderState() {
   const cards=[
     card("plug","串口", (cfg.port||"未选择端口")+" · "+cfg.baud+" bps",s.open?"已连接":"未连接",s.open,"port"),
     card("box","ADB",cfg.adb||"Android Debug Bridge",adb?.state==="device"?"在线":adb?.state||pending(devices.adb),adb?.state==="device","adb"),
-    card("chip","下载设备",fb?.id||rk?.id||"Rockusb / Fastboot",fb?"Fastboot":rk?"Rockusb":pending(devices.fastboot?names:undefined),!!(fb||rk),"fastboot")
+    card("chip","下载设备",rk?.id||fb?.id||"Rockusb / Fastboot",rk?"Rockusb":fb?"Fastboot":pending(devices.fastboot?names:undefined),!!(fb||rk),fb&&!rk?"fastboot":"rockusb")
   ];
   const fingerprint=cards.map(c=>c.textContent).join("-");
   if($("channels").dataset.key!==fingerprint){$("channels").replaceChildren(...cards);$("channels").dataset.key=fingerprint;}
@@ -207,6 +209,9 @@ function deviceOptions() {
   }
   $("adbList").replaceChildren(...(devices.adb||[]).map(d=>new Option(d.state,d.id)));
 }
+function usbNotFound() {
+  return ["adb","fastboot","rockusb"].every(k=>devices[k]?.length===0);
+}
 async function detect() {
   if(scanning)return;
   scanning=true;$("scanTime").textContent="正在检测…";
@@ -217,9 +222,15 @@ async function detect() {
     if(errors.length){
       const missing=Object.keys(state.tools).filter(k=>!state.tools[k]);
       notify(missing.length?"未找到 "+missing.join("、")+"。请在接板电脑的设备设置中检查工具路径。":errors.join(" / "));
+    }else if(devices.adb.some(d=>d.state==="unauthorized")){
+      notify("ADB 尚未授权，请在设备上允许 USB 调试后重新检测。");
+    }else if(usbNotFound()){
+      notify("未发现 ADB、Fastboot 或 Rockusb 设备，请检查数据线、USB 端口和板卡模式。"+
+        (guest||station?"":"接板说明见「设备设置 → 设备工具与路径」。"));
     }
-    if(devices.fastboot.some(d=>d.id===cfg.fastboot))setMode("fastboot");
-    else if(devices.rockusb.some(d=>d.id&&d.id===cfg.rockusb))setMode("rockusb");
+    if(!guest&&!station&&$("setup").open&&usbNotFound())$("toolDetails").open=true;
+    if(devices.rockusb.some(d=>d.id&&d.id===cfg.rockusb))setMode("rockusb");
+    else if(devices.fastboot.some(d=>d.id===cfg.fastboot))setMode("fastboot");
     await poll();
   } finally {scanning=false;}
 }
@@ -227,7 +238,7 @@ function settings(field="board") {
   if(guest){notify("请在接板电脑上修改设备绑定");return;}
   if(!station){
     showTools();
-    $("toolDetails").open=Object.values(state.tools).some(ok=>!ok);
+    $("toolDetails").open=usbNotFound()||Object.values(state.tools).some(ok=>!ok);
   }
   for(const name of ["port","fastboot","rockusb"]) form[name].replaceChildren();
   deviceOptions();
@@ -636,13 +647,14 @@ function showPlan(plan){
   area.replaceChildren(el("h3",plan.board+" · "+plan.mode+" · "+plan.target),
       el("p",(plan.remote?"远端提交 · ":"本机提交 · ")+(plan.abort?"失败即停止":"失败继续")),
       el("p","执行顺序："+plan.parts.concat(plan.reboot?["reboot"]:[]).join(" → ")));
+  if(plan.profile)area.prepend(el("strong",plan.profile));
   if(station)area.prepend(el("strong","接板端："+$("station").selectedOptions[0].textContent));
   if(plan.build)area.append(el("p","构建："+plan.build));
   if(plan.requested_id)area.append(el("p","请求号："+plan.requested_id));
-  if(plan.risks.length)area.append(el("strong","危险操作："+plan.risks.join(", ")+"，可能清除设备数据！","error"));
+  if(plan.risks.length)area.append(el("strong","危险操作："+plan.risks.join(", ")+"，可能导致无法启动或数据丢失！","error"));
   for(const [part,img] of Object.entries(plan.images)){
     const line=el("div");
-    line.append(el("b",part+" · "+img.name+" · "+img.size+" B"),el("br"),el("code",img.artifact_id));
+    line.append(el("b",part+" · "+img.name+" · "+img.size+" B"+(img.capacity?" / "+img.capacity/1048576+" MiB":"")),el("br"),el("code",img.artifact_id));
     area.append(line);
   }
   area.append(el("p","开始后将写入真实设备，请核对连接与镜像。取消只在步骤之间生效。"));

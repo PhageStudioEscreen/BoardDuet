@@ -4,7 +4,7 @@
 
 ```sh
 RK="$HOME/.local/bin/rkctl-remote"
-export RK_BOARD=bench-1 RK_SESSION=build-a
+export RK_BOARD=escreen-191 RK_SESSION=build-a
 "$RK" doctor --json
 "$RK" devices list --json
 "$RK" serial tail --lines 80 --json
@@ -34,10 +34,14 @@ export RK_BOARD=bench-1 RK_SESSION=build-a
 
 ## 下载与核验
 
-以 fastboot 单分区为例。**预览不会写板**。传入服务器文件时，客户端先分块上传并校验 SHA-256；需要有效的交互或分区授权。也可单独 `artifact upload ./boot.img --json` 后通过 `--artifact boot=摘要` 引用。
+191 eMMC 使用 ADB + Rockusb；Fastboot 仅保留兼容。可将 [BoardDuet Skill](../integrations/skills/boardduet/SKILL.md) 的目录放入 Agent 的技能目录，或使用发布附件 rkctl-remote.zip 中的 boardduet 目录。Skill 不含凭据，仍需配对。
+
+确认已在接板端绑定过 ADB 和 Rockusb，核对实物为 191。仅在获得交互授权且允许重启时执行 `"$RK" adb reboot loader --json`，否则人工进入 Loader。随后执行 `"$RK" devices wait --mode rockusb --timeout 30s --json`。只等待已绑定且唯一的 Rockusb 目标，不自动重启、重试写入或把 Maskrom 当作 Loader。
+
+以 boot 单分区为例。**预览不会写板**。传入服务器文件时，客户端先分块上传并校验 SHA-256；需要有效的交互或分区授权。也可单独 `artifact upload ./boot.img --json` 后通过 `--artifact boot=摘要` 引用。
 
 ```sh
-"$RK" flash plan --mode fastboot --parts boot --image boot=./boot.img --reboot --json
+"$RK" flash plan --mode rockusb --parts boot --image boot=./boot.img --reboot --json
 # 或使用接板电脑已配置共享目录中的版本化产物
 "$RK" flash plan --mode rockusb --source rockdev --build B42 --parts boot --reboot --json
 ```

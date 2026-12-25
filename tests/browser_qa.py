@@ -36,10 +36,32 @@ class Browser(SSHFixture):
         await page.click("#loginForm button")
         await page.wait_for_selector("#channels .channel")
 
+    async def test_usb_setup_hints(self):
+        self.b.run = fake = FakeTools()
+        fake.adb = fake.fb = fake.ld = ""
+        status = self.b.status
+        async with async_playwright() as pw:
+            engine = getattr(pw, os.getenv("RK_BROWSER", "chromium"))
+            browser = await engine.launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            for system, hint in (("darwin", "macOS 无需额外 ADB 驱动"), ("linux", "plugdev"),
+                                 ("win32", "DriverInstall.exe")):
+                with self.subTest(system=system), listener(self.b) as service, patch.object(
+                        self.b, "status", side_effect=lambda remote: dict(status(remote), system=system)):
+                    page = await browser.new_page()
+                    page.set_default_timeout(8000)
+                    await self.open_workstation(page, service)
+                    await page.click("#detect")
+                    await page.wait_for_selector("#toast:has-text('未发现 ADB')")
+                    await page.click("#settings")
+                    await page.wait_for_selector("#toolDetails[open] #usbSupport")
+                    self.assertIn(hint, await page.inner_text("#usbSupport"))
+                    await page.close()
+            await browser.close()
+
     async def test_release_check(self):
         update = {"latest": "9.0.0", "newer": True, "downloads": [
             {"name": "BoardDuet-Windows-x86_64.exe",
-             "url": "https://github.com/Egahp/BoardDuet/releases/download/v9.0.0/BoardDuet-Windows-x86_64.exe"}]}
+             "url": "https://github.com/PhageStudioEscreen/BoardDuet/releases/download/v9.0.0/BoardDuet-Windows-x86_64.exe"}]}
         async with async_playwright() as pw:
             engine = getattr(pw, os.getenv("RK_BROWSER", "chromium"))
             browser = await engine.launch(executable_path=os.getenv("RK_BROWSER_PATH"))
@@ -212,7 +234,7 @@ class Browser(SSHFixture):
             self.assertFalse(server.stations.status()["devices"])
             await page.click("#remote")
             await page.click("#leaveServer")
-            await page.locator("#board").get_by_text("bench-1", exact=True).wait_for()
+            await page.locator("#board").get_by_text("escreen-191", exact=True).wait_for()
             await self.wait("idle")
             await browser.close()
 
@@ -321,6 +343,13 @@ class Browser(SSHFixture):
                 await local.wait_for_selector("#toolDetails summary")
                 if not await local.is_visible('[name="rockchip_tools"]'):
                     await local.click("#toolDetails summary")
+                if sys.platform == "linux":
+                    async with local.expect_download() as download:
+                        await local.click("#usbSupport button")
+                    attachment = await download.value
+                    self.assertEqual(attachment.suggested_filename, "70-boardduet.rules")
+                    rule = Path(__file__).resolve().parents[1] / "tools/linux-x86_64/70-boardduet.rules"
+                    self.assertEqual(Path(await attachment.path()).read_bytes(), rule.read_bytes())
                 tool = self.home / "vendor tools" / "upgrade_tool"
                 tool.parent.mkdir()
                 tool.touch(mode=0o755)

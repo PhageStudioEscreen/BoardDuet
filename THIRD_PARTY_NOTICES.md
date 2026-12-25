@@ -33,6 +33,7 @@
 
 ## 随附烧录工具
 
-- **Fastboot 35.0.2 和 Windows USB 动态库**：取自 Android SDK Platform Tools，原始声明见对应平台目录内的 `platform-tools.NOTICE.txt`。参见 [AOSP Fastboot 源码](https://android.googlesource.com/platform/system/core/+/refs/heads/main/fastboot/)和 [Android SDK 条款第 3.4、3.5 条](https://developer.android.com/studio/terms)。单独开源的组件按其自身许可处理，不能把整个 SDK 视为可自由再分发。
-- **Rockchip upgrade_tool**：Windows / Linux 2.36，macOS 2.13。工具版权归 Rockchip 等权利人所有。具体来源见[工具清单](./tools/README.md)。SDK 压缩包未附独立再分发条款；不能推定另一个 [rkbin 仓库的许可](https://github.com/rockchip-linux/rkbin/blob/master/LICENSE)覆盖这些版本。公开分发前应确认相应授权。
-- 以上文件不属于 BoardDuet 的 MIT 授权范围。打包仅包含目标平台所需的程序、库、声明和配置。ADB 可执行文件、系统 USB 驱动、厂商手册、固件、编译环境和 AI 模型均不随包分发。
+- **ADB、Fastboot 35.0.2 和 Windows USB 动态库**：取自 Android SDK Platform Tools，原始声明见对应平台目录内的 `platform-tools.NOTICE.txt`。参见 [AOSP Fastboot 源码](https://android.googlesource.com/platform/system/core/+/refs/heads/main/fastboot/)和 [Android SDK 条款第 3.4、3.5 条](https://developer.android.com/studio/terms)。单独开源的组件按其自身许可处理，不能把整个 SDK 视为可自由再分发。
+- **Rockchip upgrade_tool**：Windows / Linux 2.36，macOS 2.44。工具版权归 Rockchip 等权利人所有。具体来源见[工具清单](./tools/README.md)。SDK 压缩包未附独立再分发条款；不能推定另一个 [rkbin 仓库的许可](https://github.com/rockchip-linux/rkbin/blob/master/LICENSE)覆盖这些版本。公开分发前应确认相应授权。
+- **Windows USB 驱动包**：Rockchip DriverAssitant 5.13 和 Google USB Driver r13，保留原始 ZIP，具体来源见[工具清单](./tools/README.md)。工作台提供下载，不自动执行安装程序。
+- 以上文件不属于 BoardDuet 的 MIT 授权范围。打包仅包含目标平台所需的程序、库、USB 支持文件、声明和配置。厂商手册、固件、编译环境和 AI 模型均不随包分发。

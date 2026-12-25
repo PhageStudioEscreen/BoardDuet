@@ -1,0 +1,7 @@
+# RK3506 Rockusb / U-Boot, Rockchip ADB gadgets, Google Fastboot.
+# Grant access to the active local seat and plugdev, never world-write.
+SUBSYSTEM!="usb", GOTO="boardduet_end"
+ENV{DEVTYPE}!="usb_device", GOTO="boardduet_end"
+ATTR{idVendor}=="2207", ATTR{idProduct}=="350f|0006|001[0-68]", GROUP="plugdev", MODE="0660", TAG+="uaccess"
+ATTR{idVendor}=="18d1", ATTR{idProduct}=="4ee0|d00d", GROUP="plugdev", MODE="0660", TAG+="uaccess"
+LABEL="boardduet_end"

@@ -7,6 +7,9 @@ web/vendor/** -text
 *.sh text eol=lf
 
 # Preserve vendor bytes and checksums across checkouts, including Windows.
+tools/*/adb binary
+tools/*/*.zip binary
+tools/*/*.rules text eol=lf
 tools/*/fastboot binary
 tools/*/upgrade_tool binary
 tools/*/*.exe binary

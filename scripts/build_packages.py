@@ -8,7 +8,8 @@ import tempfile
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from boardduet.core import ROOT, TOOL_DIRS
+from boardduet.core import ROOT, TOOL_DIRS, USB_SUPPORT
+from boardduet.updates import VERSION
 
 OUT = ROOT / "dist" / "release"
 COMMON = """
@@ -17,7 +18,7 @@ boardduet/events.py boardduet/serial_port.py boardduet/storage.py boardduet/serv
 boardduet/agent_link.py boardduet/pairing.py boardduet/stations.py boardduet/web_auth.py
 boardduet/updates.py VERSION
 rkctl.py rkctl_remote.py requirements.txt
-web/app.css web/app.js web/workstation.js web/index.html docs/user-guide.md docs/agent-guide.md
+web/boardduet.svg web/app.css web/app.js web/workstation.js web/index.html docs/user-guide.md docs/agent-guide.md
 web/vendor/xterm.css web/vendor/xterm.mjs web/vendor/addon-fit.mjs
 web/vendor/xterm.LICENSE web/vendor/addon-fit.LICENSE
 LICENSE SECURITY.md THIRD_PARTY_NOTICES.md tools/README.md
@@ -36,11 +37,11 @@ PYTHONS = ("311", "312", "313", "314")
 def tool_files(system):
     """Check the pinned inputs before packaging. Never include an entire SDK directory."""
     folder = Path("tools") / TOOL_DIRS[system]
-    files = ["config.ini", "platform-tools.NOTICE.txt"]
+    files = ["config.ini", "platform-tools.NOTICE.txt", *USB_SUPPORT.get(system, ())]
     if system == "win32":
-        files += ["fastboot.exe", "upgrade_tool.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll"]
+        files += ["adb.exe", "fastboot.exe", "upgrade_tool.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll"]
     else:
-        files += ["fastboot", "upgrade_tool"]
+        files += ["adb", "fastboot", "upgrade_tool"]
     manifest = folder / "SHA256SUMS"
     pinned = (ROOT / manifest).read_text("ascii").splitlines()
     actual = [f"{hashlib.sha256((ROOT / folder / name).read_bytes()).hexdigest()}  {name}" for name in files]
@@ -51,7 +52,7 @@ def tool_files(system):
 
 def is_tool_binary(name):
     path = Path(name)
-    return path.name in ("fastboot", "upgrade_tool") or path.suffix in (".exe", ".dll")
+    return path.name in ("adb", "fastboot", "upgrade_tool") or path.suffix in (".exe", ".dll")
 
 
 def interpreters(system):
@@ -117,10 +118,22 @@ def dependencies(z, folder, system):
                         z.writestr(dest, wheel.read(member))
 
 
+def install_linux_resources(root):
+    icon = root / "usr/share/icons/hicolor/scalable/apps/boardduet.svg"
+    icon.parent.mkdir(parents=True)
+    shutil.copyfile(ROOT / "web/boardduet.svg", icon)
+    rules = root / "lib/udev/rules.d"
+    rules.mkdir(parents=True)
+    for name in USB_SUPPORT["linux"]:
+        shutil.copyfile(ROOT / "tools" / TOOL_DIRS["linux"] / name, rules / name)
+        (rules / name).chmod(0o644)
+
+
 def debian_package(system, archive):
     """Install the same files under /opt, without maintainer scripts or a root daemon."""
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp) / "package"
+        install_linux_resources(root)
         app = root / "opt/boardduet"
         with ZipFile(archive) as z:
             z.extractall(app)
@@ -137,14 +150,14 @@ def debian_package(system, archive):
         shutil.copyfile(ROOT / "packaging/linux/boardduet.desktop", desktop)
         control = root / "DEBIAN/control"
         control.parent.mkdir()
-        control.write_text("""Package: boardduet
-Version: 1.0.0
+        control.write_text(f"""Package: boardduet
+Version: {VERSION}
 Section: devel
 Priority: optional
 Architecture: amd64
 Maintainer: egahp <egahp@qq.com>
-Depends: python3 (>= 3.10), python3 (<< 3.15), xdg-utils, adb
-Recommends: android-sdk-platform-tools-common, zenity
+Depends: python3 (>= 3.10), python3 (<< 3.15), xdg-utils
+Recommends: zenity
 Description: BoardDuet device workstation
  Browser-based serial, ADB and firmware workstation with managed SSH forwarding.
 """, encoding="utf-8")
@@ -176,6 +189,7 @@ def build(folder):
     with ZipFile(OUT / "rkctl-remote.zip", "w", ZIP_DEFLATED) as z:
         executable(z, "rkctl-remote", (ROOT / "rkctl_remote.py").read_bytes().replace(b"\r\n", b"\n"))
         z.write(ROOT / "docs/agent-guide.md", "AGENT_GUIDE.md")
+        z.write(ROOT / "integrations/skills/boardduet/SKILL.md", "boardduet/SKILL.md")
         z.write(ROOT / "LICENSE", "LICENSE")
     packages.append(OUT / "rkctl-remote.zip")
     checksums = []

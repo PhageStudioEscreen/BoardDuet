@@ -193,7 +193,7 @@ def parse_args(local):
     parser.add_argument("--request-id")
     parser.add_argument("--version", help="job verify 期望的 uname -r")
     parser.add_argument("group", choices=["doctor", "devices", "serial", "adb", "flash", "job", "artifact"])
-    parser.add_argument("op", nargs="?", help="devices list | serial open/close/claim/release/send/exec/tail/expect | "
+    parser.add_argument("op", nargs="?", help="devices list/wait --mode rockusb | serial open/close/claim/release/send/exec/tail/expect | "
                         "adb wait/shell/push/pull/reboot/log/connect/disconnect | flash scan (local)/plan/run | "
                         "job list/get/find/watch/verify/cancel | artifact upload")
     parser.add_argument("args", nargs="*")
@@ -239,6 +239,7 @@ def main(local_path=None):
             for value in opts.image or []:
                 key, file = value.split("=", 1)
                 params["images"][key] = c.upload(file)["result"]["artifact_id"]
+                params.setdefault("names", {})[key] = Path(file).name
         if action == "adb.push":
             params.update(path=args[1], artifact_id=c.upload(args[0])["result"]["artifact_id"])
         if action == "adb.pull":

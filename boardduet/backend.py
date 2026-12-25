@@ -10,11 +10,14 @@ from pathlib import Path
 
 from boardduet import serial_port
 from boardduet.core import (
-    KEY2SPEC,
+    DEFAULT_PARTITIONS,
+    ESCREEN_191,
     ROOT,
     Fault,
     atomic_json,
+    check_escreen_layout,
     commands,
+    decode,
     digest,
     executable,
     invoke,
@@ -24,6 +27,7 @@ from boardduet.core import (
     require,
     rock_targets,
     tool_paths,
+    windows_adb_cache,
 )
 from boardduet.events import Journal
 from boardduet.storage import Storage
@@ -35,7 +39,7 @@ def defaults():
         old = json.loads(legacy.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         old = {}
-    return dict(platform_tools="", rockchip_tools="", board="bench-1", port="", hwid="", baud=1500000, bits=8, parity="N", stop=1,
+    return dict(platform_tools="", rockchip_tools="", board="escreen-191", port="", hwid="", baud=1500000, bits=8, parity="N", stop=1,
                 flow="none", newline="CR", adb="", fastboot="", rockusb="",
                 source=old.get("unc_path" if old.get("source_mode") == "net" else "local_dir", ""),
                 agent_control=False, agent_parts=[], expires=0, boot_text="login:",
@@ -50,8 +54,8 @@ def validate(cfg):
             cfg["parity"] in ("N", "O", "E", "M", "S") and cfg["stop"] in (1, 1.5, 2) and
             cfg["flow"] in ("none", "rtscts", "xonxoff") and cfg["newline"] in ("CR", "LF", "CRLF"),
             "BAD_PORT", "串口参数无效")
-    require(isinstance(cfg["agent_parts"], list) and set(cfg["agent_parts"]) <= set(KEY2SPEC) - {"erase"},
-            "BAD_PARTS", "不支持此授权分区，擦除须在本机确认")
+    require(isinstance(cfg["agent_parts"], list) and set(cfg["agent_parts"]) <= DEFAULT_PARTITIONS,
+            "BAD_PARTS", "仅 boot 和 rootfs 可自动授权，其他操作须在接板端确认")
     for key in ("adb", "fastboot", "rockusb", "port", "source", "boot_text", "platform_tools", "rockchip_tools"):
         require(isinstance(cfg[key], str) and len(cfg[key]) <= 2048, "BAD_CONFIG", key)
 
@@ -70,6 +74,9 @@ class Backend:
         self.cfg = defaults()
         if self.file.exists():
             self.cfg.update(json.loads(self.file.read_text(encoding="utf-8")))
+        # Older profiles could grant automatic access to bootloader partitions.
+        if isinstance(self.cfg["agent_parts"], list):
+            self.cfg["agent_parts"] = [k for k in self.cfg["agent_parts"] if k in DEFAULT_PARTITIONS]
         validate(self.cfg)
         self.tools = self.resolve_tools(self.cfg)
         self.run = runner
@@ -84,9 +91,11 @@ class Backend:
         self.cancel = threading.Event()
         self.journal.add("system", "本机服务已启动 · " + self.cfg["board"])
 
-    @staticmethod
-    def resolve_tools(cfg):
+    def resolve_tools(self, cfg):
         tools = tool_paths(cfg["platform_tools"], rockchip_tools=cfg["rockchip_tools"])
+        if (sys.platform == "win32" and getattr(sys, "frozen", False) and not cfg["platform_tools"]
+                and tools["adb"] == ROOT / "tools/windows/adb.exe"):
+            tools["adb"] = windows_adb_cache(tools["adb"].parent, self.state)
         legacy = ROOT / "flash_gui_config.json"
         if sys.platform == "win32" and legacy.exists():
             try:
@@ -107,7 +116,7 @@ class Backend:
 
     def status(self, remote=False):
         cfg = self.cfg
-        return {"board": cfg["board"], "workspace": self.workspace(), "serial": self.term.state(), "active": self.active,
+        return {"profile": ESCREEN_191, "board": cfg["board"], "workspace": self.workspace(), "serial": self.term.state(), "active": self.active,
                 "devices": self.devices, "jobs": self.journal.recent(),
                 "control": bool(cfg["agent_control"] and cfg["expires"] > time.time()),
                 "agent_parts": cfg["agent_parts"] if cfg["expires"] > time.time() else [],
@@ -217,6 +226,7 @@ class Backend:
         require(target, "NOT_BOUND", f"请先在本机设置中绑定 {mode} 设备")
         rows = self.enumerate(mode)
         if mode == "rockusb":
+            require(rows, "NO_DEVICE", "未发现 Rockusb 设备")
             require(len(rows) == 1 and rows[0]["id"], "TARGET_AMBIGUOUS",
                     "Rockusb 必须仅有一台，且 ld 输出须包含可核对的位置或序列号")
         matched = [r for r in rows if r["id"] == target]
@@ -248,7 +258,21 @@ class Backend:
             p = dict(p, overrides={**p.get("overrides", {}), "parameter": layout["parameter"]["path"]})
         if not remote and "overrides" not in p:
             p = dict(p, overrides=cfg["fb_paths" if mode == "fastboot" else "paths"])
+        if mode == "rockusb" and p.get("build") and set(parts) - set(p.get("images", {})):
+            # A manifest may contain only boot.img. If it declares a layout, verify it too.
+            if "parameter" in self.storage.source(cfg, p["build"]):
+                self.storage.partitions(cfg, mode, p["build"])
         images = self.storage.stage(cfg, parts, p, remote)
+        if mode == "rockusb":
+            for part, item in images.items():
+                limit = ESCREEN_191["capacities"].get(part)
+                if limit:
+                    require(item["size"] <= limit, "IMAGE_TOO_LARGE",
+                            f"{part} 镜像超过 191 分区容量 {limit} 字节")
+                    item["capacity"] = limit
+                if part == "parameter":
+                    require(item["size"] <= 256 * 1024, "BAD_PARAMETER", "parameter 文件过大")
+                    check_escreen_layout(decode(self.storage.file(item["artifact_id"]).read_bytes()))
         if not remote and "parameter_sha256" in p and "parameter" in images:
             require(images["parameter"]["artifact_id"] == p["parameter_sha256"], "LAYOUT_CHANGED",
                     "暂存时 parameter 已改变，请重新扫描")
@@ -264,7 +288,7 @@ class Backend:
                     target=target, parts=parts, images=images, reboot=reboot,
                     abort=True if remote else bool(p.get("abort", True)),
                     build=p.get("build", ""), expires=time.time() + 900, remote=remote,
-                    risks=sorted(set(parts) & {"update", "erase", "userdata"}))
+                    profile=ESCREEN_191["model"], risks=sorted(set(parts) - DEFAULT_PARTITIONS))
         self.pending = {k: v for k, v in self.pending.items() if v["expires"] > time.time()}
         self.pending[plan["plan_id"]] = plan
         self.journal.add("plan", f"{'Agent' if remote else '本机'} 预览 {mode}: {', '.join(parts)}")
@@ -355,6 +379,24 @@ class Backend:
                 log("任务结束 · " + job["state"])
                 self.journal.save(job)
                 self.active = None
+
+    def wait_for_rockusb(self, p):
+        deadline = time.monotonic() + timeout_for(p)
+        with self.exclusive(p["board"], True):
+            bound = self.cfg["rockusb"]
+            require(bound, "NOT_BOUND", "请先在接板端绑定 Rockusb 设备")
+        while True:
+            try:
+                with self.exclusive(p["board"], True):
+                    require(self.cfg["rockusb"] == bound, "TARGET_MISMATCH", "等待期间绑定已改变")
+                    return {"mode": "rockusb", "id": self.target("rockusb")}
+            except Fault as exc:
+                if exc.code != "NO_DEVICE":
+                    raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise Fault("TIMEOUT", "等待 Rockusb 超时，未执行烧录", True)
+            time.sleep(min(.5, remaining))
 
     def adb(self, op, p, owner=""):
         import shlex
@@ -493,7 +535,7 @@ class Backend:
         if peer:
             # SSH-account sessions operate the Linux device. A reverse share
             # exposes hardware, never workstation paths, grants, or service APIs.
-            require(action in ("doctor", "workspace.info", "events", "devices.list", "config.get", "config.set",
+            require(action in ("doctor", "workspace.info", "events", "devices.list", "devices.wait", "config.get", "config.set",
                                "flash.plan", "flash.run", "flash.scan") or
                     action.startswith(("serial.", "adb.", "artifact.", "job.")), "DENIED", "仅允许设备操作")
             require(action != "serial.takeover", "DENIED", "接管输入权须在接板电脑操作")
@@ -544,6 +586,9 @@ class Backend:
             if action == "flash.scan":
                 return self.storage.partitions(self.cfg, p["mode"], p.get("build"), p.get("parameter_path"))
         require(p.get("board") == self.cfg["board"], "WRONG_BOARD", "请明确指定与本机绑定一致的 --board")
+        if action == "devices.wait":
+            require(p.get("mode") == "rockusb", "BAD_MODE", "使用 --mode rockusb；ADB 请用 adb wait")
+            return self.wait_for_rockusb(p)
         if action == "flash.plan":
             with self.exclusive(p["board"]):
                 plan = self.plan(p, remote or peer == "shared")

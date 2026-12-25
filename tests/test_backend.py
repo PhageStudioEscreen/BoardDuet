@@ -165,17 +165,19 @@ class Integration(unittest.TestCase):
 
     def test_custom_parameter_changed_or_unlisted(self):
         custom = self.root / "board-layout.txt"
-        custom.write_text("CMDLINE: mtdparts=nand:8M(boot),-(vendor:grow)")
+        custom.write_text(PARAMETER.replace("0x00300000", "0x00400000").replace("0x0030a000", "0x0040a000"))
+        with self.assertRaisesRegex(Fault, "229"):
+            self.call("flash.scan", mode="rockusb", parameter_path=str(custom))
+        custom.write_text(PARAMETER)
         overrides = dict(parameter_path=str(custom))
         layout = self.call("flash.scan", mode="rockusb", **overrides)
-        self.assertEqual(list(layout), ["parameter", "boot", "vendor"])
-        self.assertFalse(layout["vendor"]["supported"])
+        self.assertTrue(layout["boot"]["supported"])
         overrides["parameter_sha256"] = layout["parameter"]["sha256"]
         plan = self.plan("rockusb", ["boot", "parameter"], **overrides)
         self.assertEqual(plan["images"]["parameter"]["artifact_id"], digest(custom))
         with self.assertRaisesRegex(Fault, "不在当前 parameter"):
-            self.plan("rockusb", ["uboot"], **overrides)
-        custom.write_text("mtdparts=nand:-(boot)")
+            self.plan("rockusb", ["trust"], **overrides)
+        custom.write_text(PARAMETER + "# changed")
         with self.assertRaisesRegex(Fault, "重新扫描"):
             self.plan("rockusb", ["boot"], **overrides)
         self.assertFalse(self.fake.writes)
@@ -253,6 +255,32 @@ class Integration(unittest.TestCase):
         with self.assertRaisesRegex(Fault, "未在限定时间"):
             self.call("job.verify", job=job["job_id"], timeout=.05)
         self.assertTrue(self.call("job.verify", job=job["job_id"], text="", version="6.1.test")["match"])
+
+    def test_191_safety_and_wait(self):
+        self.assertEqual(self.call("doctor")["profile"]["model"], "PGS escreen 191")
+        self.assertEqual(self.call("devices.wait", True, mode="rockusb")["id"], "123")
+        for output, code in [("List of rockusb connected(0)", "TIMEOUT"),
+                             ("List of rockusb connected(2)", "TARGET_AMBIGUOUS"),
+                             (self.fake.ld.replace("123", "321"), "TARGET_MISMATCH")]:
+            self.fake.ld = output
+            with self.assertRaises(Fault) as error:
+                self.call("devices.wait", True, mode="rockusb", timeout=.01)
+            self.assertEqual(error.exception.code, code)
+        self.fake.ld = FakeTools().ld
+        with self.assertRaises(Fault):
+            self.b.configure({"agent_parts": ["uboot"], "minutes": 5})
+        sha = self.b.storage.commit(self._temp(b"loader"))["artifact_id"]
+        plan = self.plan("rockusb", ["loader"], remote=True, images={"loader": sha})
+        self.assertEqual(plan["risks"], ["loader"])
+        with self.assertRaisesRegex(Fault, "Web"):
+            self.submit(plan, remote=True)
+        with self.assertRaisesRegex(Fault, "191"):
+            self.plan("rockusb", ["parameter"], remote=True, images={"parameter": sha})
+        with (self.root / "BOOT.img").open("wb") as f:
+            f.truncate(12 * 1024**2 + 1)
+        with self.assertRaisesRegex(Fault, "容量"):
+            self.plan("rockusb")
+        self.assertFalse(self.fake.writes)
 
     def test_target_recheck(self):
         plan = self.plan()

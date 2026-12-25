@@ -16,6 +16,9 @@ button.primary:hover:not(:disabled){background:#08695f;color:#fff}
 header{background:white;border-bottom:1px solid var(--edge)}
 .bar,.row,.head,.brand,.tabbar,.termbar,.options,.actions,.title,.status,h2,#sendForm,.check{display:flex;align-items:center;gap:10px}
 .bar{height:68px;gap:18px}
+.boardProfile{padding:12px 14px;background:#edf8f5;border-left:3px solid var(--green);border-radius:7px}
+.boardProfile span{display:inline-block;margin-left:12px;color:#22695e;font:12px var(--mono)}
+.boardProfile p{margin:4px 0 0;color:#415f5a}
 .brand{font-size:21px;font-weight:700;letter-spacing:-.8px}
 .subtitle,.muted,p{color:var(--dim)}
 .subtitle{font-weight:500}
@@ -183,7 +186,7 @@ input[type=file]{padding:5px;font-size:12px}
 .stopped{justify-content:center;height:80vh}
 #changeSource{margin-left:auto}
 @media(max-width:600px){
- .bar{gap:5px}.bar .status{display:none}.brand{font-size:16px;gap:6px}.brand svg{width:29px}
+ .bar{gap:5px}.bar .status{display:none}.brand{font-size:16px;gap:6px}.brand img{width:29px}
  .bar button{font-size:12px;padding:0 4px;gap:4px}
  .head{flex-wrap:wrap;gap:7px}.head h1{font-size:21px;overflow-wrap:anywhere}
  .termbar #details{width:100%}.termbar{gap:5px}.termbar button{padding:0 7px}

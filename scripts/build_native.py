@@ -16,10 +16,10 @@ import time
 from pathlib import Path
 from urllib.request import ProxyHandler, Request, build_opener
 
-from boardduet.core import TOOL_DIRS
+from boardduet.core import TOOL_DIRS, USB_SUPPORT
 from boardduet.updates import VERSION, asset_names, version_tuple
 from rkctl_remote import Client
-from scripts.build_packages import COMMON, ROOT, is_tool_binary, tool_files
+from scripts.build_packages import COMMON, ROOT, install_linux_resources, is_tool_binary, tool_files
 
 OUT = ROOT / "dist/native"
 
@@ -71,7 +71,7 @@ def smoke_test(executable, version):
                 role = json.load(response)
             if not role["setup"] or role["version"] != version:
                 raise RuntimeError(f"Incorrect first-run state: {role}")
-            for path in ("/", "/app.js", "/workstation.js", "/vendor/xterm.mjs"):
+            for path in ("/", "/boardduet.svg", "/app.js", "/workstation.js", "/vendor/xterm.mjs"):
                 with opener.open(address + path, timeout=8) as response:
                     if not response.read():
                         raise RuntimeError(f"Empty resource: {path}")
@@ -83,12 +83,16 @@ def smoke_test(executable, version):
                     raise RuntimeError("First-run password setup failed")
             client = Client(info, True)
             status = client.call("doctor")["result"]
-            for mode, flag in (("fastboot", "--version"), ("rockusb", "-v")):
+            for mode, flag in (("adb", "version"), ("fastboot", "--version"), ("rockusb", "-v")):
                 tool = Path(status["tool_paths"][mode])
                 if not status["tools"][mode] or tool.parent.parts[-2:] != ("tools", TOOL_DIRS[sys.platform]):
                     raise RuntimeError(f"Bundled {mode} not found: {tool}")
                 # Version queries do not enumerate or write connected hardware.
-                subprocess.run([tool, flag], cwd=tmp, env=env, check=True, timeout=15)
+                query = subprocess.run([tool, flag], cwd=tmp, env=env, check=True, timeout=15,
+                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                print(query.stdout.decode("utf-8", "replace").strip())
+                if sys.platform == "darwin" and mode == "rockusb" and b"v2.44" not in query.stdout:
+                    raise RuntimeError("Expected macOS upgrade_tool v2.44")
             client.call("service.stop")
             if proc.wait(20):
                 raise RuntimeError("Service failed to stop")
@@ -99,6 +103,7 @@ def smoke_test(executable, version):
 
 
 def build_deb(exe, root, data, version, output):
+    install_linux_resources(root)
     app = root / "opt/boardduet"
     app.mkdir(parents=True)
     shutil.copy2(exe, app / "BoardDuet")
@@ -122,7 +127,6 @@ Section: devel
 Priority: optional
 Maintainer: egahp <egahp@qq.com>
 Depends: libc6 (>= 2.35), xdg-utils
-Recommends: adb, android-sdk-platform-tools-common
 Description: BoardDuet embedded device workbench
  Shared serial, ADB and firmware workstation for developers and agents.
 """, encoding="utf-8")
@@ -160,7 +164,7 @@ def build(version):
         collect_files(data, version)
         mac = sys.platform == "darwin"
         win = sys.platform == "win32"
-        options = ["--onedir", "--windowed", "--osx-bundle-identifier", "io.github.egahp.boardduet"] if mac else ["--onefile"]
+        options = ["--onedir", "--windowed", "--osx-bundle-identifier", "io.github.phagestudioescreen.boardduet"] if mac else ["--onefile"]
         for name in tool_files(sys.platform):
             # PyInstaller must preserve execute permissions and sign nested Mach-O files.
             kind = "--add-binary" if is_tool_binary(name) else "--add-data"
@@ -190,6 +194,9 @@ def build(version):
         else:
             with tarfile.open(dest, "w:gz") as tar:
                 tar.add(exe, arcname="BoardDuet")
+                tar.add(work / "data/tools/README.md", arcname="tools/README.md")
+                for name in USB_SUPPORT["linux"]:
+                    tar.add(ROOT / "tools" / TOOL_DIRS["linux"] / name, arcname=name)
                 for name in ("LICENSE", "THIRD_PARTY_NOTICES.md", "licenses"):
                     tar.add(data / name, arcname=name)
             if shutil.which("dpkg-deb"):

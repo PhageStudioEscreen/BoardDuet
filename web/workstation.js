@@ -211,6 +211,26 @@ function showTools(){
       el("code",state.tools[k]?state.tool_paths[k]:"未找到可执行文件","muted"));
     return row;
   }));
+  const support=$("usbSupport"),files=state.usb_support||[];
+  support.replaceChildren();
+  const hint={
+    win32:"如 Windows 未识别 Rockchip 设备，请解压 DriverAssitant，运行 DriverInstall.exe。Google USB 驱动仅用于硬件 ID 匹配的设备。",
+    darwin:"macOS 无需额外 ADB 驱动。请使用 USB 数据线，解锁 Mac 并允许配件连接。内置 Rockchip 2.44 支持 Intel 和 Apple 芯片。",
+    linux:"Linux 无需额外 ADB 驱动。DEB 已包含 USB 规则，安装后请重新插拔。其他安装方式如权限不足，可下载规则放入 /etc/udev/rules.d/ 并重载。无桌面时请检查 plugdev 组。"
+  }[state.system];
+  support.hidden=!hint&&!files.length;
+  if(hint)support.append(el("p",hint));
+  for(const name of files){
+    const button=el("button","下载 "+name);
+    button.type="button";
+    button.onclick=async()=>{
+      button.disabled=true;
+      try{save(await api("ui.usb",{name}),name);}
+      catch(err){notify(err.message);}
+      finally{button.disabled=false;}
+    };
+    support.append(button);
+  }
 }
 function renderConnection(){
   const link=state.link;
@@ -326,7 +346,7 @@ for(const [id,target] of [["copyCode","guestCode"],["copyUrl","guestUrl"]]){
 }
 async function saveAccess(readOnly){
   const parts=readOnly?[]:$("allowed").value.split(/[,，\s]+/).filter(Boolean);
-  if(parts.some(k=>["update","erase","userdata"].includes(k)))throw new Error("高风险操作不能自动授权");
+  if(parts.some(k=>!["boot","rootfs"].includes(k)))throw new Error("仅 boot、rootfs 可自动授权");
   const control=!readOnly&&$("control").checked;
   cfg=await api("config.set",{agent_control:control,agent_parts:parts,
     minutes:control||parts.length?Number($("minutes").value):0});

@@ -1,5 +1,11 @@
 # BoardDuet
 
+**PGS escreen 191 · RK3506 eMMC · 0.9.0 预览准备中**
+
+[目标](./GOAL.md) · [分阶段验收](./TODO.md) · [已完成及证据](./DONE.md) · [Agent Skill](./integrations/skills/boardduet/SKILL.md)
+
+当前主线：ADB 检查 → 切换 Loader → Rockchip upgrade_tool 预览和写入 → 启动与 ADB 验证。229 未适配，Fastboot 仅保留兼容入口。三平台实板结果以验收记录为准。
+
 **人与 AI 协作的嵌入式开发工作台。** 人在浏览器里选板、看串口、确认写入，AI Agent 从命令行提交固件、执行测试、读取结果。两边共用一块实板和同一份任务记录。
 
 BoardDuet connects developers and AI agents to the same physical board. Build with your own toolchain, flash a reviewed image, then feed real device output back into the next change.
@@ -21,7 +27,7 @@ BoardDuet connects developers and AI agents to the same physical board. Build wi
 
 ## 快速开始
 
-**无需预装 Python，没接板也可以先打开工作台。** 从 [GitHub Releases](https://github.com/Egahp/BoardDuet/releases) 下载正式版附件，而不是 GitHub 自动生成的 Source code。若尚无正式版，可以从源码运行。
+**无需预装 Python，没接板也可以先打开工作台。** 从 [GitHub Releases](https://github.com/PhageStudioEscreen/BoardDuet/releases) 下载指定版本的附件（验收使用标记为 Pre-release 的预览版），而不是 GitHub 自动生成的 Source code。若尚无正式版，可以从源码运行。
 
 | 平台 | 下载 | 启动 |
 | --- | --- | --- |
@@ -30,7 +36,7 @@ BoardDuet connects developers and AI agents to the same physical board. Build wi
 | Linux x86_64 | `BoardDuet-Linux-x86_64.deb` 或 `.tar.gz` | 使用系统安装器，或解压运行 `./BoardDuet` |
 
 1. 打开 [本机工作台](http://127.0.0.1:8765/)，首次输入两次密码，点击「确认」。
-2. Fastboot 和 Rockchip `upgrade_tool` 已随包提供，默认无需配置。ADB 和 USB 驱动请按需[安装](./docs/user-guide.md#设备工具)。点「检测设备 → 设备设置」，绑定串口、ADB 序列号或下载设备。只用串口不需要烧录工具。
+2. ADB、Fastboot 和 Rockchip `upgrade_tool` 已内置，无需配置 PATH。macOS 无需额外 ADB 驱动，Linux 推荐 DEB（自带 USB 规则），Windows 如未识别设备可从[设备工具与路径](./docs/user-guide.md#设备工具)获取驱动。点「检测设备 → 设备设置」，绑定串口、ADB 序列号或下载设备。只用串口不需要烧录工具。
 3. 在网页操作，或从「远程连接 → 高级 · 编译服务器 Agent 接入」配对受限客户端。默认只读，按需授权。
 
 > 首次设置没有邀请码，能访问管理页的第一位用户可以设置密码。默认只监听本机。先设密码再开放可信内网，不要把管理端口暴露到公网。
@@ -60,7 +66,7 @@ python -m venv .venv
 在已配对的 Linux 编译服务器上运行。将板卡别名改为网页中显示的值：
 
 ```sh
-export RK_BOARD=bench-1 RK_SESSION=build-a
+export RK_BOARD=escreen-191 RK_SESSION=build-a
 RK="$HOME/.local/bin/rkctl-remote"
 "$RK" doctor --json
 "$RK" devices list --json

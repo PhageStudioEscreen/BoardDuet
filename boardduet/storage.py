@@ -13,6 +13,7 @@ from boardduet.core import (
     DEFAULT_PARTITIONS,
     FB_KEY,
     KEY2SPEC,
+    check_escreen_layout,
     decode,
     digest,
     parse_parameter,
@@ -160,7 +161,10 @@ class Storage:
         sha = hashlib.sha256(content).hexdigest()
         require(expected_hash in (None, sha) and expected_size in (None, len(content)),
                 "IMAGE_CHANGED", "parameter 与构建清单不一致")
-        names = parse_parameter(decode(content))
+        text = decode(content)
+        names = parse_parameter(text)
+        if mode == "rockusb":
+            check_escreen_layout(text)
         result = {}
         for key in ["parameter", *names]:
             # A name from an image must never become a tool option or a special operation.

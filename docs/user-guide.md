@@ -2,9 +2,15 @@
 
 每台电脑运行同一个工作台。开发板的 USB 和串口接在哪台电脑，就由那台电脑执行操作。Linux x86_64 服务器既能直接接板，也能使用其他电脑共享过来的板子。网页左上角的「设备来源」决定当前标签页操作的目标。
 
+## 当前板卡档案
+
+本轮只验收 PGS escreen 191（RK3506、eMMC）。新工作台默认别名 escreen-191；升级保留已保存的别名和绑定。档案描述预期布局，不是硬件身份识别。请人工确认实物与固件为 191，再绑定同一块板的 ADB 和 Rockusb。229 仍在准备。Fastboot 只保留历史兼容入口。
+
+正常运行时用 ADB，获准重启后在「ADB 工具」选择 loader（固件须支持），或手动进入 Loader；重新检测并核对 Rockusb 标识，预览后核对选项。仅更新内核时只选 boot。Rockusb 扫描校验 191 SDK 的分区定义，暂存后核对普通镜像大小（uboot 4 MiB、boot 12 MiB、rootfs 1536 MiB）。没有分区表的单文件不代表已确认板型；不校验整包内部布局或稀疏镜像展开容量。
+
 ## 启动和退出
 
-正式版从 [GitHub Releases](https://github.com/Egahp/BoardDuet/releases) 下载。桌面独立版包含 Python 运行时、应用依赖、Fastboot 和 Rockchip 升级工具。请核对发布者、文件名和同一版本的 `SHA256SUMS`，不要关闭系统安全保护。
+正式版从 [GitHub Releases](https://github.com/PhageStudioEscreen/BoardDuet/releases) 下载。桌面独立版包含 Python 运行时、应用依赖、ADB、Fastboot 和 Rockchip 升级工具。请核对发布者、文件名和同一版本的 `SHA256SUMS`，不要关闭系统安全保护。
 
 | 平台 | 安装与启动 |
 | --- | --- |
@@ -26,14 +32,29 @@
 
 ## 设备工具
 
-**Fastboot 和 Rockchip `upgrade_tool` 已内置。** 在接板电脑上打开「设备设置 → 设备工具与路径」确认工具状态，默认保持路径为空即可。只用串口不需要安装烧录工具。
+**ADB、Fastboot 和 Rockchip `upgrade_tool` 已内置。** 在接板电脑上打开「设备设置 → 设备工具与路径」确认工具状态，默认保持路径为空即可。只用串口不需要安装烧录工具。
 
 | 用途 | 准备与配置 |
 | --- | --- |
 | Fastboot | 内置 35.0.2，Windows 包含所需 USB 动态库。 |
-| Rockusb（Loader / Maskrom） | 内置 Windows / Linux 版 2.36 和 macOS 通用版 2.13。不同版本和板型的支持范围不同，写入前先预览计划，核对设备和分区。 |
-| ADB | 按需安装 [Android Platform Tools](https://developer.android.com/tools/releases/platform-tools) 或系统包。自动查找 Android SDK 和 PATH。 |
+| Rockusb（Loader / Maskrom） | 内置 Windows / Linux 版 2.36 和 macOS 通用版 2.44。不同版本和板型的支持范围不同，写入前先预览计划，核对设备和分区。 |
+| ADB | 内置 35.0.2。无需另装 Android SDK。Windows 单文件版会将 ADB 与两个 DLL 缓存到状态目录的 `runtime/`，避免常驻 ADB 服务锁定临时目录。 |
 | USB / 串口 | 仍需相应的板卡驱动或访问权限，见 [Android OEM 驱动说明](https://developer.android.com/studio/run/oem-usb) 和板卡厂商文档。 |
+
+**Windows**：在本机「设备设置 → 设备工具与路径」下载 `DriverAssitant_v5.13.zip`，完整解压并按 [Luckfox Lyra 指南](https://wiki.luckfox.com/Luckfox-Lyra/Getting-Started/overview/)运行 `DriverInstall.exe` 安装 Rockchip 驱动，按提示重启。另附的 `usb_driver_r13-windows.zip` 是 Google USB 驱动，仅在设备硬件 ID 与其 INF 匹配时使用。无需安装两套驱动，不要强制替换已正常工作的驱动。下载不自动安装，驱动安装可能需要管理员权限。
+
+**Linux**：通常无需另装 ADB 驱动。推荐使用 DEB，安装时自动部署 USB 权限规则，安装后重新插拔设备。设备已能正常访问时无需手动配置。使用源码或压缩包时，可从同一设置页下载 `70-boardduet.rules`（也在 Linux 工具目录或独立版 tar 包内），在文件所在目录执行：
+
+```sh
+sudo install -m 0644 70-boardduet.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules
+```
+
+重新插拔设备。规则匹配 RK3506 和部分常见 ADB / Fastboot USB 标识，允许本地活动用户及 plugdev 组访问。无桌面服务器请用 `id` 检查组成员资格；Ubuntu / Debian 如需加入已有的 plugdev 组，执行 `sudo usermod -aG plugdev "$USER"` 后注销并重新登录。自定义固件若更改了 VID/PID，先用 `lsusb` 核对。串口权限与 USB 下载权限独立。
+
+**macOS**：Intel 和 Apple 芯片均使用内置工具，ADB 不需要另装 USB 驱动或 Homebrew。使用数据线接入开发板的设备端口，若 Mac 提示是否允许配件连接，请解锁并允许。Rockusb 使用独立的 2.44 工具，[Luckfox Lyra 烧录说明](https://wiki.luckfox.com/zh/Luckfox-Lyra/Getting-Started/Image-flashing/)将此版本列在 macOS 26.1 下；此处不代表已在所有系统版本验证。USB 转串口模块如需额外驱动，请按实际芯片型号从厂商获取。
+
+ADB 还需要板端系统启用 adbd。检测到 unauthorized 时请在设备上允许 USB 调试；能见到 Loader / Maskrom 或 Fastboot 而看不到 ADB 是正常的，这些模式不运行 adbd。参考 [Android 官方连接说明](https://developer.android.com/studio/run/device)。
 
 自定义路径优先。指定 Android Platform Tools 时填写同时含 `adb`、`fastboot` 的目录，指定 Rockchip 工具时填写含 `upgrade_tool`（Windows 为 `upgrade_tool.exe`）的目录。使用可信绝对路径，Unix 需有执行权限。清空自定义目录后保存可恢复自动查找。旧版 Windows Tk 工具与网页服务不能同时运行。
 
@@ -46,10 +67,10 @@
 
 ## Linux 接板
 
-- **Ubuntu / Debian 桌面推荐 .deb。** Linux 只提供 x86_64（Intel / AMD 64 位）。用软件安装器打开对应包，安装后在应用菜单搜索 BoardDuet。系统包管理器负责安装系统依赖；ADB 为推荐包；安装可能需要网络和系统授权，日常运行不需要管理员权限。
+- **Ubuntu / Debian 桌面推荐 .deb。** Linux 只提供 x86_64（Intel / AMD 64 位）。用软件安装器打开对应包，安装后在应用菜单搜索 BoardDuet。系统包管理器负责安装系统依赖；无需额外安装系统 ADB；安装可能需要网络和系统授权，日常运行不需要管理员权限。
 - **源码或兼容包**：源码需先安装 [Python](https://www.python.org/downloads/) 和依赖。旧式 Python ZIP 包含依赖但不含解释器；完整解压后可使用 `BoardDuet.sh`、`BoardDuet.bat` 或 `BoardDuet.command`。
 - **静默服务器**：默认只监听回环。Linux 可用 `boardduet serve --listen 0.0.0.0`（DEB）或 `python3 rkctl.py serve --listen 0.0.0.0`（源码） 在所有 IPv4 接口提供网页，未指定 `--open` 不会打开浏览器。局域网使用 `https://服务器IP:8765/`，证书为工作台自签名证书；请核对证书并仅在可信网络使用。回环 CLI 仍使用本机 HTTP。
-- **设备工具**：Rockusb 工具见[设备工具](#设备工具)。ADB 自动查找系统 PATH、Android SDK 和 `/usr/lib/android-sdk/platform-tools`，也可在网页指定可信的 Platform Tools 目录。
+- **设备工具**：Rockusb 工具见[设备工具](#设备工具)。优先使用随包工具，未找到时再查找 Android SDK、`/usr/lib/android-sdk/platform-tools` 和 PATH，也可在网页指定可信的 Platform Tools 目录。
 - **权限**：绑定串口时选择实际的 `/dev/ttyUSB*` 或 `/dev/ttyACM*`。若提示拒绝访问，检查当前用户的串口用户组（Ubuntu 一般为 dialout）及 USB 设备的 udev 规则。修改组后重新登录，改规则后重新插拔。不要用 root 启动整个工作台。SMB 目录请先挂载，再填本机绝对路径。
 
 ## 远程连接
@@ -64,7 +85,7 @@
 
 - 使用**启动 Linux 工作台的同一个用户账户**登录。SSH 密钥登录可留空密码；密码只在连接期间用于登录和重试。SSH 需支持执行固定的 Python 连接程序与本地转发，勾选共享还需要允许回环反向转发。默认读取该账户的 `~/.rkctl/local.json`；自定义状态目录时，非交互 SSH 环境与工作台的 `RKCTL_HOME` 要一致。
 - 一台工作台可主动连接一台服务器，Linux 可接收多台电脑的共享。每台接板电脑维护一块当前绑定板。只列出直接连接的设备，不跨机器继续转发其他人的共享。每个浏览器标签页独立选目标；切换会重新载入该设备的终端、配置和任务，不会停止已提交的烧录。
-- **本机共享默认关闭**。开启后，服务器账户可绑定共享设备、输入串口、执行板端 ADB 命令、传输文件、重启并烧录普通分区。仅向可信账户开启。高风险操作（整包、擦除、userdata）还要由实际接板电脑在「本机直连 → 任务记录」确认。工具路径、强制接管、退出服务和 Agent 授权只在接板端修改。工作台登录和下节的 Agent 授权相互独立。
+- **本机共享默认关闭**。开启后，服务器账户可绑定共享设备、输入串口、执行板端 ADB 命令、传输文件、重启并烧录普通分区。仅向可信账户开启。除 boot、rootfs 外的操作（含启动链、分区表、整包、擦除、userdata）还要由实际接板电脑在「本机直连 → 任务记录」确认。工具路径、强制接管、退出服务和 Agent 授权只在接板端修改。工作台登录和下节的 Agent 授权相互独立。
 - 远程设备使用「服务器目录」时填 Linux 构建目录，如 `/home/username/sdk/rockdev`。Linux 直连和共享设备共用该目录。使用共享板时，服务器校验分区表并只传输选中镜像，接板端校验摘要后生成预览。也可用「选择镜像文件」从浏览器上传。
 - 无需配置设备转发端口、安装远端脚本、复制访问码或手动维持连接。可勾选「启动时自动连接」（需免密 SSH）。断网会自动重连，不会回退到本机执行，也不会自动重放写入。断线后先查任务记录。要结束共享，点「远程连接 → 断开连接」，这也会关闭下次启动自动连接。关闭网页不会停止共享。
 - 不想使用受限 Agent 时，无需打开下面的高级入口。旧版访问码只适用于受限网页，不用于新版工作台互连。
@@ -77,7 +98,7 @@
 2. 密钥或 SSH Agent 可直接登录时留空密码；否则填 SSH 密码，点击「信任并配对」。密码仅在本次后台连接及其重试期间保留在内存。若勾选「下次启动自动连接」，重新启动工作台时将尝试免密登录；单靠密码的账户需要重新输入密码。
 3. 首次安装只写 SSH 账户下的 `~/.local/bin/rkctl-remote` 和 `~/.config/rkctl/client.json`，不修改 Shell 启动文件。默认不覆盖。**已用旧版配过对**：先断开原来的命令行隧道，选择「沿用已安装的配对」，填原 Agent 端口。不再使用旧凭据时才选择「允许替换」，新配对会清除原写入授权。
 4. 看到「已连接」代表工作台已验证反向网页入口和配对客户端回连。点击「查看访问码」。在**编译服务器的桌面浏览器**打开页面显示的地址（默认 [http://127.0.0.1:18765/](http://127.0.0.1:18765/)），输入访问码。没有远程桌面时，也可在 VS Code 端口面板将服务器网页端口私密转发到同号本地端口，用 127.0.0.1 或 localhost 打开。地址中的回环指浏览器所在的机器，不是公网地址。
-5. 展开「Agent 权限」，按需授权并指定时限。交互控制允许串口输入、ADB、板端 Shell、重启与文件传输，可以改动板上数据；自动烧录白名单独立，例：只填 `boot` 而不开交互。整包、擦除和 userdata 始终需接板电脑确认。要收回写权限可点「恢复只读」。
+5. 展开「Agent 权限」，按需授权并指定时限。交互控制允许串口输入、ADB、板端 Shell、重启与文件传输，可以改动板上数据；自动烧录白名单独立，例：只填 `boot` 而不开交互。只有 boot、rootfs 可自动授权，其他分区及整包、擦除始终需接板电脑确认。要收回写权限可点「恢复只读」。
 6. 页面关闭后连接仍在。每 15 秒 SSH 保活，掉线按 2、4、8 … 最长 60 秒间隔重连；不会重装客户端或重发设备写入。主机指纹变化、登录失败则停止，等待人工处理。「断开连接」保留配对、关闭启动自动连接；再次连接生成新网页访问码。「撤销配对」还会使原凭据失效并清除远端授权，不删除服务器上的文件，不会中止已经提交的烧录。
 
 **受限 Agent 的网络边界**：服务器需要 Python 3.9+、SSH 命令执行和回环反向转发权限。两个反向端口默认是 18765（受限网页）和 18766（带证书指纹校验的 TLS Agent）。禁止将本机管理端口 8765 或 ADB 5037 对外转发。不要使用强制公网监听的 SSH 配置。仅与可信服务器和账户配对；远端网页访问码与客户端凭据不同，切勿发到日志、工单或聊天。多端可观察，设备设置、远端权限、强制接管、审批和退出服务只在接板电脑可用。
