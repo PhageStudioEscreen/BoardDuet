@@ -1,8 +1,8 @@
 # BoardDuet
 
-**PGS escreen 191 · RK3506 eMMC · 0.9.0 预览准备中**
+**PGS escreen 191 · RK3506 eMMC · [v0.9.0 预览版](https://github.com/PhageStudioEscreen/BoardDuet/releases/tag/v0.9.0)**
 
-[English](./README.en.md) · [目标](./GOAL.md) · [分阶段验收](./TODO.md) · [已完成及证据](./DONE.md) · [Agent Skill](./integrations/skills/boardduet/SKILL.md)
+[三平台命令下载](./docs/download-0.9.0.md) · [English](./README.en.md) · [目标](./GOAL.md) · [分阶段验收](./TODO.md) · [已完成及证据](./DONE.md) · [Agent Skill](./integrations/skills/boardduet/SKILL.md)
 
 当前主线：ADB 检查 → 切换 Loader → Rockchip upgrade_tool 预览和写入 → 启动与 ADB 验证。229 未适配，Fastboot 仅保留兼容入口。三平台实板结果以验收记录为准。
 

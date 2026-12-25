@@ -12,7 +12,7 @@
 
 ## B · 发布预览
 
-- [ ] A 验收后确认目标提交与未使用版本号。在 main 手动运行 Desktop packages，勾选 preview；核对 Pre-release 和全部附件。保持仓库私有，稳定更新检查不推送预览版。
+根据维护者安排先发私有预览，A 阶段人工体验可与 C 阶段一并记录。已发布 [v0.9.0](https://github.com/PhageStudioEscreen/BoardDuet/releases/tag/v0.9.0)，见[命令下载](docs/download-0.9.0.md)与[校验记录](DONE.md)。
 
 ## C · 预览后部署与实板 / 由维护者分平台验收
 

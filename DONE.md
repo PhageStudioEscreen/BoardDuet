@@ -23,3 +23,9 @@
 | P2 第一轮 | [英文入口](README.en.md)、[工作台界面示例](docs/images/workstation.png)已加入。截图来自真实网页，串口及设备数据为模拟输入。 |
 
 本阶段只确认能构建、能启动、模拟链路能工作。尚未在物理设备上验证驱动、权限、模式切换或烧录，亦未执行预览发布分支。
+
+## 2026-12-25 · B 阶段私有预览版已发布
+
+- [发布工作流 #51772786338](https://github.com/PhageStudioEscreen/BoardDuet/actions/runs/51772786338) 四个原生构建和汇总发布均成功。[v0.9.0](https://github.com/PhageStudioEscreen/BoardDuet/releases/tag/v0.9.0) 指向 3786650，标记为 Pre-release，非草稿。仓库仍为私有。
+- 使用 GitHub CLI 从 Release 重新下载全部七个附件，五个桌面包和一个 Agent 包均通过随附 SHA256SUMS 校验。请按[三平台下载说明](docs/download-0.9.0.md)使用发布附件，不混用 A 阶段试构建文件。
+- 按维护者安排先发预览，再分机验收；人工体验、驱动与 191 实板结果仍待记录。
