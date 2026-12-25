@@ -2,7 +2,7 @@
 
 **PGS escreen 191 · RK3506 eMMC · 0.9.0 预览准备中**
 
-[目标](./GOAL.md) · [分阶段验收](./TODO.md) · [已完成及证据](./DONE.md) · [Agent Skill](./integrations/skills/boardduet/SKILL.md)
+[English](./README.en.md) · [目标](./GOAL.md) · [分阶段验收](./TODO.md) · [已完成及证据](./DONE.md) · [Agent Skill](./integrations/skills/boardduet/SKILL.md)
 
 当前主线：ADB 检查 → 切换 Loader → Rockchip upgrade_tool 预览和写入 → 启动与 ADB 验证。229 未适配，Fastboot 仅保留兼容入口。三平台实板结果以验收记录为准。
 
@@ -11,6 +11,10 @@
 BoardDuet connects developers and AI agents to the same physical board. Build with your own toolchain, flash a reviewed image, then feed real device output back into the next change.
 
 [安装与操作](./docs/user-guide.md) · [Agent 命令](./docs/agent-guide.md) · [安全边界](./SECURITY.md) · [项目结构与开发](./CONTRIBUTING.md#目录结构)
+
+![191 工作台：串口、ADB 和 boot 单分区选择](./docs/images/workstation.png)
+
+*界面示例使用模拟设备与日志，不代表实板验收结果。*
 
 ## 从一次修改到实板反馈
 

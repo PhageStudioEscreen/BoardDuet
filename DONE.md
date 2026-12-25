@@ -10,3 +10,16 @@
 - [Agent Skill](integrations/skills/boardduet/SKILL.md) 已通过格式校验。新增 devices wait --mode rockusb；模拟测试覆盖无设备、歧义、错板、超容量和高风险审批。
 - [CI](.github/workflows/ci.yml) 与[桌面工作流](.github/workflows/release.yml)已配置；试构建默认不发布。预览版由维护者在验收后明确选择。
 - 本机 Ubuntu 22.04、CPython 3.12：离线测试 75 通过、Windows 专属 1 跳过；Chromium 7 通过。未连接或写入实板。
+
+### A 阶段试构建与离线联调
+
+| 项目 | 证据与结论 |
+| --- | --- |
+| 远端试构建 | [Desktop packages #51771365757](https://github.com/PhageStudioEscreen/BoardDuet/actions/runs/51771365757)，提交 `aff42a5`，preview=false。Windows x64、macOS Intel / ARM64、Ubuntu x86_64 原生构建及成品冒烟均通过，汇总成功。没有创建 Release。 |
+| 下载核验 | [Actions 汇总包](https://github.com/PhageStudioEscreen/BoardDuet/actions/runs/51771365757/artifacts/17843315524) 有保留期限。下载后核对 GitHub 提供的外层摘要和内部 SHA256SUMS，五个桌面包及 rkctl-remote.zip 全部匹配。Linux tar 包在本机再次通过启动、登录、工具版本及退出检查。DEB 版本 0.9.0，包含图标和 USB 规则。 |
+| 持续集成 | 首次 CI 因 pip 参数内冒号导致 YAML 解析失败，已在 `54735d0` 修复（仅 CI 文件）。[Offline checks #51771428030](https://github.com/PhageStudioEscreen/BoardDuet/actions/runs/51771428030) 含单元、集成及浏览器测试，已通过。 |
+| SDK 只读验证 | 实际 191 eMMC 分区表、boot 7,138,816 B 和 rootfs 506,462,208 B 识别正常。现有两份版本化构建清单（boot / boot + rootfs）均通过摘要与暂存预检。229 SD 分区表被拒绝，错误码 WRONG_LAYOUT。 |
+| Agent 模拟联调 | 临时 TLS 配对、真实单文件 CLI、真实 191 boot 文件；等待绑定设备、上传、核对摘要、请求审批、模拟 DI 和 RD、同请求号重试、查任务和模拟内核版本核验通过。硬件调用使用 FakeTools，未真实重启或写入。 |
+| P2 第一轮 | [英文入口](README.en.md)、[工作台界面示例](docs/images/workstation.png)已加入。截图来自真实网页，串口及设备数据为模拟输入。 |
+
+本阶段只确认能构建、能启动、模拟链路能工作。尚未在物理设备上验证驱动、权限、模式切换或烧录，亦未执行预览发布分支。
