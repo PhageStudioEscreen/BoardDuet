@@ -5,6 +5,7 @@ import secrets
 import sys
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 from playwright.async_api import async_playwright
 from test_rkbench import FakeTools, PARAMETER
@@ -33,6 +34,34 @@ class Browser(SSHFixture):
         await page.fill("#passcode", password)
         await page.click("#loginForm button")
         await page.wait_for_selector("#channels .channel")
+
+    async def test_release_check(self):
+        update = {"latest": "9.0.0", "newer": True, "downloads": [
+            {"name": "BoardDuet-Windows-x86_64.exe",
+             "url": "https://github.com/Egahp/BoardDuet/releases/download/v9.0.0/BoardDuet-Windows-x86_64.exe"}]}
+        async with async_playwright() as pw:
+            engine = getattr(pw, os.getenv("RK_BROWSER", "chromium"))
+            browser = await engine.launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            with listener(self.b) as service, patch("rkserver.check_update", return_value=update) as check:
+                page = await browser.new_page()
+                page.set_default_timeout(8000)
+                await self.open_workstation(page, service)
+                check.assert_not_called()
+                await page.click("#settings")
+                await page.click("#updates summary")
+                await page.click("#checkUpdate")
+                await page.wait_for_selector("#updateLinks a")
+                self.assertEqual(await page.get_attribute("#updateLinks a", "href"), update["downloads"][0]["url"])
+                self.assertIn("9.0.0", await page.inner_text("#newVersion"))
+                await page.check("#autoUpdate")
+                await page.reload()
+                await page.wait_for_selector("#channels .channel")
+                check.assert_called_once_with()
+                await page.evaluate("localStorage.removeItem('boardduet-last-check')")
+                await page.reload()
+                await page.wait_for_selector("#settings.hasUpdate")
+                self.assertEqual(check.call_count, 2)
+            await browser.close()
 
     async def test_setup_retry_and_stale_tab(self):
         async with async_playwright() as pw:

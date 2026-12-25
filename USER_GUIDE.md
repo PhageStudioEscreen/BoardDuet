@@ -4,15 +4,25 @@
 
 ## 启动和退出
 
-| 分发包 | 首次准备 | 双击入口 |
-| --- | --- | --- |
-| BoardDuet-Windows.zip | Windows 11 x64，安装 [Python](https://www.python.org/downloads/windows/) x64 标准版并勾选加入 PATH，按需安装设备驱动 | [BoardDuet.bat](./BoardDuet.bat) |
-| BoardDuet-macOS.zip | macOS 11 及以上，安装 [Python](https://www.python.org/downloads/macos/) universal2 标准版 | [BoardDuet.command](./BoardDuet.command) |
-| BoardDuet-Linux-x86_64.deb / .zip | Linux x86_64，按需安装设备工具 | 应用菜单 BoardDuet 或 [BoardDuet.sh](./BoardDuet.sh) |
+正式版从 [GitHub Releases](https://github.com/Egahp/BoardDuet/releases) 下载。桌面独立版包含 Python 运行时和应用依赖；设备工具仍需按使用场景安装。请核对发布者、文件名和同一版本的 `SHA256SUMS`，不要关闭系统安全保护。
 
-- ZIP 包用系统解压工具完整解压到可信目录，不要只复制启动器。Windows 和 Mac 支持 CPython 3.11–3.14，Linux 支持 3.10–3.14（建议 3.12；非自由线程版），已内置所需库，不含解释器。无需 pip、SSH 终端或额外 OpenSSL 程序。Mac 包未签名公证；如系统阻止，请先核验来源，再按系统「隐私与安全性」提示操作，不要关闭系统安全保护。
-- 双击会在后台启动，并打开 [http://127.0.0.1:8765/](http://127.0.0.1:8765/)。启动器结束后可以关闭启动窗口；再次双击会打开已有服务。升级前先在旧版本停止服务。没有任务和其他输入租约时，可在「设备设置 → 退出服务」关闭后台。仅关闭网页不停止服务。
-- 默认状态目录为当前用户的 `~/.rkctl`，也可通过 `RKCTL_HOME` 指定。启动失败看该目录里的 `startup.log`，检查 Python 版本、端口占用和旧版 Tk 进程。状态包含配对、配置、串口历史和镜像缓存，不应共享或放到固件目录。启动时清除超过 24 小时的缓存文件。
+| 平台 | 安装与启动 |
+| --- | --- |
+| Windows 11 x64 | 下载 `BoardDuet-Windows-x86_64.exe`，放到可信的本地目录，双击即可启动，无需管理员权限或预装 Python。 |
+| macOS | Apple 芯片选择 `BoardDuet-macOS-arm64.zip`，Intel 选择 `BoardDuet-macOS-x86_64.zip`。完整解压，拖入「应用程序」后打开。 |
+| Ubuntu 22.04+ / Debian 12+ amd64 | 下载 `BoardDuet-Linux-x86_64.deb`，用系统安装器或 `sudo apt install ./BoardDuet-Linux-x86_64.deb` 安装，从应用菜单启动。日常使用不需要 root。 |
+| Linux x86_64，glibc 2.35+ | 解压 `tar -xzf BoardDuet-Linux-x86_64.tar.gz`，执行 `./BoardDuet`。无桌面时可用 `./BoardDuet serve`，需要内网监听时另加 `--listen 0.0.0.0`。 |
+
+- Windows 和 macOS 包当前没有商业代码签名或 Apple 公证，可能出现系统提示。若系统或组织策略阻止运行，请使用源码版或经批准的构建。
+- 无参数启动会打开 [本机工作台](http://127.0.0.1:8765/)。若浏览器没有自动打开，可手动访问。再次启动会尝试复用后台。关闭网页不等于退出服务；请使用「设备设置 → 退出服务」。Linux 前台运行时保留启动终端。
+- 默认状态目录为当前用户的 `~/.rkctl`，也可通过 `RKCTL_HOME` 指定。启动失败时检查端口占用和旧版 Tk 进程，源码启动器另可查看该目录里的 `startup.log`。状态包含配对、配置、串口历史和镜像缓存，不应共享或放到固件目录。启动时清除超过 24 小时的缓存文件。
+
+## 软件更新
+
+1. 选择「本机直连 → 设备设置 → 软件更新」，查看当前版本并点击「检查更新」。可选每天自动检查，默认关闭；开启后只在登录的工作台页面运行，按浏览器站点保存偏好。通过局域网管理时，检查的是**运行服务的电脑**，不是浏览器的操作系统。
+2. 只查询正式发布的 `v主版本.次版本.修订号`，不跟随预发布版。首次构建尚未完成时稍后重试。私有仓库或未发布正式版时，匿名接口无法读取版本，请登录 GitHub 查看发布页。离线运行不依赖更新服务。
+3. 下载适用文件后核对 SHA-256。Windows 用 `Get-FileHash .\BoardDuet-Windows-x86_64.exe`，macOS 用 `shasum -a 256 文件名`，Linux 用 `sha256sum 文件名`。网页不会后台安装、停止服务或执行下载文件。
+4. 等待任务结束、释放串口输入权，在接板机退出旧服务。Windows 替换 EXE，macOS 替换整个 App，Linux 升级 DEB 或替换解压目录。重新打开，在「软件更新」核对版本。不要删除原来的状态目录，使用同一系统账户和 `RKCTL_HOME` 即可继续使用原有配置和密码。远程连接两端建议保持版本一致。
 
 ## 设备工具
 
@@ -24,7 +34,7 @@
 | ADB / Fastboot | 安装 [Android Platform Tools](https://developer.android.com/tools/releases/platform-tools) 或系统包，保留配套库。在「设备设置 → 设备工具与路径」填写同时包含 `adb`、`fastboot` 的目录绝对路径。 |
 | Rockusb（Loader / Maskrom） | 从板卡厂商 SDK 获取与系统和架构匹配的 Rockchip `upgrade_tool`，保留配套配置。在「Rockchip 工具目录」填写包含 `upgrade_tool`（Windows 为 `upgrade_tool.exe`）的目录绝对路径。Unix 需有执行权限。不要将 `rkdeveloptool` 改名代替，两者命令不同。 |
 
-留空时自动查找。可把 Platform Tools 放在工作台下的 `platform-tools/`，或使用 Android SDK（`ANDROID_HOME` / `ANDROID_SDK_ROOT`）；Rockchip 工具可放在工作台根目录。也支持系统 PATH。设置只在接板端修改，修改后重新检测并核对设备。Windows 如需驱动，按硬件型号查阅 [Android OEM 驱动说明](https://developer.android.com/studio/run/oem-usb) 或板厂说明。旧版 Windows Tk 工具与网页服务不能同时运行。
+留空时自动查找 PATH 和 Android SDK。独立版建议在网页明确填写工具目录。源码和兼容包也可把 Platform Tools 放在工作台下的 `platform-tools/`，或使用 Android SDK（`ANDROID_HOME` / `ANDROID_SDK_ROOT`）；Rockchip 工具可放在工作台根目录。也支持系统 PATH。设置只在接板端修改，修改后重新检测并核对设备。Windows 如需驱动，按硬件型号查阅 [Android OEM 驱动说明](https://developer.android.com/studio/run/oem-usb) 或板厂说明。旧版 Windows Tk 工具与网页服务不能同时运行。
 
 ## 首次设置与登录
 
@@ -35,9 +45,9 @@
 
 ## Linux 接板
 
-- **Ubuntu / Debian 桌面推荐 .deb。** Linux 只提供 x86_64（Intel / AMD 64 位）。用软件安装器打开对应包，安装后在应用菜单搜索 BoardDuet。系统包管理器负责 Python、ADB、Fastboot 和桌面依赖；安装可能需要网络和系统授权，日常运行不需要管理员权限。
-- **免安装版**支持使用 glibc 的 x86_64 Linux。完整解压对应 ZIP，在文件管理器中右键 [BoardDuet.sh](./BoardDuet.sh)，选择「作为程序运行」。若解压工具丢失权限，在属性中允许启动器作为程序执行。源码使用同一入口，优先选项目虚拟环境。
-- **静默服务器**：默认只监听回环。Linux 可用 `python3 rkctl.py serve --listen 0.0.0.0` 在所有 IPv4 接口提供网页，未指定 `--open` 不会打开浏览器。局域网使用 `https://服务器IP:8765/`，证书为工作台自签名证书；请核对证书并仅在可信网络使用。回环 CLI 仍使用本机 HTTP。
+- **Ubuntu / Debian 桌面推荐 .deb。** Linux 只提供 x86_64（Intel / AMD 64 位）。用软件安装器打开对应包，安装后在应用菜单搜索 BoardDuet。系统包管理器负责安装系统依赖；ADB 和 Fastboot 为推荐包；安装可能需要网络和系统授权，日常运行不需要管理员权限。
+- **源码或兼容包**：源码需先安装 [Python](https://www.python.org/downloads/) 和依赖。旧式 Python ZIP 包含依赖但不含解释器；完整解压后可使用 `BoardDuet.sh`、`BoardDuet.bat` 或 `BoardDuet.command`。
+- **静默服务器**：默认只监听回环。Linux 可用 `boardduet serve --listen 0.0.0.0`（DEB）或 `python3 rkctl.py serve --listen 0.0.0.0`（源码） 在所有 IPv4 接口提供网页，未指定 `--open` 不会打开浏览器。局域网使用 `https://服务器IP:8765/`，证书为工作台自签名证书；请核对证书并仅在可信网络使用。回环 CLI 仍使用本机 HTTP。
 - **设备工具**：Rockusb 工具见[设备工具](#设备工具)。ADB、Fastboot 自动查找系统 PATH、Android SDK 和 `/usr/lib/android-sdk/platform-tools`，也可在网页指定可信的 Platform Tools 目录。
 - **权限**：绑定串口时选择实际的 `/dev/ttyUSB*` 或 `/dev/ttyACM*`。若提示拒绝访问，检查当前用户的串口用户组（Ubuntu 一般为 dialout）及 USB 设备的 udev 规则。修改组后重新登录，改规则后重新插拔。不要用 root 启动整个工作台。SMB 目录请先挂载，再填本机绝对路径。
 
@@ -111,7 +121,7 @@
 
 ## 开发与验证
 
-以下仅供源码开发，使用完整分发包不需要命令。使用 CPython 3.12 虚拟环境：
+以下为源码开发及旧式兼容包构建方式，独立桌面版另见 [构建说明](./CONTRIBUTING.md#桌面独立版与发布)。使用 CPython 3.12 虚拟环境：
 
 ```sh
 python -m pip install -r requirements.txt

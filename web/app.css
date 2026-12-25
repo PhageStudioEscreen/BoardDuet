@@ -211,3 +211,6 @@ input[type=file]{padding:5px;font-size:12px}
  .bar:has(#station:not([hidden])){height:auto;flex-wrap:wrap;padding:10px 0;row-gap:10px}
  #station{order:5;width:100%;max-width:none}
 }
+#settings.hasUpdate::after{content:"";width:7px;height:7px;border-radius:50%;background:var(--green)}
+#updates .stack{gap:10px}
+#updateLinks a{font-size:13px;overflow-wrap:anywhere}

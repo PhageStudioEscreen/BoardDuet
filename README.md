@@ -21,11 +21,25 @@ BoardDuet connects developers and AI agents to the same physical board. Build wi
 
 ## 快速开始
 
-**没有板子也可以启动网页。** 建议使用标准版 CPython 3.12。Windows 11 x64 和 macOS 11+ 支持 3.11–3.14，Linux x86_64 支持 3.10–3.14。
+**无需预装 Python，没接板也可以先打开工作台。** 从 [GitHub Releases](https://github.com/Egahp/BoardDuet/releases) 下载正式版附件，而不是 GitHub 自动生成的 Source code。若尚无正式版，可以从源码运行。
+
+| 平台 | 下载 | 启动 |
+| --- | --- | --- |
+| Windows 11 x64 | `BoardDuet-Windows-x86_64.exe` | 单文件，双击打开，无需安装 |
+| macOS Apple 芯片 / Intel | `BoardDuet-macOS-arm64.zip` / `BoardDuet-macOS-x86_64.zip` | 解压，将 BoardDuet.app 拖入「应用程序」 |
+| Linux x86_64 | `BoardDuet-Linux-x86_64.deb` 或 `.tar.gz` | 使用系统安装器，或解压运行 `./BoardDuet` |
+
+1. 打开 [本机工作台](http://127.0.0.1:8765/)，首次输入两次密码，点击「确认」。
+2. 在接板电脑上按需[安装设备工具](./USER_GUIDE.md#设备工具)。点「检测设备 → 设备设置」，绑定串口、ADB 序列号或下载设备。只用串口不需要烧录工具。
+3. 在网页操作，或从「远程连接 → 高级 · 编译服务器 Agent 接入」配对受限客户端。默认只读，按需授权。
+
+> 首次设置没有邀请码，能访问管理页的第一位用户可以设置密码。默认只监听本机。先设密码再开放可信内网，不要把管理端口暴露到公网。
+
+在「设备设置 → 软件更新」检查新版，也可开启每日提醒。下载后退出旧服务，再替换程序；不会中断烧录或自动执行下载的文件。详见[安装和更新](./USER_GUIDE.md#软件更新)。
 
 ### 从源码运行
 
-在项目根目录执行。Linux / macOS：
+建议使用标准版 CPython 3.12，Windows 和 macOS 支持 3.11–3.14，Linux 支持 3.10–3.14。在项目根目录执行。Linux / macOS：
 
 ```sh
 python3 -m venv .venv
@@ -40,16 +54,6 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\BoardDuet.bat
 ```
-
-### 使用分发包
-
-如已获取构建好的 ZIP，完整解压后启动，无需安装 Python 依赖包。Windows 打开 [BoardDuet.bat](./BoardDuet.bat)，macOS 打开 [BoardDuet.command](./BoardDuet.command)，Linux 运行 [BoardDuet.sh](./BoardDuet.sh) 或安装 amd64 DEB。分发包不含 Python 解释器、固件或厂商设备工具。
-
-1. 打开 [本机工作台](http://127.0.0.1:8765/)，首次输入两次密码，点击「确认」。
-2. 在接板电脑上按需[安装设备工具](./USER_GUIDE.md#设备工具)。点「检测设备 → 设备设置」，绑定串口、ADB 序列号或下载设备。只用串口不需要烧录工具。
-3. 在网页操作，或从「远程连接 → 高级 · 编译服务器 Agent 接入」配对受限客户端。默认只读，按需授权。
-
-> 首次设置没有邀请码，能访问管理页的第一位用户可以设置密码。默认只监听本机。先设密码再开放可信内网，不要把管理端口暴露到公网。
 
 ### 让 Agent 先读，再写
 

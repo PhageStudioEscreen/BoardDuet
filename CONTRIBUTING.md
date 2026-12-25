@@ -20,7 +20,25 @@ python browser_qa.py
 
 不要把真实设备、密钥或固件设为自动化测试的默认输入。涉及烧录、远程授权或设备选择的修改，请覆盖拒绝路径、任务去重和断线恢复；未进行实板测试时请明确说明。
 
-## 打包
+## 桌面独立版与发布
+
+本机使用 CPython 3.12 的干净虚拟环境，在目标系统上构建：
+
+```sh
+python -m pip install --only-binary=:all: -r requirements-build.txt
+python build_native.py
+```
+
+[打包脚本](./build_native.py)将 Web 资源、远端单文件客户端、运行环境和许可声明打包，使用临时状态目录与随机端口启动成品，验证页面、版本、诊断和退出。产物写入 `dist/native/`，Linux 有 dpkg-deb 时额外生成 DEB。独立版不包含厂商工具、固件或账户数据。构建依赖和 Python 的许可证位于程序资源的 `licenses/` 下。
+
+[桌面构建工作流](./.github/workflows/release.yml)支持两种入口：
+
+- **试构建**：Actions → Desktop packages → Run workflow。版本来自 [VERSION](./VERSION)，只生成 Actions artifacts，不创建 Release。私有仓库的运行会消耗 Actions 用量。
+- **正式发布**：从包含该工作流的提交在 GitHub 网页创建并发布 `vX.Y.Z` 格式的正式 Release。仅推送 tag 或发布预览版不触发。工作流将 tag 写入成品，Windows x64、macOS Intel / Apple 芯片、Linux x86_64 四个任务并行；都成功后才上传五个附件，最后上传 `SHA256SUMS` 供客户端判断是否已就绪。更新 [VERSION](./VERSION) 可使源码版显示相同版本。
+
+当前流程需要允许发布后添加附件。若仓库启用不可变发行版，请先通过试构建获取附件，上传到草稿后再发布，并调整自动上传步骤。不要给应用分发 GitHub 令牌。更换签名方案后要对签名后的最终文件重新计算校验和。
+
+## Python 兼容包
 
 1. 从干净的检出构建，使用 `python build_packages.py`。已有可信 wheel 缓存时可改用 `python build_packages.py --wheels dist/wheels`。生成 DEB 需要 `dpkg-deb`。
 2. 检查 `dist/release/SHA256SUMS`。在该目录运行 `sha256sum -c SHA256SUMS`。校验和用于检测文件变化，不代替发布者身份认证。

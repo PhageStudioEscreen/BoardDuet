@@ -249,6 +249,16 @@ class Workstation(unittest.TestCase):
         with Listener(self.b, port) as restarted:
             self.assertEqual(restarted.server_port, port)
 
+    def test_update_check_needs_a_management_session(self):
+        with listener(self.b) as server, patch("rkserver.check_update", return_value={"newer": False}) as check:
+            self.assertFalse(request(server.server_port, "ui.update")["ok"])
+            check.assert_not_called()
+            password = secrets.token_urlsafe(18)
+            token = server.auth.unlock("test", dict(password=password, confirm=password, setup=True))
+            result = request(server.server_port, "ui.update", token)
+            self.assertEqual(result["result"], {"newer": False})
+            check.assert_called_once_with()
+
     def test_launcher_cannot_bypass_password(self):
         with listener(self.b) as server:
             port = server.server_port
@@ -305,7 +315,7 @@ class Workstation(unittest.TestCase):
             self.assertFalse(request(s.server_port, "doctor", s.secret, host=8765)["ok"])
             self.assertTrue(call("doctor")["ok"])
             self.assertNotIn("source", call("workspace.info")["result"])
-            for action in ("service.stop", "link.status", "link.code", "link.revoke",
+            for action in ("service.stop", "ui.update", "link.status", "link.code", "link.revoke",
                            "config.get", "config.set", "serial.takeover", "adb.shell"):
                 self.assertFalse(call(action, params={"board": self.b.cfg["board"]})["ok"], action)
 

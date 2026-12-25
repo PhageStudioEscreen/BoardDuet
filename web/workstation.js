@@ -132,6 +132,7 @@ function startupError(err){
 async function boot(){
   const role=await (await fetch("/role")).json();
   guest=role.remote;
+  $("appVersion").textContent="v"+role.version;
   setupRequired=role.private&&role.setup===true;
   code=sessionStorage.getItem(guest?"rk-guest":"rk-local")||"";
   if(setupRequired||!code)return login();
@@ -150,6 +151,57 @@ async function startWorkspace(){
   if($("login").open)return;
   document.body.classList.remove("locked");
   if(document.activeElement===document.body)focusTerminal();
+  if(!guest&&!station){
+    $("updates").hidden=false;
+    $("autoUpdate").checked=localStorage.getItem("boardduet-check-updates")==="1";
+    checkDaily();
+    setInterval(checkDaily,3600000);
+  }
+}
+
+function checkDaily(){
+  if(stopped||!code||guest||station||$("login").open||!$("autoUpdate").checked)return;
+  const last=Number(localStorage.getItem("boardduet-last-check"));
+  if(!last||Date.now()-last>=86400000)checkUpdate(true);
+}
+$("autoUpdate").onchange=()=>{
+  localStorage.setItem("boardduet-check-updates",$("autoUpdate").checked?"1":"0");
+  checkDaily();
+};
+$("checkUpdate").onclick=()=>checkUpdate(false);
+async function checkUpdate(automatic){
+  const button=$("checkUpdate"), status=$("updateStatus"), links=$("updateLinks");
+  if(button.disabled||guest||station)return;
+  button.disabled=true;
+  status.hidden=false;
+  status.textContent="正在检查 GitHub 正式版…";
+  links.hidden=true;
+  links.replaceChildren();
+  try{
+    localStorage.setItem("boardduet-last-check",String(Date.now()));
+    const result=await api("ui.update");
+    if(stopped||$("login").open)return;
+    $("newVersion").textContent=result.newer?" → v"+result.latest:"";
+    $("settings").classList.toggle("hasUpdate",result.newer);
+    if(!result.newer){
+      status.textContent="已是最新版本";
+      return;
+    }
+    const ready=result.downloads.length>0;
+    status.textContent=ready?"下载后请等任务结束，在本机退出服务，再替换程序或安装新版。配置和密码会保留。":
+      "发现新版，当前平台的安装包尚未就绪，请稍后再检查。";
+    for(const file of result.downloads){
+      const link=el("a","下载 "+file.name);
+      link.href=file.url;link.target="_blank";link.rel="noreferrer";
+      links.append(link);
+    }
+    links.hidden=!ready;
+    if(automatic)notify("BoardDuet v"+result.latest+" 已发布，可在设备设置中查看");
+  }catch(err){
+    status.textContent=err.message;
+  }finally{
+    button.disabled=false;
+  }
 }
 function showTools(){
   const names={adb:"ADB",fastboot:"Fastboot",rockusb:"Rockchip"};

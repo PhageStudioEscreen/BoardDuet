@@ -9,9 +9,13 @@
 | [@xterm/xterm](https://www.npmjs.com/package/@xterm/xterm/v/6.0.0) | 6.0.0 | [MIT](./web/vendor/xterm.LICENSE)，含终端样式 |
 | [@xterm/addon-fit](https://www.npmjs.com/package/@xterm/addon-fit/v/0.11.0) | 0.11.0 | [MIT](./web/vendor/addon-fit.LICENSE) |
 
-## 工作台 ZIP 和 DEB 中的运行依赖
+## 桌面独立版
 
-源码安装使用 [requirements.txt](./requirements.txt)。发行包从对应 wheel 复制运行文件和许可文本，保留在 `*.dist-info/` 或其 `licenses/` 下。下表链接指向对应版本的上游下载页（含源码）。受限 Agent 单文件客户端只使用 Python 标准库。
+原生构建包含 [CPython](https://www.python.org/psf/license/) 运行时、[PyInstaller 启动程序](https://pyinstaller.org/en/stable/license.html)（GPL 及其打包例外）和 [certifi](https://pypi.org/project/certifi/)（MPL-2.0，供 GitHub HTTPS 证书校验）。构建时从实际使用的 Python 与安装包复制版权和许可文本到程序资源的 `licenses/`，不改变这些组件的许可。
+
+## 工作台运行依赖
+
+源码安装使用 [requirements.txt](./requirements.txt)。Python 兼容包从对应 wheel 复制运行文件和许可文本，保留在 `*.dist-info/` 或其 `licenses/` 下。下表链接指向对应版本的上游下载页（含源码）。受限 Agent 单文件客户端只使用 Python 标准库。
 
 | 组件 | 许可 |
 | --- | --- |

@@ -17,6 +17,7 @@ from rkpair import pair as pair, profile
 from rklink import Link
 from rkstations import Stations
 from rkwebauth import WebAuth
+from rkupdate import VERSION, check_update
 from rkcore import ROOT, Fault, atomic_json, instance_lock, require
 
 WEB_FILES = {
@@ -176,7 +177,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/role":
             return self.send_content(json.dumps({"remote": self.server.remote, "private": self.server.private_ui,
-                                                 "setup": bool(self.server.auth and self.server.auth.setup)}).encode())
+                                                 "version": VERSION, "setup": bool(self.server.auth and self.server.auth.setup)}).encode())
         if self.path == "/stream" and self.local_origin() and self.headers.get("Upgrade", "").lower() == "websocket":
             from simple_websocket import Server, ConnectionClosed
             env = {"HTTP_" + k.upper().replace("-", "_"): v for k, v in self.headers.items()}
@@ -259,6 +260,8 @@ class Handler(BaseHTTPRequestHandler):
             elif self.server.auth and action == "ui.logout" and self.local_origin():
                 self.server.auth.logout(self.web_token())
                 result = {}
+            elif self.server.auth and action == "ui.update" and not station and self.local_origin():
+                result = check_update()
             elif self.server.station_rpc:
                 result = self.server.station_rpc.rpc(self.headers["Authorization"][7:], action, p, session,
                                                      self.server.closing)

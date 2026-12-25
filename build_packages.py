@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "dist" / "release"
 COMMON = """
 rkcore.py rkbackend.py rkserial.py rkstorage.py rkevents.py rkserver.py rkctl.py
-rkctl_remote.py rkpair.py rklink.py rkstations.py rkwebauth.py rkdesktop.py requirements.txt
+rkctl_remote.py rkpair.py rklink.py rkstations.py rkwebauth.py rkdesktop.py rkupdate.py VERSION requirements.txt
 web/app.css web/app.js web/workstation.js web/index.html USER_GUIDE.md AGENT_GUIDE.md
 web/vendor/xterm.css web/vendor/xterm.mjs web/vendor/addon-fit.mjs
 web/vendor/xterm.LICENSE web/vendor/addon-fit.LICENSE
