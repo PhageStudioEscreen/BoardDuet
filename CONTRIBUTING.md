@@ -2,6 +2,24 @@
 
 先按 [快速开始](./README.md#快速开始) 建立虚拟环境。建议使用 CPython 3.12。用模拟设备提交最小复现；安全问题请按 [安全说明](./SECURITY.md) 私下报告。
 
+## 目录结构
+
+从仓库根目录运行下面的命令。桌面启动器、`rkctl.py` 和可单独复制到编译服务器的 `rkctl_remote.py` 保留在根目录。
+
+| 目录 | 职责 |
+| --- | --- |
+| [boardduet/](./boardduet/) | Python 应用包。`__main__.py` 启动桌面工作台，`server.py` 处理网页请求，`backend.py` 统一调度本机设备。 |
+| [web/](./web/) | Web 界面和离线终端资源；第三方静态文件放在 `vendor/`。 |
+| [tests/](./tests/) | 单元测试、集成测试和浏览器回归；`fakes.py` 模拟设备，`fixtures.py` 提供临时 HTTP 和 SSH 服务。 |
+| [scripts/](./scripts/) | 独立版与 Python 兼容包的构建脚本、打包入口。 |
+| [packaging/](./packaging/) | 操作系统安装资源，例如 Linux 桌面入口。 |
+| [docs/](./docs/) | 用户操作、Agent 命令、旧版 GUI 和设计记录。 |
+| [legacy/](./legacy/) | Windows Tk 回退工具，不参与独立桌面版构建。 |
+| [tools/](./tools/) | 按平台隔离的 Fastboot、Rockchip 烧录工具和随附声明；打包前检查摘要。 |
+| [licenses/](./licenses/) | 需额外随包分发的第三方许可。 |
+
+`dist/` 是本地构建输出，不提交。运行状态默认保存在用户目录 `~/.rkctl`，不要放进源码或分发包。新增运行模块或资源时，同步检查[兼容包白名单](./scripts/build_packages.py)和[独立版资源收集](./scripts/build_native.py)。
+
 ## 测试
 
 在激活的虚拟环境中运行：
@@ -15,7 +33,7 @@ python -m unittest discover -v
 ```sh
 python -m pip install playwright
 python -m playwright install chromium
-python browser_qa.py
+python -m tests.browser_qa
 ```
 
 不要把真实设备、密钥或固件设为自动化测试的默认输入。涉及烧录、远程授权或设备选择的修改，请覆盖拒绝路径、任务去重和断线恢复；未进行实板测试时请明确说明。
@@ -26,10 +44,10 @@ python browser_qa.py
 
 ```sh
 python -m pip install --only-binary=:all: -r requirements-build.txt
-python build_native.py
+python -m scripts.build_native
 ```
 
-[打包脚本](./build_native.py)将 Web 资源、远端单文件客户端、运行环境和许可声明打包，使用临时状态目录与随机端口启动成品，验证页面、版本、诊断和退出。产物写入 `dist/native/`，Linux 有 dpkg-deb 时额外生成 DEB。独立版不包含厂商工具、固件或账户数据。构建依赖和 Python 的许可证位于程序资源的 `licenses/` 下。
+[打包脚本](./scripts/build_native.py)将 Web 资源、远端单文件客户端、运行环境和许可声明打包，使用临时状态目录与随机端口启动成品，验证页面、版本、诊断和退出。产物写入 `dist/native/`，Linux 有 dpkg-deb 时额外生成 DEB。独立版仅内置当前平台的 Fastboot 和 Rockchip 烧录工具，不包含固件或账户数据。构建依赖和 Python 的许可证位于程序资源的 `licenses/` 下。
 
 [桌面构建工作流](./.github/workflows/release.yml)支持两种入口：
 
@@ -40,9 +58,9 @@ python build_native.py
 
 ## Python 兼容包
 
-1. 从干净的检出构建，使用 `python build_packages.py`。已有可信 wheel 缓存时可改用 `python build_packages.py --wheels dist/wheels`。生成 DEB 需要 `dpkg-deb`。
+1. 从干净的检出构建，使用 `python -m scripts.build_packages`。已有可信 wheel 缓存时可改用 `python -m scripts.build_packages --wheels dist/wheels`。生成 DEB 需要 `dpkg-deb`。
 2. 检查 `dist/release/SHA256SUMS`。在该目录运行 `sha256sum -c SHA256SUMS`。校验和用于检测文件变化，不代替发布者身份认证。
-3. 核对许可证和[第三方声明](./THIRD_PARTY_NOTICES.md)，检查压缩包、DEB 和 Git 历史，不发布 SDK 工具、USB 驱动、私人配置、日志、密钥或固件。只使用本次清单列出的产物。
+3. 核对许可证和[第三方声明](./THIRD_PARTY_NOTICES.md)，检查压缩包、DEB 和 Git 历史，仅纳入已核对授权和摘要的工具，不发布整个 SDK、USB 驱动、私人配置、日志、密钥或固件。只使用本次清单列出的产物。
 4. 在目标平台验证启动、登录、退出及无工具时的提示。实板写入仅在获准的测试板上进行，并事先准备恢复手段。
 
 提交改动时描述目的、测试环境和已知限制。请确保有权贡献代码；第三方代码需标明来源与授权，不要用项目 MIT 声明替换上游版权信息。

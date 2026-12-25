@@ -4,7 +4,7 @@
 
 BoardDuet connects developers and AI agents to the same physical board. Build with your own toolchain, flash a reviewed image, then feed real device output back into the next change.
 
-[安装与操作](./USER_GUIDE.md) · [Agent 命令](./AGENT_GUIDE.md) · [安全边界](./SECURITY.md) · [参与开发](./CONTRIBUTING.md)
+[安装与操作](./docs/user-guide.md) · [Agent 命令](./docs/agent-guide.md) · [安全边界](./SECURITY.md) · [项目结构与开发](./CONTRIBUTING.md#目录结构)
 
 ## 从一次修改到实板反馈
 
@@ -30,12 +30,12 @@ BoardDuet connects developers and AI agents to the same physical board. Build wi
 | Linux x86_64 | `BoardDuet-Linux-x86_64.deb` 或 `.tar.gz` | 使用系统安装器，或解压运行 `./BoardDuet` |
 
 1. 打开 [本机工作台](http://127.0.0.1:8765/)，首次输入两次密码，点击「确认」。
-2. 在接板电脑上按需[安装设备工具](./USER_GUIDE.md#设备工具)。点「检测设备 → 设备设置」，绑定串口、ADB 序列号或下载设备。只用串口不需要烧录工具。
+2. Fastboot 和 Rockchip `upgrade_tool` 已随包提供，默认无需配置。ADB 和 USB 驱动请按需[安装](./docs/user-guide.md#设备工具)。点「检测设备 → 设备设置」，绑定串口、ADB 序列号或下载设备。只用串口不需要烧录工具。
 3. 在网页操作，或从「远程连接 → 高级 · 编译服务器 Agent 接入」配对受限客户端。默认只读，按需授权。
 
 > 首次设置没有邀请码，能访问管理页的第一位用户可以设置密码。默认只监听本机。先设密码再开放可信内网，不要把管理端口暴露到公网。
 
-在「设备设置 → 软件更新」检查新版，也可开启每日提醒。下载后退出旧服务，再替换程序；不会中断烧录或自动执行下载的文件。详见[安装和更新](./USER_GUIDE.md#软件更新)。
+在「设备设置 → 软件更新」检查新版，也可开启每日提醒。下载后退出旧服务，再替换程序；不会中断烧录或自动执行下载的文件。详见[安装和更新](./docs/user-guide.md#软件更新)。
 
 ### 从源码运行
 
@@ -67,10 +67,10 @@ RK="$HOME/.local/bin/rkctl-remote"
 "$RK" serial tail --lines 80 --json
 ```
 
-以上命令不会写入固件。后续的镜像上传、计划预览、请求号去重、验证启动和板端测试见 [Agent 手册](./AGENT_GUIDE.md)。关闭网页不会停止服务；退出请用「设备设置 → 退出服务」。
+以上命令不会写入固件。后续的镜像上传、计划预览、请求号去重、验证启动和板端测试见 [Agent 手册](./docs/agent-guide.md)。关闭网页不会停止服务；退出请用「设备设置 → 退出服务」。
 
 ## 许可
 
 BoardDuet 自有代码采用 [MIT](./LICENSE)。[第三方声明](./THIRD_PARTY_NOTICES.md) 列出了离线终端、Python 依赖与外部工具的边界。项目独立开发，不代表芯片、板卡或工具厂商。
 
-[旧版 Windows Tk 工具](./LEGACY_GUI.md) · [初版设计记录](./INTEGRATION_PLAN.md)
+[旧版 Windows Tk 工具](./docs/legacy-gui.md) · [初版设计记录](./docs/design-history.md)

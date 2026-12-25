@@ -5,3 +5,12 @@ web/vendor/** -text
 
 *.command text eol=lf
 *.sh text eol=lf
+
+# Preserve vendor bytes and checksums across checkouts, including Windows.
+tools/*/fastboot binary
+tools/*/upgrade_tool binary
+tools/*/*.exe binary
+tools/*/*.dll binary
+tools/*/platform-tools.NOTICE.txt binary
+tools/*/config.ini text eol=lf
+tools/*/SHA256SUMS text eol=lf

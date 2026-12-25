@@ -11,5 +11,5 @@ if not "%~1"=="" (
 if errorlevel 1 pause
 exit /b
 :desktop
-"%PY%" -X utf8 rkdesktop.py
+"%PY%" -X utf8 -m boardduet
 exit /b %errorlevel%

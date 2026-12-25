@@ -1,0 +1,335 @@
+"""Local workstation UI plus optional, separately authenticated RPC listener."""
+import contextlib
+import hashlib
+import hmac
+import json
+import secrets
+import socket
+import ssl
+import sys
+import threading
+import time
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from boardduet.agent_link import Link
+from boardduet.backend import Backend
+from boardduet.core import ROOT, Fault, atomic_json, instance_lock, require
+from boardduet.pairing import profile
+from boardduet.stations import Stations
+from boardduet.updates import VERSION, check_update
+from boardduet.web_auth import WebAuth
+
+WEB_FILES = {
+    "/workstation.js": "text/javascript", "/": "text/html", "/app.js": "text/javascript", "/app.css": "text/css",
+    "/vendor/xterm.mjs": "text/javascript", "/vendor/addon-fit.mjs": "text/javascript",
+    "/vendor/xterm.css": "text/css",
+}
+
+
+class Listener(ThreadingHTTPServer):
+    daemon_threads = True
+    # POSIX permits rebinding after TIME_WAIT, not a second live listener.
+    # Windows SO_REUSEADDR permits conflicting binds, so leave it disabled there.
+    allow_reuse_address = sys.platform != "win32"
+
+    def __init__(self, backend, port, remote=False, guest=None, listen="127.0.0.1"):
+        require(listen == "127.0.0.1" or (listen == "0.0.0.0" and sys.platform == "linux" and not remote),
+                "BAD_BIND", "仅 Linux 管理服务支持全接口监听")
+        require(not guest or remote, "BAD_ROLE", "远端网页必须使用远程权限")
+        self.guest = guest
+        self.link = None
+        self.closing = threading.Event()
+        self.station_rpc = None
+        self.stations = None if remote else Stations(backend)
+        self.backend, self.remote = backend, remote
+        self.secret = "" if guest else secrets.token_urlsafe(32)
+        self.private_ui = not remote
+        self.linux_server = self.private_ui and sys.platform == "linux"
+        self.auth = WebAuth(backend.state) if self.private_ui else None
+        self.tls = None
+        self.lan_tls = None
+        if listen == "0.0.0.0":
+            # Keep the SSH bootstrap and CLI on their existing loopback HTTP path.
+            # Non-loopback requests require HTTPS and a management session.
+            profile(backend.state, port or 1)
+            self.lan_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            self.lan_tls.load_cert_chain(backend.state / "server.pem", backend.state / "key.pem")
+        if remote and not guest:
+            self.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            self.tls.load_cert_chain(backend.state / "server.pem", backend.state / "key.pem")
+        super().__init__((listen, port), Handler)
+
+    def service_actions(self):
+        if self.station_rpc:
+            self.station_rpc.prune()
+
+    def server_close(self):
+        # Wake log readers before the owner disposes the SQLite connection.
+        with self.backend.journal.changed:
+            self.closing.set()
+            self.secret = ""
+            self.backend.journal.changed.notify_all()
+        if self.stations:
+            self.stations.close()
+        super().server_close()
+
+    def launch_url(self):
+        return f"http://127.0.0.1:{self.server_port}/"
+
+    def get_request(self):
+        sock, addr = super().get_request()
+        sock.settimeout(20)
+        if self.tls:
+            sock = self.tls.wrap_socket(sock, server_side=True, do_handshake_on_connect=False)
+        return sock, addr
+
+    def external(self, sock, addr):
+        return self.lan_tls is not None and (sock.getsockname()[0] != "127.0.0.1" or addr[0] != "127.0.0.1")
+
+    def finish_request(self, request, client_address):
+        # Negotiate HTTPS in the worker thread. Wrapping detaches the original
+        # socket, so the worker must also shut down and close the TLS socket.
+        if self.external(request, client_address) and request.recv(1, socket.MSG_PEEK) == b"\x16":
+            try:
+                with self.lan_tls.wrap_socket(request, server_side=True) as secure:
+                    try:
+                        super().finish_request(secure, client_address)
+                    finally:
+                        with contextlib.suppress(OSError):
+                            secure.shutdown(socket.SHUT_WR)
+            except (ssl.SSLError, ConnectionError, TimeoutError):
+                pass
+        else:
+            super().finish_request(request, client_address)
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def setup(self):
+        self.lan = self.server.external(self.request, self.client_address)
+        super().setup()
+
+    def log_message(self, *args):
+        pass  # Requests and credentials do not belong in the audit stream.
+
+    def send_content(self, data, mime="application/json", code=200):
+        self.send_response(code)
+        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        # xterm's DOM renderer creates style elements for cell geometry and colors.
+        self.send_header("Content-Security-Policy", "default-src 'self'; style-src-elem 'self' 'unsafe-inline'; "
+                         "frame-ancestors 'none'; base-uri 'none'; object-src 'none'")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def web_host(self):
+        host = self.headers.get("Host", "")
+        port = self.server.guest or self.server.server_port
+        if self.lan:
+            return host == f"{self.connection.getsockname()[0]}:{port}"
+        return host in (f"127.0.0.1:{port}", f"localhost:{port}")
+
+    def local_origin(self):
+        host = self.headers.get("Host", "")
+        scheme = "https://" if self.lan else "http://"
+        return self.web_host() and self.headers.get("Origin") == scheme + host
+
+    def web_token(self):
+        header = self.headers.get("Authorization", "")
+        return header[7:] if header.startswith("Bearer ") else ""
+
+    def authorized(self):
+        if self.server.station_rpc:
+            header = self.headers.get("Authorization", "")
+            return header.startswith("Bearer ") and self.server.station_rpc.authorize(header[7:])
+        if self.server.guest:
+            secret = self.server.secret
+            return (self.local_origin() and bool(secret) and
+                    hmac.compare_digest(self.headers.get("Authorization", "").encode(), ("Bearer " + secret).encode()))
+        if not self.server.remote:
+            if self.local_origin() and self.headers.get("X-RK-UI") == "1":
+                return self.server.auth.valid(self.web_token())
+            return (not self.lan and not self.headers.get("Origin") and not self.headers.get("X-RK-UI")
+                    and hmac.compare_digest(self.headers.get("Authorization", "").encode(),
+                                            ("Bearer " + self.server.secret).encode()))
+        try:
+            record = json.loads((self.server.backend.state / "paired.json").read_text("utf-8"))
+            header = self.headers.get("Authorization", "")
+            return (header.startswith("Bearer ") and
+                    hmac.compare_digest(record["hash"], hashlib.sha256(header[7:].encode()).hexdigest()))
+        except (OSError, KeyError, ValueError):
+            return False
+
+    def do_GET(self):
+        if (self.server.remote and not self.server.guest) or not self.web_host():
+            return self.send_error(403)
+        if self.lan and not isinstance(self.connection, ssl.SSLSocket):
+            self.send_response(302)
+            self.send_header("Location", "https://" + self.headers["Host"] + "/")
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            return
+        if self.path == "/role":
+            return self.send_content(json.dumps({"remote": self.server.remote, "private": self.server.private_ui,
+                                                 "version": VERSION, "setup": bool(self.server.auth and self.server.auth.setup)}).encode())
+        if self.path == "/stream" and self.local_origin() and self.headers.get("Upgrade", "").lower() == "websocket":
+            from simple_websocket import ConnectionClosed, Server
+            env = {"HTTP_" + k.upper().replace("-", "_"): v for k, v in self.headers.items()}
+            env["werkzeug.socket"] = self.connection
+            self.close_connection = True
+            try:
+                ws = Server.accept(env, max_message_size=512, ping_interval=15)
+                start = json.loads(ws.receive(timeout=5))
+                token = start.get("code", "")
+                def valid():
+                    if self.server.auth:
+                        return self.server.auth.valid(token)
+                    return bool(self.server.secret) and hmac.compare_digest(token, self.server.secret)
+
+                if not valid():
+                    ws.close()
+                    return
+                station = start.get("station", "")
+                if station and not self.server.stations:
+                    ws.close()
+                    return
+                cursor = start.get("after")
+                journal = self.server.backend.journal
+                with journal.lock:
+                    if self.server.closing.is_set():
+                        ws.close()
+                        return
+                    if not station and cursor is not None and cursor > journal.cursor():
+                        cursor = None
+                while ws.connected and self.server.secret and valid():
+                    if station:
+                        data = self.server.stations.route(station, "peer.live", {"after": cursor}, "stream")
+                    else:
+                        data = journal.live(cursor, closing=self.server.closing)
+                    cursor = data["cursor"]
+                    if not self.server.secret or not valid():
+                        ws.close()
+                        break
+                    if data["events"] or data["gap"]:
+                        ws.send(json.dumps(data, ensure_ascii=False))
+                        # At most one batch in flight. A frozen tab skips to the
+                        # current tail on resume rather than buffering indefinitely.
+                        if start.get("ack") and ws.receive(timeout=30) != str(cursor):
+                            ws.close()
+                            break
+            except (ConnectionClosed, OSError, ValueError, TypeError, AttributeError, Fault):
+                pass
+            return
+        if self.path not in WEB_FILES:
+            return self.send_error(404)
+        path = ROOT / "web" / (self.path[1:] or "index.html")
+        self.send_content(path.read_bytes(), WEB_FILES[self.path])
+
+    def do_POST(self):
+        if self.lan and not isinstance(self.connection, ssl.SSLSocket):
+            self.close_connection = True
+            return self.send_error(403, "HTTPS required")
+        if self.server.guest and not self.server.secret:
+            # An SSH reconnect may already accept TCP while the RPC probe is in flight.
+            # Don't invalidate the browser session until credentials are actually checked.
+            return self.send_content(b'{"v":1,"ok":false,"code":"CONNECTING","error":"Reconnecting"}', code=503)
+        unlock = self.server.private_ui and self.path == "/unlock" and self.local_origin()
+        if not unlock and (self.path != "/v1" or not self.authorized()):
+            return self.send_content(b'{"v":1,"ok":false,"code":"UNAUTHORIZED","error":"Access denied"}', code=403)
+        response = {"v": 1}
+        try:
+            n = int(self.headers.get("Content-Length", 0))
+            require(0 < n <= (32768 if unlock else 1024**2), "BAD_SIZE", "请求超出范围")
+            body = json.loads(self.rfile.read(n))
+            require(isinstance(body, dict) and body.get("v") == 1, "BAD_VERSION", "需要协议 v1")
+            p = body.get("params", {})
+            backend = self.server.backend
+            if self.server.guest and not self.authorized():
+                raise Fault("UNAUTHORIZED", "连接已失效")
+            station = body.get("station", "")
+            action = body.get("action", "")
+            session = body.get("session", "cli")
+            if unlock:
+                result = self.server.auth.unlock(self.client_address[0], body)
+            elif self.server.auth and action == "ui.logout" and self.local_origin():
+                self.server.auth.logout(self.web_token())
+                result = {}
+            elif self.server.auth and action == "ui.update" and not station and self.local_origin():
+                result = check_update()
+            elif self.server.station_rpc:
+                result = self.server.station_rpc.rpc(self.headers["Authorization"][7:], action, p, session,
+                                                     self.server.closing)
+            elif station:
+                require(self.server.stations, "DENIED", "远程入口不能转发至其他工作台")
+                result = self.server.stations.route(station, action, p, session)
+            elif self.server.stations and action == "station.attach":
+                require(self.server.linux_server and not self.headers.get("Origin")
+                        and not self.headers.get("X-RK-UI"), "DENIED", "仅限 Linux 接板账户")
+                result = self.server.stations.attach(p)
+            elif self.server.stations and action.startswith("station."):
+                result = self.server.stations.dispatch(action, p)
+            elif not self.server.remote and body["action"].startswith("link.") and self.server.link:
+                result = self.server.link.dispatch(body["action"], p)
+            elif body["action"] == "service.stop" and not self.server.remote:
+                with backend.exclusive():
+                    backend.stopping = True
+                    threading.Thread(target=self.server.shutdown, daemon=True).start()
+                result = {"stopping": True}
+            else:
+                result = backend.dispatch(body["action"], p, self.server.remote, body.get("session", "cli"))
+            if not unlock and body["action"] == "doctor":
+                result["web_terminal"] = True
+                result["remote_enabled"] = bool(getattr(self.server, "bridge", self.server.remote))
+                if self.server.link and not station:
+                    result["link"] = self.server.link.status()
+                    result["remote_enabled"] |= result["link"]["phase"] == "online"
+            response.update(ok=True, board=p.get("board") if station else backend.cfg["board"], result=result)
+        except Exception as e:
+            response.update(ok=False, code=getattr(e, "code", "BAD_REQUEST"), error=str(e),
+                            retryable=getattr(e, "retry", False))
+        try:
+            self.send_content(json.dumps(response, ensure_ascii=False).encode())
+        except OSError:
+            pass
+
+
+def serve(state, port, bridge, browser, listen="127.0.0.1"):
+    with instance_lock(), contextlib.ExitStack() as stack:
+        backend = Backend(state)
+        local = stack.enter_context(Listener(backend, port, listen=listen))
+        local.bridge = bridge
+        local.link = Link(backend)
+        stack.callback(local.link.close)
+        if bridge:
+            require((state / "paired.json").exists(), "NOT_PAIRED", "请先运行 rkctl pair")
+            remote = stack.enter_context(Listener(backend, bridge, True))
+            threading.Thread(target=remote.serve_forever, daemon=True).start()
+            stack.callback(remote.shutdown)
+        url = local.launch_url()
+        atomic_json(state / "local.json", {"port": local.server_port, "token": local.secret,
+                                            "private_ui": local.private_ui, "listen": listen})
+        label = f"HTTPS {listen}:{local.server_port}" if local.lan_tls else "仅本机"
+        print(f"BoardDuet · {url} · {label}" + (f" · 远程 TLS {bridge}" if bridge else ""), flush=True)
+        local.stations.restore()
+        if not bridge:
+            local.link.restore()
+        if browser:
+            webbrowser.open(url)
+        try:
+            local.serve_forever()
+        except KeyboardInterrupt:
+            print("正在退出；烧录任务将执行到结束。")
+        finally:
+            backend.stopping = True
+            if bridge:
+                remote.shutdown()
+            while backend.active:
+                time.sleep(0.2)
+            backend.term.close()
+            (state / "local.json").unlink(missing_ok=True)

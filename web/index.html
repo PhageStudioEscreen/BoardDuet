@@ -139,9 +139,9 @@
     <details id="toolDetails"><summary>设备工具与路径</summary>
       <div class="stack"><div id="toolList"></div>
       <label>Android Platform Tools 目录<input name="platform_tools" placeholder="留空自动检测；仅使用可信官方工具"></label>
-      <p>解压后填写包含 adb 和 fastboot 的绝对目录。<a target="_blank" rel="noreferrer" href="https://developer.android.com/tools/releases/platform-tools">获取官方工具</a></p>
+      <p>已内置 Fastboot。使用外部版本时填写同时含 adb 和 fastboot 的目录。<a target="_blank" rel="noreferrer" href="https://developer.android.com/tools/releases/platform-tools">获取官方工具</a></p>
       <label>Rockchip 工具目录<input name="rockchip_tools" placeholder="包含 upgrade_tool 的目录，留空自动检测"></label>
-      <p>仅 Rockusb 烧录需要。请从板卡 SDK 获取与操作系统匹配的工具。</p>
+      <p>已内置 Rockchip 升级工具。留空使用内置版本。</p>
       </div>
     </details>
     <details id="updates" hidden>

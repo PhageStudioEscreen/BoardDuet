@@ -14,7 +14,7 @@ for py in .venv/bin/python3 python3 python3.12 python3.13 python3.14 python3.11 
     if "$py" -c 'import sys,sysconfig; sys.exit(not (sys.implementation.name == "cpython" and
         (3, 10 if sys.platform == "linux" else 11) <= sys.version_info[:2] <= (3, 14)
         and not sysconfig.get_config_var("Py_GIL_DISABLED")))' 2>/dev/null; then
-        exec "$py" -X utf8 rkdesktop.py
+        exec "$py" -X utf8 -m boardduet
     fi
 done
 if [ "$(uname -s)" = Darwin ]; then

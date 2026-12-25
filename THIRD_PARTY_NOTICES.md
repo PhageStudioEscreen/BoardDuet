@@ -31,8 +31,8 @@
 
 原生 wheel 可能包含静态链接组件，另附 [OpenSSL](./licenses/OpenSSL.LICENSE) 和 [libffi](./licenses/libffi.LICENSE) 许可。更换依赖版本、构建来源或架构后需要重新核对随包声明。
 
-## 不随项目分发
+## 随附烧录工具
 
-- **Rockchip 升级工具、配套配置、修订记录和厂商手册**：用户从板卡 SDK 获取。上游 [rkbin 许可](https://github.com/rockchip-linux/rkbin/blob/master/LICENSE) 对相应软件有分发授权，但不能据此假定所有 SDK 工具包和手册均受同一许可覆盖。本项目不打包这些文件。
-- **ADB、Fastboot、Windows USB 库和驱动**：请使用系统包、[Google Platform Tools](https://developer.android.com/tools/releases/platform-tools) 或设备厂商提供的驱动。参见 [Android SDK 条款第 3.4、3.5 条](https://developer.android.com/studio/terms)；单独开源的组件按其自身许可处理。DEB 声明系统依赖，不内嵌厂商二进制。
-- **解释器、编译环境、模型和固件**：由用户准备。推送设备镜像或上传日志前，确认有权共享对应内容。
+- **Fastboot 35.0.2 和 Windows USB 动态库**：取自 Android SDK Platform Tools，原始声明见对应平台目录内的 `platform-tools.NOTICE.txt`。参见 [AOSP Fastboot 源码](https://android.googlesource.com/platform/system/core/+/refs/heads/main/fastboot/)和 [Android SDK 条款第 3.4、3.5 条](https://developer.android.com/studio/terms)。单独开源的组件按其自身许可处理，不能把整个 SDK 视为可自由再分发。
+- **Rockchip upgrade_tool**：Windows / Linux 2.36，macOS 2.13。工具版权归 Rockchip 等权利人所有。具体来源见[工具清单](./tools/README.md)。SDK 压缩包未附独立再分发条款；不能推定另一个 [rkbin 仓库的许可](https://github.com/rockchip-linux/rkbin/blob/master/LICENSE)覆盖这些版本。公开分发前应确认相应授权。
+- 以上文件不属于 BoardDuet 的 MIT 授权范围。打包仅包含目标平台所需的程序、库、声明和配置。ADB 可执行文件、系统 USB 驱动、厂商手册、固件、编译环境和 AI 模型均不随包分发。

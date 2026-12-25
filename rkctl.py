@@ -2,15 +2,15 @@
 import argparse
 import http.client
 import json
-from pathlib import Path
 import os
 import subprocess
 import sys
 import webbrowser
+from pathlib import Path
 
 import rkctl_remote
-from rkcore import Fault
-from rkpair import COMMAND, activate, pair, payload, profile
+from boardduet.core import Fault
+from boardduet.pairing import COMMAND, activate, pair, payload, profile
 
 
 def install_remote(state, args):
@@ -42,7 +42,7 @@ def reopen(state):
 def main():
     state = Path(os.environ.get("RKCTL_HOME", Path.home() / ".rkctl")).resolve()
     if len(sys.argv) > 1 and sys.argv[1] in ("serve", "pair", "revoke", "tunnel", "stop", "install-remote"):
-        from rkserver import serve
+        from boardduet.server import serve
         parser = argparse.ArgumentParser(prog="rkctl " + sys.argv[1])
         action = sys.argv[1]
         if action == "serve":

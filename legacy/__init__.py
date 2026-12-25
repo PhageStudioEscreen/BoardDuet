@@ -1,0 +1,1 @@
+"""Standalone Windows Tk fallback."""

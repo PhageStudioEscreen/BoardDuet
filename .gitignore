@@ -55,3 +55,8 @@ serial.bin
 id_rsa
 id_ed25519
 *.bundle
+
+# Generated logs and files are not part of the checked tool payload.
+tools/*/log/
+tools/*/Log/
+tools/*/*.tmp
