@@ -1,0 +1,34 @@
+# BoardDuet 第三方组件与外部工具
+
+[MIT 许可](./LICENSE)适用于 BoardDuet 自有代码，不改变下列组件的许可。随附的原始声明和许可文本应与对应组件一起保留。
+
+## 仓库内的离线终端
+
+| 组件 | 版本 | 许可与来源 |
+| --- | --- | --- |
+| [@xterm/xterm](https://www.npmjs.com/package/@xterm/xterm/v/6.0.0) | 6.0.0 | [MIT](./web/vendor/xterm.LICENSE)，含终端样式 |
+| [@xterm/addon-fit](https://www.npmjs.com/package/@xterm/addon-fit/v/0.11.0) | 0.11.0 | [MIT](./web/vendor/addon-fit.LICENSE) |
+
+## 工作台 ZIP 和 DEB 中的运行依赖
+
+源码安装使用 [requirements.txt](./requirements.txt)。发行包从对应 wheel 复制运行文件和许可文本，保留在 `*.dist-info/` 或其 `licenses/` 下。下表链接指向对应版本的上游下载页（含源码）。受限 Agent 单文件客户端只使用 Python 标准库。
+
+| 组件 | 许可 |
+| --- | --- |
+| [pySerial 3.5](https://pypi.org/project/pyserial/3.5/#files) | BSD-3-Clause；wheel 未包含完整文本，另附[上游许可](./licenses/pyserial.LICENSE) |
+| [simple-websocket 1.1.0](https://pypi.org/project/simple-websocket/1.1.0/#files) | MIT |
+| [wsproto 1.3.2](https://pypi.org/project/wsproto/1.3.2/#files) | MIT |
+| [h11 0.16.0](https://pypi.org/project/h11/0.16.0/#files) | MIT |
+| [AsyncSSH 2.25.0](https://pypi.org/project/asyncssh/2.25.0/#files) | EPL-2.0 OR GPL-2.0-or-later；按 EPL-2.0 分发，保留源码、LICENSE 和 COPYRIGHT |
+| [cryptography 48.0.1](https://pypi.org/project/cryptography/48.0.1/#files) | Apache-2.0 OR BSD-3-Clause |
+| [CFFI 2.1.1](https://pypi.org/project/cffi/2.1.1/#files) | MIT-0 |
+| [pycparser 3.0](https://pypi.org/project/pycparser/3.0/#files) | BSD-3-Clause |
+| [typing_extensions 4.16.0](https://pypi.org/project/typing-extensions/4.16.0/#files) | PSF-2.0 |
+
+原生 wheel 可能包含静态链接组件，另附 [OpenSSL](./licenses/OpenSSL.LICENSE) 和 [libffi](./licenses/libffi.LICENSE) 许可。更换依赖版本、构建来源或架构后需要重新核对随包声明。
+
+## 不随项目分发
+
+- **Rockchip 升级工具、配套配置、修订记录和厂商手册**：用户从板卡 SDK 获取。上游 [rkbin 许可](https://github.com/rockchip-linux/rkbin/blob/master/LICENSE) 对相应软件有分发授权，但不能据此假定所有 SDK 工具包和手册均受同一许可覆盖。本项目不打包这些文件。
+- **ADB、Fastboot、Windows USB 库和驱动**：请使用系统包、[Google Platform Tools](https://developer.android.com/tools/releases/platform-tools) 或设备厂商提供的驱动。参见 [Android SDK 条款第 3.4、3.5 条](https://developer.android.com/studio/terms)；单独开源的组件按其自身许可处理。DEB 声明系统依赖，不内嵌厂商二进制。
+- **解释器、编译环境、模型和固件**：由用户准备。推送设备镜像或上传日志前，确认有权共享对应内容。

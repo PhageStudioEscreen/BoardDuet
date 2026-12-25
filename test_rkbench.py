@@ -1,0 +1,561 @@
+"""Offline regression tests. Never open a physical port or invoke a device tool."""
+import base64
+import argparse
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+from rkbackend import Backend
+from rkcore import (Fault, commands, decode, digest, instance_lock, invoke, ordered,
+                    parse_devices, parse_getvar, parse_parameter, rock_targets, scan)
+from rkctl_remote import Client, ReplyError
+from rkserver import Listener, pair
+from rkstorage import inside
+import rkctl
+import rkctl_remote
+import rkpair
+
+PARAMETER = (
+    "TYPE: GPT\r\n"
+    "CMDLINE: mtdparts=rk29xxnand:0x00002000@0x00002000(uboot),"
+    "0x00006000@0x00004000(boot),0x00300000@0x0000a000(rootfs),"
+    "-@0x0030a000(userdata:grow)\r\nuuid:rootfs=some-id\r\n"
+)
+
+
+class FakeTools:
+    def __init__(self):
+        self.writes = []
+        self.fb = "FB1\tfastboot\n"
+        self.ld = "List of rockusb connected(1)\nDevNo=1 LocationID=123 Mode=Loader\n"
+        self.sizes = "(bootloader) partition-size:boot: 0x100000\npartition-size:uboot: 1234"
+        self.adb = "List of devices attached\nADB1\tdevice usb:1-2\n"
+        self.wait = None
+        self.started = threading.Event()
+
+    def __call__(self, args, log=None, **kwargs):
+        if log:
+            self.writes.append(args)
+            self.started.set()
+            log("writing")
+            if self.wait:
+                self.wait.wait(3)
+            return "OKAY"
+        if args[1] == "ld":
+            return self.ld
+        if args[1] == "devices":
+            return self.adb if Path(args[0]).stem == "adb" else self.fb
+        if "getvar" in args:
+            return self.sizes
+        if args[1:4] == ["-s", "ADB1", "shell"]:
+            return "6.1.test\n"
+        if "pull" in args:
+            Path(args[-1]).write_bytes(b"device data")
+            return "OK"
+        if "push" in args:
+            return "OK"
+        raise AssertionError(args)
+
+
+class Logic(unittest.TestCase):
+    def test_parameter_layout_and_flags(self):
+        self.assertEqual(parse_parameter(PARAMETER), ["uboot", "boot", "rootfs", "userdata"])
+        self.assertEqual(parse_parameter(
+            "\ufeff# CMDLINE: mtdparts=old:-(wrong)\n"
+            "CMDLINE: console=ttyS0 blkdevparts=mmcblk0: 8M@4M(boot_a:bootable),\\\n"
+            "  64M(vendor-data)ro, -(rootfs:grow) root=/dev/mmcblk0p3\n"
+            "uuid:rootfs=abc (ignored)"), ["boot_a", "vendor-data", "rootfs"])
+        for bad in ("", "uuid:rootfs=abc (boot)", "CMDLINE: mtdparts=dev:",
+                    "mtdparts=dev:8M(boot),broken", "mtdparts=dev:8M(boot),-(boot)"):
+            with self.subTest(bad=bad), self.assertRaises(Fault):
+                parse_parameter(bad)
+
+    def test_order_and_exclusion(self):
+        self.assertEqual(ordered("rockusb", ["rootfs", "boot", "loader"]), ["loader", "boot", "rootfs"])
+        for parts in (["update", "boot"], ["erase", "loader"], [], ["boot", "boot"]):
+            with self.assertRaises(Fault):
+                ordered("rockusb", parts)
+        with self.assertRaises(Fault):
+            ordered("fastboot", ["recovery"])
+        self.assertEqual(commands("rockusb", "tool", "a", {"update": "u.img"}, True),
+                         [("update", ["tool", "uf", "u.img"])])
+        self.assertEqual(commands("rockusb", "tool", "a", {"erase": "l.bin"}, True),
+                         [("erase", ["tool", "ef", "l.bin"])])
+        self.assertEqual(commands("fastboot", "fb", "s", {"boot": "b"}, True)[-1],
+                         ("reboot", ["fb", "-s", "s", "reboot"]))
+
+    def test_parsers(self):
+        self.assertEqual(parse_getvar(FakeTools().sizes), {"boot": 1048576, "uboot": 1234})
+        self.assertEqual(parse_getvar("FAILED"), {})
+        self.assertEqual(rock_targets("List of rockusb connected(0)"), [])
+        self.assertEqual(rock_targets("connected(2)\nDevNo=1 LocationID=1 Mode=Loader"), ["", ""])
+        self.assertEqual(rock_targets("unknown"), [])
+        self.assertEqual(parse_devices("foo\toffline\nbar\tunauthorized\n")[1]["state"], "unauthorized")
+        self.assertEqual(decode("测试".encode("gbk")), "测试")
+
+    def test_failed_with_exit_zero(self):
+        with self.assertRaisesRegex(Fault, "FAILED"):
+            invoke([sys.executable, "-c", "print('FAILED (remote)')"], log=lambda line: None)
+
+    def test_device_flags_are_not_client_options(self):
+        with patch.object(sys, "argv", ["rkctl", "adb", "shell", "--json", "--", "tool", "--version"]):
+            self.assertEqual(rkctl_remote.parse_args(False).args, ["tool", "--version"])
+
+    @unittest.skipUnless(os.name == "nt", "Windows mutex")
+    def test_lock(self):
+        # Exercise exactly the same mutex semantics without locking the real bench.
+        with patch("rkcore.INSTANCE_MUTEX", rf"Local\RKBenchTest-{os.getpid()}"):
+            with instance_lock():
+                with self.assertRaisesRegex(Fault, "GUI"):
+                    with instance_lock():
+                        self.fail("second instance")
+
+
+class Integration(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.fake = FakeTools()
+        self.b = Backend(self.root, self.fake)
+        self.b.cfg.update(source=str(self.root), board="fixture", adb="ADB1", fastboot="FB1",
+                          rockusb="123", paths={}, fb_paths={}, agent_control=False, agent_parts=[], expires=0)
+        for file in ("BOOT.img", "uboot.img", "MiniLoaderAll.bin"):
+            (self.root / file).write_bytes(file.encode())
+
+    def tearDown(self):
+        if self.fake.wait:
+            self.fake.wait.set()
+        self.finish()
+        self.b.journal.db.close()
+        self.tmp.cleanup()
+
+    def finish(self):
+        until = time.monotonic() + 5
+        while self.b.active and time.monotonic() < until:
+            time.sleep(.01)
+        self.assertFalse(self.b.active)
+
+    def call(self, action, remote=False, **p):
+        return self.b.dispatch(action, dict(board="fixture", **p), remote)
+
+    def plan(self, mode="fastboot", parts=None, **extra):
+        return self.call("flash.plan", mode=mode, parts=parts or ["boot"], **extra)
+
+    def submit(self, plan, key="unique", remote=False):
+        return self.call("flash.run", plan=plan["plan_id"], confirm=plan["plan_id"],
+                         request_id=key, remote=remote)
+
+    def test_scan_and_manifest(self):
+        self.assertIn("boot", scan(self.root))
+        build = self.root / "build1"
+        build.mkdir()
+        data = build / "boot.img"
+        data.write_bytes(b"abc")
+        info = {"build": "build1", "images": {"boot": {"file": "boot.img", "size": 3, "sha256": digest(data)}}}
+        (build / "manifest.json").write_text(json.dumps(info))
+        self.plan(remote=True, build="build1")
+        data.write_bytes(b"bcd")
+        with self.assertRaisesRegex(Fault, "摘要"):
+            self.plan(remote=True, build="build1")
+        with self.assertRaises(Fault):
+            inside(build, "../BOOT.img")
+        with self.assertRaises(Fault):
+            self.plan("rockusb", ["parameter"])
+        with self.assertRaisesRegex(Fault, "未回退"):
+            self.plan(overrides={"boot": str(self.root / "gone.img")})
+
+    def test_parameter_drives_both_flash_panels(self):
+        with self.assertRaisesRegex(Fault, "未找到 parameter"):
+            self.call("flash.scan", mode="rockusb")
+        (self.root / "Parameter.TXT").write_text(PARAMETER, encoding="utf-8-sig")
+        (self.root / "update.img").write_bytes(b"not a partition")
+        (self.root / "oem.img").write_bytes(b"absent from parameter")
+        for mode in ("rockusb", "fastboot"):
+            layout = self.call("flash.scan", mode=mode)
+            self.assertEqual(list(layout), ["parameter", "uboot", "boot", "rootfs", "userdata"])
+            self.assertEqual([k for k, v in layout.items() if v["checked"]], ["boot", "rootfs"])
+            self.assertEqual(layout["parameter"]["supported"], mode == "rockusb")
+            self.assertEqual(layout["boot"]["name"], "BOOT.img")
+            self.assertNotIn("path", layout["rootfs"])
+            self.assertNotIn("erase", layout)
+            self.assertNotIn("loader", layout)
+        self.assertFalse(self.fake.writes)
+
+    def test_custom_parameter_changed_or_unlisted(self):
+        custom = self.root / "board-layout.txt"
+        custom.write_text("CMDLINE: mtdparts=nand:8M(boot),-(vendor:grow)")
+        overrides = dict(parameter_path=str(custom))
+        layout = self.call("flash.scan", mode="rockusb", **overrides)
+        self.assertEqual(list(layout), ["parameter", "boot", "vendor"])
+        self.assertFalse(layout["vendor"]["supported"])
+        overrides["parameter_sha256"] = layout["parameter"]["sha256"]
+        plan = self.plan("rockusb", ["boot", "parameter"], **overrides)
+        self.assertEqual(plan["images"]["parameter"]["artifact_id"], digest(custom))
+        with self.assertRaisesRegex(Fault, "不在当前 parameter"):
+            self.plan("rockusb", ["uboot"], **overrides)
+        custom.write_text("mtdparts=nand:-(boot)")
+        with self.assertRaisesRegex(Fault, "重新扫描"):
+            self.plan("rockusb", ["boot"], **overrides)
+        self.assertFalse(self.fake.writes)
+
+    def test_timeline_survives_serial_flood_and_legacy_shell_records(self):
+        j = self.b.journal
+        start = j.cursor()
+        j.add("error", "do not lose", "job-1")
+        j.add("input", "Agent/a 发送 6 字节")
+        j.add("system", "Agent/a 获得串口输入权")
+        j.add("adb", "Agent/a · adb.shell")
+        with patch("rkevents.SERIAL_CACHE_EVENTS", 50), patch("rkevents.EVENT_HISTORY", 10):
+            for i in range(150):
+                j.add("serial", str(i))
+        self.assertEqual([e["text"] for e in self.call("events", after=start)["events"]], ["do not lose"])
+        self.assertEqual([e["text"] for e in j.live(None)["events"] if e["job"]], ["do not lose"])
+        latest = j.live(start)
+        self.assertEqual(latest["events"][0]["text"], "do not lose")
+        self.assertEqual(latest["events"][-1]["text"], "149")
+        self.assertTrue(latest["gap"])
+        j.add("serial", "tail")
+        self.assertEqual([e["text"] for e in j.live(latest["cursor"])["events"]], ["tail"])
+        self.assertEqual(self.call("serial.tail", lines=1)["text"][-4:], "tail")
+
+    def test_shell_and_serial_input_do_not_generate_timeline_events(self):
+        before = self.b.journal.cursor()
+        self.b.term.device = io.BytesIO()
+        self.call("serial.send", text="version")
+        self.assertIn("6.1.test", self.call("adb.shell", args=["uname", "-r"])["text"])
+        self.assertEqual(self.b.journal.cursor(), before)
+        self.assertFalse(self.call("events", after=before)["events"])
+
+    def test_retention_counts_events_not_serial_sequence_numbers(self):
+        journal = self.b.journal
+        with patch("rkevents.EVENT_HISTORY", 3):
+            for i in range(3):
+                journal.add("flash", str(i))
+            for _ in range(12):
+                journal.add("serial", "uart")
+            journal.until_trim = 1
+            journal.add("error", "last")
+        self.assertEqual([e["text"] for e in self.call("events")["events"]], ["1", "2", "last"])
+        self.assertEqual(len(journal.read(kind="serial")["events"]), 12)
+
+    def test_job_idempotence_snapshot_and_verify(self):
+        plan = self.plan(reboot=True)
+        self.assertFalse(self.fake.writes)
+        (self.root / "BOOT.img").write_bytes(b"newer build")
+        job = self.submit(plan)
+        self.assertEqual(self.submit(plan)["job_id"], job["job_id"])
+        self.finish()
+        self.assertEqual(len(self.fake.writes), 2)
+        self.assertEqual(Path(self.fake.writes[0][-1]).read_bytes(), b"BOOT.img")
+        self.assertEqual(self.call("job.find", request_id="unique")["done"], ["boot", "reboot"])
+        self.b.journal.add("serial", "login:")
+        self.assertTrue(self.call("job.verify", job=job["job_id"], version="6.1.test")["match"])
+        with self.assertRaisesRegex(Fault, "版本"):
+            self.call("job.verify", job=job["job_id"], version="wrong")
+        self.assertEqual(self.call("job.get", job=job["job_id"])["state"], "succeeded")
+        with self.assertRaises(Fault):
+            self.submit(self.plan())
+
+    def test_verify_needs_reboot_and_fresh_output(self):
+        old = self.submit(self.plan())
+        self.finish()
+        with self.assertRaisesRegex(Fault, "未执行重启"):
+            self.call("job.verify", job=old["job_id"])
+        self.fake.wait = threading.Event()
+        self.fake.started.clear()
+        job = self.submit(self.plan(reboot=True), "next")
+        self.assertTrue(self.fake.started.wait(2))
+        self.b.journal.add("serial", "login:")
+        self.fake.wait.set()
+        self.finish()
+        with self.assertRaisesRegex(Fault, "未在限定时间"):
+            self.call("job.verify", job=job["job_id"], timeout=.05)
+        self.assertTrue(self.call("job.verify", job=job["job_id"], text="", version="6.1.test")["match"])
+
+    def test_target_recheck(self):
+        plan = self.plan()
+        self.fake.fb = "WRONG\tfastboot\n"
+        self.submit(plan)
+        self.finish()
+        self.assertEqual(self.call("job.find", request_id="unique")["state"], "failed")
+        self.assertEqual(self.fake.writes, [])
+
+    def test_bad_partition_and_ambiguous_rockusb(self):
+        self.fake.sizes = "FAILED"
+        with self.assertRaises(Fault):
+            self.plan()
+        self.fake.ld = "List of rockusb connected(2)"
+        with self.assertRaises(Fault):
+            self.plan("rockusb")
+        self.assertFalse(self.fake.writes)
+
+    def test_cancel_between_steps(self):
+        self.fake.wait = threading.Event()
+        job = self.submit(self.plan("rockusb", ["boot", "loader"]))
+        self.assertTrue(self.fake.started.wait(2))
+        with self.assertRaises(Fault):
+            self.call("serial.send", text="x")
+        self.call("job.cancel", job=job["job_id"])
+        self.fake.wait.set()
+        self.finish()
+        self.assertEqual(self.fake.writes[0][1], "ul")
+        self.assertEqual(self.fake.writes[0][-1 if sys.platform in ("darwin", "linux") else 2], "-noreset")
+        self.assertEqual(len(self.fake.writes), 1)
+        self.assertEqual(self.call("job.get", job=job["job_id"])["state"], "cancelled")
+
+    def test_simultaneous_retries_start_one_tool(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self.fake.wait = threading.Event()
+        plan = self.plan()
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            replies = list(pool.map(self.submit, [plan] * 5))
+        self.assertEqual(len({r["job_id"] for r in replies}), 1)
+        self.assertTrue(self.fake.started.wait(1))
+        self.assertEqual(len(self.fake.writes), 1)
+        self.fake.wait.set()
+
+    def test_no_late_submission_after_authorization_expires(self):
+        self.b.cfg.update(agent_parts=["boot"], expires=time.time() + 30)
+        sha = self.b.storage.commit(self._temp(b"boot"))["artifact_id"]
+        plan = self.plan(remote=True, images={"boot": sha})
+        self.b.cfg["expires"] = time.time() - 1
+        with self.assertRaisesRegex(Fault, "Web"):
+            self.submit(plan, remote=True)
+        self.assertFalse(self.fake.writes)
+
+    def test_permission_and_corrupt_snapshot(self):
+        sha = self.b.storage.commit(self._temp(b"b"))["artifact_id"]
+        p = self.plan(remote=True, images={"boot": sha})
+        with self.assertRaisesRegex(Fault, "Web"):
+            self.submit(p, remote=True)
+        self.b.cfg.update(agent_parts=["boot"], expires=time.time()+60)
+        self.b.storage.file(sha).write_bytes(b"changed")
+        self.submit(p, remote=True)
+        self.finish()
+        self.assertFalse(self.fake.writes)
+        self.assertEqual(self.call("job.find", request_id="unique")["code"], "IMAGE_CHANGED")
+
+    def _temp(self, data):
+        tmp = self.b.storage.temp()
+        tmp.write_bytes(data)
+        return tmp
+
+    def test_adb_and_remote_access(self):
+        with self.assertRaises(Fault):
+            self.call("adb.shell", remote=True, args=["uname", "-r"])
+        with self.assertRaises(Fault):
+            self.call("config.set", remote=True, agent_control=True)
+        self.b.cfg.update(agent_control=True, expires=time.time()+5)
+        self.assertIn("6.1.test", self.call("adb.shell", remote=True, args=["uname", "-r"])["text"])
+        self.fake.adb = "ADB1\tunauthorized"
+        with self.assertRaisesRegex(Fault, "USB"):
+            self.call("adb.shell", args=["uname"])
+
+    def test_lease_takeover_and_cursors(self):
+        term = self.b.term
+        term.device = object()
+        owner = term.acquire("Agent/a")
+        with self.assertRaises(Fault):
+            term.acquire("本机/b")
+        term.acquire("本机/b", force=True)
+        with self.assertRaises(Fault):
+            term.check("Agent/a", owner)
+        self.b.journal.add("serial", "old login:")
+        cursor = self.b.journal.cursor()
+        with self.assertRaisesRegex(Fault, "匹配"):
+            term.expect(cursor, "login:", .02)
+        self.b.journal.add("serial", "lo")
+        self.b.journal.add("serial", "gin:")
+        for _ in range(2):
+            self.assertEqual(term.expect(cursor, "login:", .5)["text"], "login:")
+
+    def test_serial_exec(self):
+        events = self.b.journal
+
+        class Dev:
+            def write(self, raw):
+                nonce = re.search(r"([a-f0-9]{16}) ", raw.decode())[1]
+                events.add("serial", raw.decode() + "\nok\n__RK" + nonce + ":0\n")
+                return len(raw)
+
+        self.b.term.device = Dev()
+        r = self.call("serial.exec", args=["echo", "ok"], timeout=1)
+        self.assertEqual(r["exit_code"], 0)
+        self.assertFalse(self.b.term.state()["owner"])
+
+    def test_keyboard_claims_on_first_key_without_newlines(self):
+        output = io.BytesIO()
+        self.b.term.device = output
+        for text in ("a", "\x1b[A", "\t", "\x7f", "\x03", "\x1b", "中文", "\r"):
+            self.call("serial.send", interactive=True, no_eol=True, text=text)
+        self.assertEqual(output.getvalue(), "a\x1b[A\t\x7f\x03\x1b中文\r".encode())
+        self.assertEqual(self.b.term.state()["owner"], "本机/cli")
+        self.assertEqual(self.b.journal.read(kind="input")["events"], [])
+        self.b.term.acquire("Agent/second", force=True)
+        with self.assertRaisesRegex(Fault, "持有"):
+            self.call("serial.send", interactive=True, no_eol=True, text="blocked")
+        self.assertNotIn(b"blocked", output.getvalue())
+
+    def test_log_byte_budget_and_gap_survive_restart(self):
+        journal = self.b.journal
+        start = journal.add("flash", "keep this step", "job-1")
+        with patch("rkevents.SERIAL_CACHE_BYTES", 1200):
+            for _ in range(30):
+                journal.add("serial", "串" * 30, raw="x" * 120)
+            last = journal.add("serial", "newest")
+            self.assertLessEqual(journal.serial_bytes, 1200)
+            self.assertEqual(journal.serial_bytes, sum(n for _, n in journal.window))
+            with self.assertRaisesRegex(Fault, "轮转"):
+                self.b.term.expect(start, "newest", .1)
+            journal.db.close()
+            self.b = Backend(self.root, self.fake)
+        batch = self.b.journal.read(start, "serial")
+        self.assertTrue(batch["gap"])
+        self.assertEqual(batch["events"][-1]["seq"], last)
+        self.assertEqual(self.b.journal.read(job="job-1")["events"][0]["text"], "keep this step")
+        self.assertFalse(self.b.journal.read(last, "serial")["gap"])
+
+    def test_slow_tab_only_gets_latest_batch_without_raw(self):
+        journal = self.b.journal
+        start = journal.cursor()
+        with patch("rkevents.SERIAL_CACHE_EVENTS", 64):
+            for i in range(100):
+                journal.add("serial", str(i), raw="YQ==")
+        self.assertLessEqual(len(journal.window), 64)
+        batch = journal.live(start)
+        self.assertTrue(batch["gap"])
+        self.assertEqual([e["text"] for e in batch["events"]], [str(n) for n in range(68, 100)])
+        self.assertTrue(all(not e["raw"] for e in batch["events"]))
+        self.assertEqual(batch["cursor"], journal.cursor())
+        journal.add("serial", "next", raw="Yg==")
+        self.assertEqual(journal.read(batch["cursor"], "serial")["events"][0]["raw"], "Yg==")
+        self.assertFalse(journal.live(batch["cursor"])["gap"])
+
+    def test_expect_retains_bounded_tail_and_split_status(self):
+        cursor = self.b.journal.cursor()
+        for chunk in ["A" * 50, "B" * 50, "ok\n__R", "Knonce:1", "27\r\n"]:
+            self.b.journal.add("serial", chunk)
+        with patch("rkserial.EXPECT_LIMIT", 72):
+            result = self.b.term.expect(cursor, "__RKnonce", 1, marker=True)
+        self.assertTrue(result["truncated"])
+        self.assertEqual(result["text"], "B" * 50 + "ok\n")
+        self.assertEqual(result["exit_code"], 127)
+
+    def test_restart(self):
+        self.b.journal.save(dict(job_id="j", request_id="r", state="running"))
+        self.b.journal.db.close()
+        self.b = Backend(self.root, self.fake)
+        self.assertEqual(self.call("job.find", request_id="r")["state"], "unknown")
+        self.assertFalse(self.fake.writes)
+
+    def test_remote_approval_preserves_request_id(self):
+        sha = self.b.storage.commit(self._temp(b"boot"))["artifact_id"]
+        plan = self.plan(remote=True, images={"boot": sha})
+        with self.assertRaises(Fault):
+            self.submit(plan, "approval", remote=True)
+        pending = self.b.status()["pending"][0]
+        local = self.submit(pending, pending["requested_id"])
+        self.finish()
+        retry = self.submit(plan, "approval", remote=True)
+        self.assertEqual(retry["job_id"], local["job_id"])
+        self.assertEqual(len(self.fake.writes), 1)
+
+    def test_serial_loopback(self):
+        from serial import serial_for_url
+        loop = serial_for_url("loop://", timeout=.08)
+        port = {"port": "COM-TEST", "hwid": "fake"}
+        with patch("rkserial.ports", return_value=[port]), patch("serial.Serial", return_value=loop):
+            self.b.cfg.update(port)
+            self.call("serial.open")
+            try:
+                start = self.call("serial.send", text="Hello 测试")["cursor"]
+                result = self.call("serial.expect", text="Hello 测试", after=start, timeout=2)
+                self.assertIn("Hello 测试", result["text"])
+                raw = self.call("serial.tail", after=start, raw=True)["events"]
+                self.assertIn("Hello".encode(), b"".join(base64.b64decode(e["raw"]) for e in raw))
+            finally:
+                self.call("serial.close")
+
+    def test_server_cli_json(self):
+        with Listener(self.b, 0) as listener:
+            threading.Thread(target=listener.serve_forever, daemon=True).start()
+            try:
+                client_file = self.root / "client.json"
+                client_file.write_text(json.dumps({"port": listener.server_port, "token": listener.secret}))
+                client_file.chmod(0o600)
+                with patch.object(sys, "argv", ["rkctl", "--board", "fixture", "adb", "shell", "--json",
+                                                "--", "uname", "-r"]), contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(rkctl_remote.main(client_file), 0)
+                self.assertEqual(json.loads(out.getvalue())["result"]["text"], "6.1.test\n")
+                with self.assertRaises(ReplyError):
+                    Client(dict(port=listener.server_port, token="invalid"), True).call("doctor")
+            finally:
+                listener.shutdown()
+
+    def test_install_without_ssh(self):
+        def local_simulated_ssh(args, **kwargs):
+            op = args[-1].rsplit(" ", 1)[-1]
+            self.assertIn(op, ("check", "create"))
+            script = "import pathlib\npathlib.Path.home=lambda: pathlib.Path.cwd()\n" + rkpair.INSTALL
+            return run([sys.executable, "-c", script, op], cwd=self.root, **kwargs)
+
+        run = subprocess.run
+        def route(args, **kwargs):
+            return local_simulated_ssh(args, **kwargs) if args[0] == "ssh" else run(args, **kwargs)
+
+        with patch("subprocess.run", side_effect=route):
+            rkctl.install_remote(self.root, argparse.Namespace(port=18766, host="fixture", replace=False))
+        self.assertEqual((self.root / ".local/bin/rkctl-remote").read_bytes(),
+                         Path(rkctl_remote.__file__).read_bytes())
+        self.assertEqual(json.loads((self.root / ".config/rkctl/client.json").read_text())["port"], 18766)
+
+    def test_real_tls_client_and_upload(self):
+        profile = self.root / "client.json"
+        pair(self.root, profile, 18766)
+        with Listener(self.b, 0, remote=True) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                cfg = json.loads(profile.read_text("utf-8"))
+                cfg["port"] = server.server_port
+                c = Client(cfg, board="fixture")
+                self.assertEqual(c.call("doctor")["board"], "fixture")
+                with self.assertRaises(ReplyError):
+                    Client(dict(cfg, pin="0"*64)).call("doctor")
+                self.b.cfg.update(agent_control=True, expires=time.time()+30)
+                src = self.root / "large.img"
+                src.write_bytes(b"X"*550000)
+                info = c.upload(src)["result"]
+                self.assertEqual(info["artifact_id"], digest(src))
+                c.call("adb.push", path="/tmp/data", artifact_id=info["artifact_id"])
+                r = c.call("adb.pull", path="/tmp/data")["result"]
+                c.download(r, self.root / "copy")
+                self.assertEqual((self.root / "copy").read_bytes(), b"device data")
+                self.b.cfg["agent_parts"] = ["boot"]
+                plan = c.call("flash.plan", mode="fastboot", parts=["boot"],
+                              images={"boot": info["artifact_id"]})["result"]
+                c.call("flash.run", plan=plan["plan_id"], request_id="build42")
+                # A fresh client has only the original request ID, not the job ID.
+                self.finish()
+                again = Client(cfg, board="fixture")
+                result = again.call("job.find", request_id="build42")["result"]
+                self.assertEqual(result["state"], "succeeded")
+                self.assertEqual(len(self.fake.writes), 1)
+                (self.root / "paired.json").unlink()
+                with self.assertRaises(ReplyError):
+                    c.call("doctor")
+            finally:
+                server.shutdown()
+
+
+if __name__ == "__main__":
+    unittest.main()

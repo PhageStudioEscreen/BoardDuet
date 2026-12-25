@@ -1,0 +1,304 @@
+"""Shared, GUI-independent Rockchip/fastboot conventions and process helpers."""
+import contextlib
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import platform
+import shutil
+import subprocess
+import sys
+import uuid
+
+ROOT = Path(__file__).resolve().parent
+# Distributions keep native SSH/TLS wheels separate by CPU architecture.
+_native = ROOT / "native" / platform.machine().lower()
+if _native.is_dir():
+    sys.path.insert(0, str(_native))
+
+INSTANCE_MUTEX = r"Global\RKBenchDeviceOwner-v1"
+
+# 烧录项规格: (key, 显示名称, upgrade_tool 参数模板, 默认文件名)
+# 顺序即烧录执行顺序（与原 bash 脚本 all 模式一致）
+SPECS = [
+    ("loader",    "Loader (引导加载器)",   ["ul", "-noreset", "{path}"],   "MiniLoaderAll.bin"),
+    ("parameter", "Parameter (分区表)",    ["di", "-p", "{path}"],         "parameter.txt"),
+    ("uboot",     "U-Boot",                ["di", "-uboot", "{path}"],     "uboot.img"),
+    ("trust",     "Trust (ATF)",           ["di", "-trust", "{path}"],     "trust.img"),
+    ("boot",      "Boot (内核)",           ["di", "-b", "{path}"],         "boot.img"),
+    ("recovery",  "Recovery",              ["di", "-r", "{path}"],         "recovery.img"),
+    ("misc",      "Misc",                  ["di", "-m", "{path}"],         "misc.img"),
+    ("oem",       "OEM",                   ["di", "-oem", "{path}"],       "oem.img"),
+    ("userdata",  "Userdata",              ["di", "-userdata", "{path}"],  "userdata.img"),
+    ("rootfs",    "Rootfs (根文件系统)",   ["di", "-rootfs", "{path}"],    "rootfs.img"),
+    ("update",    "整包升级 (update.img)", ["uf", "{path}"],               "update.img"),
+    ("erase",     "擦除闪存 (ef, 危险)",   ["ef", "{path}"],               "MiniLoaderAll.bin"),
+]
+PART_KEYS = [s[0] for s in SPECS if s[0] not in ("update", "erase")]
+KEY2SPEC = {s[0]: s for s in SPECS}
+
+# ---------------- fastboot 模式 ----------------
+# fastboot 仅支持烧录以下分区（默认全部勾选）；分区名 → (显示名, 对应镜像)
+FB_PART_SPECS = [
+    ("uboot",    "U-Boot",      "uboot.img"),
+    ("boot",     "Boot",        "boot.img"),
+    ("oem",      "OEM",         "oem.img"),
+    ("userdata", "Userdata",    "userdata.img"),
+    ("rootfs",   "Rootfs",      "rootfs.img"),
+]
+FB_DEFAULT_ON = {p[0] for p in FB_PART_SPECS}
+FB_KEY = {p[0]: p for p in FB_PART_SPECS}
+DEFAULT_PARTITIONS = frozenset(("boot", "rootfs"))
+
+
+class Fault(Exception):
+    def __init__(self, code, message, retry=False):
+        super().__init__(message)
+        self.code, self.retry = code, retry
+
+
+def require(ok, code, message):
+    if not ok:
+        raise Fault(code, message)
+
+
+def atomic_json(path, data):
+    temp = path.with_name(uuid.uuid4().hex + ".tmp")
+    try:
+        with temp.open("x", encoding="utf-8") as out:
+            os.chmod(temp, 0o600)
+            json.dump(data, out, ensure_ascii=False, indent=2)
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+@contextlib.contextmanager
+def instance_lock():
+    # A named Windows object survives for exactly the lifetime of its handles.
+    if os.name != "nt":
+        import fcntl
+        with (Path.home() / ".rkbench.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise Fault("INSTANCE_BUSY", "已有 RK 后端或旧版 GUI 在运行") from exc
+            yield
+        return
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+    kernel.CreateMutexW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel.CreateMutexW(None, False, INSTANCE_MUTEX)
+    error = ctypes.get_last_error()
+    if not handle:
+        raise ctypes.WinError(error)
+    try:
+        require(error != 183, "INSTANCE_BUSY", "已有 RK 后端或旧版 GUI 在运行")
+        yield
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def tool_paths(platform_tools="", system=sys.platform, root=ROOT, *, rockchip_tools=""):
+    """Use explicit trusted directories first, then local tools, the SDK and PATH."""
+    windows = system == "win32"
+    default_sdk = Path.home() / ("Library/Android/sdk" if system == "darwin" else "Android/Sdk")
+    if windows and os.environ.get("LOCALAPPDATA"):
+        default_sdk = Path(os.environ["LOCALAPPDATA"]) / "Android/Sdk"
+    sdk = Path(os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or default_sdk)
+    if system == "linux":
+        require(platform.machine().lower() == "x86_64", "UNSUPPORTED_ARCH", "Linux 工作台只支持 x86_64")
+    result = {}
+    for mode in ("adb", "fastboot", "rockusb"):
+        name = ("upgrade_tool" if mode == "rockusb" else mode) + (".exe" if windows else "")
+        configured = rockchip_tools if mode == "rockusb" else platform_tools
+        if configured:
+            result[mode] = Path(configured) / name
+            continue
+        dirs = [root / "Android" if windows and mode == "adb" else root]
+        if mode != "rockusb":
+            dirs.extend([root / "platform-tools", sdk / "platform-tools"])
+            if windows and mode == "fastboot":
+                dirs.append(root / "Android")
+        if system == "linux":
+            if mode == "rockusb":
+                dirs.append(root / "linux" / "x86_64")
+            else:
+                dirs.append(Path("/usr/lib/android-sdk/platform-tools"))
+        if system == "darwin":
+            dirs.extend([root / "mac", Path("/opt/homebrew/bin"), Path("/usr/local/bin")])
+        candidates = [d / name for d in dirs]
+        external = shutil.which(name)
+        if external:
+            candidates.append(Path(external).absolute())
+        result[mode] = next((p for p in candidates if executable(p)), candidates[0])
+    return result
+
+
+def executable(path):
+    return path.is_file() and os.access(path, os.X_OK)
+
+
+def parse_getvar(out):
+    parts = {}
+    for line in out.replace("(bootloader)", "").splitlines():
+        m = re.match(r"partition-size:\s*([^:]+):\s*(0x[0-9a-fA-F]+|\d+)", line.strip())
+        if m:
+            parts[m[1].strip()] = int(m[2], 16 if m[2].startswith("0x") else 10)
+    return parts
+
+
+_QUANTITY = r"(?:0x[0-9a-f]+|\d+)[kmgt]?"
+_PARTITION = re.compile(
+    rf"(?:{_QUANTITY}|-)\s*(?:@\s*{_QUANTITY})?\s*"
+    r"\(\s*([a-z0-9_][a-z0-9_.+-]*)\s*(?::[^()\r\n]*)?\)"
+    r"(?:ro|lk|slc)*", re.I)
+_PART_SEPARATOR = re.compile(r"\s*,\s*")
+
+
+def parse_parameter(text):
+    """Read the partition names, not the offsets, flags or UUID declarations."""
+    text = re.sub(r"\\\r?\n", " ", text.lstrip("\ufeff"))
+    text = re.sub(r"(?m)#.*$", "", text)
+    match = re.search(r"(?im)^[ \t]*(?:cmdline[ \t]*:[^\r\n]*?)?"
+                      r"\b(?:mtdparts|blkdevparts)\s*=\s*[\w.-]+\s*:\s*", text)
+    require(match, "BAD_PARAMETER", "parameter 中未找到 CMDLINE 分区表（mtdparts / blkdevparts）")
+    names = []
+    pos = match.end()
+    while True:
+        entry = _PARTITION.match(text, pos)
+        require(entry, "BAD_PARAMETER", f"parameter 第 {len(names)+1} 个分区的格式无效")
+        name = entry[1]
+        require(name not in names and name != "parameter", "BAD_PARAMETER", f"parameter 分区名重复：{name}")
+        require(len(names) < 256, "BAD_PARAMETER", "parameter 中的分区数量过多")
+        names.append(name)
+        pos = entry.end()
+        rest = _PART_SEPARATOR.match(text, pos)
+        if not rest:
+            require(pos == len(text) or text[pos].isspace() or text[pos] in "\"'",
+                    "BAD_PARAMETER", "parameter 分区表包含无效的分隔符")
+            return names
+        pos = rest.end()
+
+
+def rock_targets(out):
+    """No inferred default device: unknown ld formats are not safe to flash."""
+    count = re.search(r"connected\s*\(\s*(\d+)\s*\)", out, re.I)
+    found = []
+    for line in out.splitlines():
+        if not re.search(r"\b(?:loader|maskrom|rockusb)\b", line, re.I):
+            continue
+        location = re.search(r"(?:location\s*id|location|path)\s*[:=]\s*([^\s,;]+)", line, re.I)
+        serial = re.search(r"(?:serialno|serial|sn)\s*[:=]\s*([^\s,;]+)", line, re.I)
+        if location or serial:
+            found.append("/".join(x[1] for x in (location, serial) if x))
+        elif re.search(r"devno\s*=", line, re.I):
+            found.append("")
+    if count and int(count[1]) != len(found):
+        return [""] * min(100, max(int(count[1]), len(found)))
+    return found
+
+
+def parse_devices(text, fastboot=False):
+    rows = []
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) >= 2 and fields[1] in (("fastboot",) if fastboot else
+                                              ("device", "offline", "unauthorized", "recovery", "sideload")):
+            rows.append({"id": fields[0], "state": fields[1]})
+    return rows
+
+
+def scan(directory, overrides=None):
+    files = {f.name.lower(): f for f in Path(directory).iterdir() if f.is_file()}
+    results = {}
+    for key, _, _, name in SPECS:
+        override = (overrides or {}).get(key)
+        path = Path(override) if override and Path(override).is_file() else files.get(name.lower())
+        if key == "parameter" and not path:
+            path = files.get("parameter")
+        if path:
+            results[key] = path
+    return results
+
+
+def ordered(mode, parts):
+    require(mode in ("fastboot", "rockusb"), "BAD_MODE", "请选择 fastboot 或 rockusb")
+    allowed = FB_KEY if mode == "fastboot" else KEY2SPEC
+    require(isinstance(parts, list) and parts and all(isinstance(p, str) and p in allowed for p in parts)
+            and len(set(parts)) == len(parts), "BAD_PARTS", "请指定有效且不重复的分区")
+    require(len(parts) == 1 or not {"update", "erase"}.intersection(parts),
+            "BAD_PARTS", "整包和擦除必须各自单独执行")
+    return [key for key in allowed if key in parts]
+
+
+def commands(mode, tool, target, images, reboot):
+    steps = []
+    for part in ordered(mode, list(images)):
+        path = str(images[part])
+        if mode == "fastboot":
+            args = ["-s", target, "flash", part, path]
+        else:
+            args = [arg.replace("{path}", path) for arg in KEY2SPEC[part][2]]
+            if sys.platform in ("darwin", "linux"):
+                # Unix SDK tools document UL <Loader> [-noreset] and these aliases.
+                if part == "loader":
+                    args = ["ul", path, "-noreset"]
+                elif part in ("uboot", "trust"):
+                    args[1] = "-u" if part == "uboot" else "-t"
+        steps.append((part, [str(tool), *args]))
+    if reboot and not {"update", "erase"}.intersection(images):
+        args = ["-s", target, "reboot"] if mode == "fastboot" else ["rd"]
+        steps.append(("reboot", [str(tool), *args]))
+    return steps
+
+
+def digest(path):
+    if not hasattr(hashlib, "file_digest"):  # Python 3.10 on Ubuntu 22.04
+        from rkctl_remote import sha256
+        return sha256(path)
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def decode(data, gbk=False):
+    enc = "gbk" if gbk else "utf-8"
+    try:
+        return data.decode(enc)
+    except UnicodeDecodeError:
+        return data.decode("utf-8" if gbk else "gbk", "replace")
+
+
+def invoke(args, timeout=15, log=None, gbk=False):
+    """Never pass arguments through the host shell. Flash steps run to completion."""
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, cwd=ROOT, creationflags=flags) as proc:
+            if log is None:
+                try:
+                    output = proc.communicate(timeout=timeout)[0]
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.communicate()
+                    raise Fault("TIMEOUT", "工具运行超时；请先核对设备状态", True)
+                text = decode(output, gbk)
+                failed = bool(re.search(r"(?im)^\s*FAILED\b", text))
+            else:
+                failed, text = False, ""
+                for raw in iter(lambda: proc.stdout.readline(8192), b""):
+                    line = decode(raw, gbk).rstrip()
+                    if line:
+                        text = line
+                        failed |= bool(re.search(r"\bFAILED\b", line, re.I))
+                        log(line)
+                proc.wait()
+            if proc.returncode or (failed and (log is not None or "getvar" in args)):
+                raise Fault("TOOL_FAILED", f"{Path(args[0]).name} 退出码 {proc.returncode}: {text[-1000:]}")
+            return text
+    except OSError as e:
+        raise Fault("TOOL_UNAVAILABLE", f"{Path(args[0]).name}: {e}") from e
