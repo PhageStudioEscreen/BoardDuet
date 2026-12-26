@@ -11,21 +11,23 @@ fetch() {
 # whose installer and final SHA256SUMS marker have both finished uploading.
 candidates() {
     if [[ $os == Darwin ]]; then
-        /usr/bin/osascript -l JavaScript - "$tmp/releases.json" "$file" <<'JS'
+        /usr/bin/osascript -l JavaScript - "$tmp/releases.json" "$file" "$preview" <<'JS'
 function run(args) {
     ObjC.import('Foundation');
     var text = $.NSString.stringWithContentsOfFileEncodingError(args[0], $.NSUTF8StringEncoding, null);
     return JSON.parse(ObjC.unwrap(text)).filter(function(r) {
         var names = r.assets.filter(function(a) {return a.state === 'uploaded'}).map(function(a) {return a.name});
-        return !r.draft && r.published_at && names.indexOf(args[1]) >= 0 && names.indexOf('SHA256SUMS') >= 0;
+        return r.prerelease === (args[2] === "1") && !r.draft && r.published_at && names.indexOf(args[1]) >= 0 && names.indexOf('SHA256SUMS') >= 0;
     }).map(function(r) {return r.tag_name}).join('\n');
 }
 JS
     else
-        /usr/bin/python3 -I - "$tmp/releases.json" "$file" <<'PY'
+        /usr/bin/python3 -I - "$tmp/releases.json" "$file" "$preview" <<'PY'
 import json, sys
 for release in json.load(open(sys.argv[1], encoding="utf-8")):
     names = {a["name"] for a in release["assets"] if a["state"] == "uploaded"}
+    if release.get("prerelease") is not (sys.argv[3] == "1"):
+        continue
     if not release["draft"] and release["published_at"] and {sys.argv[2], "SHA256SUMS"} <= names:
         print(release["tag_name"])
 PY
@@ -117,8 +119,17 @@ cleanup() {
 }
 
 main() {
-    mode=${1:-}
-    [[ $# -le 1 && ( -z "$mode" || "$mode" == --server || "$mode" == --no-start ) ]] || fail "Usage: bash install.sh [--server|--no-start]"
+    mode=
+    preview=0
+    for option in "$@"; do
+        case "$option" in
+            --preview) preview=1 ;;
+            --server|--no-start)
+                [[ -z "$mode" ]] || fail "Choose only one of --server and --no-start."
+                mode=$option ;;
+            *) fail "Usage: bash install.sh [--preview] [--server|--no-start]" ;;
+        esac
+    done
     [[ $EUID != 0 ]] || fail "Run as your normal user, not root."
     os=$(uname -s)
     case "$os:$(uname -m)" in
@@ -142,7 +153,12 @@ main() {
     fetch "https://api.github.com/repos/$repo/releases?per_page=100" "$tmp/releases.json"
     tag=$(candidates | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/{print substr($0,2)}' |
         LC_ALL=C sort -t. -k1,1n -k2,2n -k3,3n | tail -1)
-    [[ -n "$tag" ]] || fail "No complete release for $file"
+    if [[ $preview == 1 ]]; then
+        [[ -n "$tag" ]] || fail "No complete preview for $file"
+        echo "WARNING: preview builds may be unstable." >&2
+    else
+        [[ -n "$tag" ]] || fail "No stable release for $file. To explicitly install a potentially unstable preview, add --preview."
+    fi
     tag=v$tag
     base="https://github.com/$repo/releases/download/$tag"
     echo "Downloading BoardDuet $tag: $file"

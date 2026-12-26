@@ -16,7 +16,7 @@ COMMON = """
 boardduet/__init__.py boardduet/__main__.py boardduet/backend.py boardduet/core.py
 boardduet/events.py boardduet/serial_port.py boardduet/storage.py boardduet/server.py
 boardduet/agent_link.py boardduet/pairing.py boardduet/stations.py boardduet/web_auth.py
-boardduet/updates.py VERSION
+boardduet/updates.py boardduet/updater.py VERSION
 rkctl.py rkctl_remote.py requirements.txt
 web/boardduet.svg web/app.css web/app.js web/workstation.js web/index.html docs/user-guide.md docs/agent-guide.md
 web/vendor/xterm.css web/vendor/xterm.mjs web/vendor/addon-fit.mjs

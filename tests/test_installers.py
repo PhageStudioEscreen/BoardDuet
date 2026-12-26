@@ -45,7 +45,7 @@ esac""")
 case "$3" in
     Package) echo boardduet ;;
     Architecture) echo amd64 ;;
-    Version) echo 1.10.0 ;;
+    Version) sed -n 's|.*/download/v\\([0-9.]*\\)/.*deb$|\\1|p' "$HOME/requests" | tail -1 ;;
     *) exit 1 ;;
 esac""")
         (self.home / "releases").write_text(json.dumps([
@@ -61,13 +61,26 @@ esac""")
         path.write_text("#!/bin/sh\nset -eu\n" + body + "\n")
         path.chmod(0o755)
 
-    def install(self, mode="--no-start"):
-        return subprocess.run(["bash", "-s", "--", mode], input=(ROOT / "install.sh").read_text(),
+    def install(self, mode="--no-start", *extra):
+        return subprocess.run(["bash", "-s", "--", mode, *extra], input=(ROOT / "install.sh").read_text(),
                               env={"PATH": f"{self.commands}:/usr/bin:/bin", "HOME": str(self.home)},
                               text=True, capture_output=True, timeout=15)
 
-    def test_newest_complete_preview(self):
+    def test_default_stable(self):
         result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("/download/v1.9.0/" + DEB, (self.home / "requests").read_text())
+
+    def test_no_preview_fallback(self):
+        (self.home / "releases").write_text(json.dumps([release("v1.10.0", prerelease=True)]))
+        result = self.install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--preview", result.stderr)
+        self.assertFalse(self.calls.exists())
+
+    def test_newest_complete_preview(self):
+        result = self.install("--no-start", "--preview")
+        self.assertIn("unstable", result.stderr)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("/download/v1.10.0/" + DEB, (self.home / "requests").read_text())
         self.assertIn("apt-get install", self.calls.read_text())

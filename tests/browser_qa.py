@@ -86,6 +86,38 @@ class Browser(SSHFixture):
                 self.assertEqual(check.call_count, 2)
             await browser.close()
 
+    async def test_preview_requires_explicit_consent(self):
+        preview = {"latest": "9.1.0", "newer": True, "downloads": [
+            {"name": "test.zip", "url": "https://github.com/PhageStudioEscreen/BoardDuet/releases"}]}
+        update = dict(newer=False, latest="0.9.1", downloads=[], preview=preview, installer="test.zip")
+        async with async_playwright() as pw:
+            engine = getattr(pw, os.getenv("RK_BROWSER", "chromium"))
+            browser = await engine.launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            with listener(self.b) as service, patch("boardduet.server.check_update", return_value=update), \
+                    patch("boardduet.updater.begin", side_effect=ValueError("offline test")) as install:
+                page = await browser.new_page()
+                page.set_default_timeout(8000)
+                await self.open_workstation(page, service)
+                await page.click("#settings")
+                await page.click("#updates summary")
+                await page.click("#checkUpdate")
+                await page.wait_for_selector("#previewNotice:visible")
+                self.assertIn("不稳定", await page.inner_text("#previewNotice"))
+                self.assertEqual(await page.input_value("#updateChannel"), "stable")
+                self.assertFalse(await page.is_visible("#applyUpdate"))
+                self.assertFalse(await page.is_visible("#updateLinks"))
+                await page.select_option("#updateChannel", "preview")
+                page.once("dialog", lambda d: d.dismiss())
+                await page.click("#applyUpdate")
+                install.assert_not_called()
+                page.once("dialog", lambda d: d.accept())
+                await page.click("#applyUpdate")
+                await page.wait_for_selector("#updateStatus:has-text('offline test')")
+                args = install.call_args.args[1]
+                self.assertTrue(args["accept_preview"])
+                self.assertEqual((args["channel"], args["version"]), ("preview", "9.1.0"))
+            await browser.close()
+
     async def test_setup_retry_and_stale_tab(self):
         async with async_playwright() as pw:
             engine = getattr(pw, os.getenv("RK_BROWSER", "chromium"))
@@ -276,7 +308,7 @@ class Browser(SSHFixture):
             await desktop.click("#detect")
             await desktop.click("#settings")
             self.assertFalse(await desktop.is_visible("#stop"))
-            await desktop.click("#configForm .primary")
+            await desktop.click("#configForm button[type=submit]")
             await desktop.wait_for_selector("#setup", state="hidden")
             self.server_board.journal.add("serial", "SERVER_ONLY")
             self.b.journal.add("serial", "CLIENT_ONLY")
@@ -355,7 +387,7 @@ class Browser(SSHFixture):
                 tool.touch(mode=0o755)
                 await local.fill('[name="rockchip_tools"]', str(tool.parent))
                 await local.fill('[name="board"]', "qa-board")
-                await local.click("#configForm .primary")
+                await local.click("#configForm button[type=submit]")
                 await local.get_by_role("heading", name="qa-board").wait_for()
                 self.assertEqual(self.b.tools["rockusb"], tool)
                 await local.click("#remote")

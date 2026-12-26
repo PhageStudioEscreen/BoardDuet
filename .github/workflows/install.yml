@@ -32,11 +32,11 @@ jobs:
           if sys.platform == "win32":
               exe = Path(os.environ["LOCALAPPDATA"]) / "BoardDuet/BoardDuet.exe"
               cmd = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-                     "& ([scriptblock]::Create((Get-Content -Raw install.ps1))) -NoStart"]
+                     "& ([scriptblock]::Create((Get-Content -Raw install.ps1))) -Preview -NoStart"]
           else:
               exe = (Path.home() / "Applications/BoardDuet.app/Contents/MacOS/BoardDuet"
                      if sys.platform == "darwin" else Path("/usr/bin/boardduet"))
-              cmd = ["bash", "install.sh", "--no-start"]
+              cmd = ["bash", "install.sh", "--preview", "--no-start"]
           for _ in range(2):
               result = subprocess.run(cmd, stdout=subprocess.PIPE)
               print(result.stdout.decode("utf-8", "replace"), flush=True)

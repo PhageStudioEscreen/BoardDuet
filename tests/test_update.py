@@ -51,7 +51,8 @@ class Updates(unittest.TestCase):
             self.assertFalse(release_info(data, current, "win32", "AMD64")["newer"])
 
     def test_fixed_endpoint_and_offline(self):
-        body = json.dumps({"tag_name": "v" + VERSION, "assets": []}).encode()
+        body = json.dumps([{"tag_name": "v" + VERSION, "assets": [], "published_at": "now",
+                            "draft": False, "prerelease": False}]).encode()
         with patch("boardduet.updates.urlopen", return_value=io.BytesIO(body)) as get:
             self.assertFalse(check_update()["newer"])
             request = get.call_args.args[0]

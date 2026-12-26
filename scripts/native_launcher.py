@@ -4,6 +4,7 @@ import multiprocessing
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 from boardduet.core import Fault
 from rkctl import main
@@ -23,6 +24,9 @@ def launch():
                 os.environ["LD_LIBRARY_PATH"] = os.environ["LD_LIBRARY_PATH_ORIG"]
             else:
                 os.environ.pop("LD_LIBRARY_PATH", None)
+    if len(sys.argv) == 3 and sys.argv[1] == "--boardduet-update":
+        from boardduet.updater import worker
+        return worker(Path(sys.argv[2]))
     desktop = len(sys.argv) == 1
     if desktop:
         sys.argv.extend(["serve", "--open"])

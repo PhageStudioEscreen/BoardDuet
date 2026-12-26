@@ -44,6 +44,11 @@ jobs:
           else
             python -m scripts.build_native
           fi
+      - name: Exercise native update and automatic rollback in disposable directories
+        shell: bash
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: python -m scripts.test_native_update "${TAG#v}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-${{ matrix.os }}

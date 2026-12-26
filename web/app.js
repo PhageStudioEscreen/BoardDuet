@@ -171,6 +171,7 @@ function renderState() {
     (cfg.adb?"在下方输入设备命令，或点击上方读取内核版本":"先在设备设置中绑定 ADB 序列号");
   $("bind").hidden=guest||(isSerial?s.open:!!cfg.adb);
   $("bind").lastChild.textContent=isSerial?"配置串口":"绑定 ADB";
+  if(!installing&&!$("applyUpdate").hidden&&$("applyUpdate").disabled!==!!state.active)displayUpdate();
   updateScreen();
   $("source").textContent=cfg.source||"未设置固件目录";$("source").title=cfg.source||"";
   const jobsKey=JSON.stringify([state.jobs,state.pending]);

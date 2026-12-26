@@ -1,5 +1,5 @@
 # BoardDuet for Windows 11 x64. Works with Windows PowerShell 5.1 and PowerShell 7.
-param([switch]$NoStart)
+param([switch]$Preview, [switch]$NoStart)
 & {
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
@@ -17,10 +17,16 @@ param([switch]$NoStart)
     $releases = Invoke-RestMethod -UseBasicParsing -Uri "https://api.github.com/repos/$repo/releases?per_page=100" -TimeoutSec 30
     $release = $releases | Where-Object {
         $names = @($_.assets | Where-Object { $_.state -eq 'uploaded' } | ForEach-Object { $_.name })
-        !$_.draft -and $_.published_at -and $_.tag_name -cmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -and
+        ($_.prerelease -is [bool]) -and ($_.prerelease -eq $Preview.IsPresent) -and
+            !$_.draft -and $_.published_at -and $_.tag_name -cmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -and
             $names -ccontains $file -and $names -ccontains 'SHA256SUMS'
     } | Sort-Object { [version]$_.tag_name.Substring(1) } -Descending | Select-Object -First 1
-    if (!$release) { throw "No complete release for $file" }
+    if ($Preview) {
+        if (!$release) { throw "No complete preview for $file" }
+        Write-Warning 'Preview builds may be unstable.'
+    } elseif (!$release) {
+        throw "No stable release for $file. To explicitly install a potentially unstable preview, add -Preview."
+    }
     $tag = $release.tag_name
     $base = "https://github.com/$repo/releases/download/$tag"
     Write-Host "Downloading BoardDuet $tag ($file)"

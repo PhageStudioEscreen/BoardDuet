@@ -12,6 +12,7 @@ import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from boardduet import updater
 from boardduet.agent_link import Link
 from boardduet.backend import Backend
 from boardduet.core import ROOT, TOOL_DIRS, USB_SUPPORT, Fault, atomic_json, instance_lock, require
@@ -40,6 +41,9 @@ class Listener(ThreadingHTTPServer):
         require(not guest or remote, "BAD_ROLE", "远端网页必须使用远程权限")
         self.guest = guest
         self.link = None
+        self.bridge = remote
+        self.update_work = None
+        self.instance = secrets.token_hex(12)
         self.closing = threading.Event()
         self.station_rpc = None
         self.stations = None if remote else Stations(backend)
@@ -180,7 +184,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/role":
             return self.send_content(json.dumps({"remote": self.server.remote, "private": self.server.private_ui,
-                                                 "version": VERSION, "setup": bool(self.server.auth and self.server.auth.setup)}).encode())
+                                                 "version": VERSION, "instance": self.server.instance, "setup": bool(self.server.auth and self.server.auth.setup)}).encode())
         if self.path == "/stream" and self.local_origin() and self.headers.get("Upgrade", "").lower() == "websocket":
             from simple_websocket import ConnectionClosed, Server
             env = {"HTTP_" + k.upper().replace("-", "_"): v for k, v in self.headers.items()}
@@ -266,6 +270,13 @@ class Handler(BaseHTTPRequestHandler):
                 result = {}
             elif self.server.auth and action == "ui.update" and not station and self.local_origin():
                 result = check_update()
+                if self.lan:
+                    result["installer"] = None
+            elif action == "ui.upgrade":
+                require(self.server.auth and not self.lan and not station and self.local_origin()
+                        and self.headers.get("X-RK-UI") == "1", "DENIED", "只能在本机管理网页升级")
+                result = updater.begin(self.server, p, self.authorized)
+                stop_after_reply = True
             elif self.server.auth and action == "ui.usb" and not station and self.local_origin():
                 name = p.get("name")
                 require(name in USB_SUPPORT.get(sys.platform, ()), "BAD_TOOL", "未知的 USB 支持文件")
@@ -349,3 +360,5 @@ def serve(state, port, bridge, browser, listen="127.0.0.1"):
                 time.sleep(0.2)
             backend.term.close()
             (state / "local.json").unlink(missing_ok=True)
+            if local.update_work:
+                (local.update_work / "go").touch()

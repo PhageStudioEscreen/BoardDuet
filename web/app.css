@@ -216,4 +216,6 @@ input[type=file]{padding:5px;font-size:12px}
 }
 #settings.hasUpdate::after{content:"";width:7px;height:7px;border-radius:50%;background:var(--green)}
 #updates .stack{gap:10px}
+#previewNotice{background:#fff3e6;color:#92400e;padding:10px;border-radius:6px}
+#releaseNotes p{white-space:pre-wrap;overflow-wrap:anywhere;max-height:14em;overflow:auto}
 #updateLinks a{font-size:13px;overflow-wrap:anywhere}

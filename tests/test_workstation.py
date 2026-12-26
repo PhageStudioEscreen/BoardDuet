@@ -9,6 +9,7 @@ import ssl
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -20,7 +21,7 @@ from boardduet.backend import Backend
 from boardduet.core import Fault, commands, instance_lock, rock_targets, tool_paths
 from boardduet.server import Handler, Listener
 from rkctl import reopen
-from rkctl_remote import Client
+from rkctl_remote import Client, ReplyError
 from tests.fakes import PARAMETER, FakeTools
 from tests.fixtures import SSHFixture, listener
 
@@ -272,6 +273,34 @@ class Workstation(unittest.TestCase):
                 result = request(port, "ui.usb", token, params={"name": name})
                 self.assertEqual(result["code"], "BAD_TOOL")
 
+    def test_update_needs_local_manager_and_idle_device(self):
+        with listener(self.b) as server, patch("boardduet.updater.prepare") as prepare:
+            port = server.server_port
+            password = secrets.token_urlsafe(18)
+            token = server.auth.unlock("test", dict(password=password, confirm=password, setup=True))
+            self.assertFalse(request(port, "ui.upgrade")["ok"])
+            with self.assertRaises(ReplyError) as exc:
+                Client(dict(port=port, token=server.secret), True).call("ui.upgrade")
+            self.assertEqual(exc.exception.response["code"], "DENIED")
+            self.b.active = "flash"
+            self.assertEqual(request(port, "ui.upgrade", token)["code"], "DEVICE_BUSY")
+            self.b.active = None
+            self.b.term.owner = "test"
+            self.b.term.until = time.monotonic() + 30
+            self.assertEqual(request(port, "ui.upgrade", token)["code"], "DEVICE_BUSY")
+            prepare.assert_not_called()
+            self.b.term.owner = ""
+            def start_flash(*args):
+                self.b.active = "just-started"
+                folder = self.root / "staging"
+                folder.mkdir()
+                return folder
+            prepare.side_effect = start_flash
+            self.assertEqual(request(port, "ui.upgrade", token)["code"], "DEVICE_BUSY")
+            self.assertFalse(self.b.stopping)
+            self.assertFalse((self.root / "staging").exists())
+            self.b.active = None
+
     def test_update_check_needs_a_management_session(self):
         with listener(self.b) as server, patch("boardduet.server.check_update", return_value={"newer": False}) as check:
             self.assertFalse(request(server.server_port, "ui.update")["ok"])
@@ -338,7 +367,7 @@ class Workstation(unittest.TestCase):
             self.assertFalse(request(s.server_port, "doctor", s.secret, host=8765)["ok"])
             self.assertTrue(call("doctor")["ok"])
             self.assertNotIn("source", call("workspace.info")["result"])
-            for action in ("service.stop", "ui.update", "link.status", "link.code", "link.revoke",
+            for action in ("service.stop", "ui.update", "ui.upgrade", "link.status", "link.code", "link.revoke",
                            "config.get", "config.set", "serial.takeover", "adb.shell"):
                 self.assertFalse(call(action, params={"board": self.b.cfg["board"]})["ok"], action)
 

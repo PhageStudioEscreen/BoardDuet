@@ -154,13 +154,17 @@
       <div class="stack">
         <div class="row"><button id="checkUpdate" type="button">检查更新</button>
           <a href="https://github.com/PhageStudioEscreen/BoardDuet/releases" target="_blank" rel="noreferrer">GitHub 发布页</a></div>
-        <label class="check"><input type="checkbox" id="autoUpdate">每天自动检查 GitHub 正式版（仅提醒）</label>
+        <label>更新通道<select id="updateChannel"><option value="stable">正式版 · 推荐</option><option value="preview">预览版 · 可能不稳定</option></select></label>
+        <label class="check"><input type="checkbox" id="autoUpdate">登录时及每天自动检查（仅提醒）</label>
+        <p id="previewNotice" class="error" hidden></p>
+        <details id="releaseNotes" hidden><summary>版本说明</summary><p></p></details>
         <p id="updateStatus" role="status" hidden></p>
+        <button type="button" id="applyUpdate" class="primary" hidden>立即升级</button>
         <div class="stack" id="updateLinks" hidden></div>
       </div>
     </details>
   </div>
-  <div class="actions"><button type="button" class="ghost danger" id="stop">退出服务</button><span class="spacer"></span><button type="button" data-close>取消</button><button class="primary">保存设置</button></div>
+  <div class="actions"><button type="button" class="ghost danger" id="stop">退出服务</button><span class="spacer"></span><button type="button" data-close>取消</button><button type="submit" class="primary">保存设置</button></div>
 </form></dialog>
 <dialog id="stations">
   <div class="title"><h2 data-i="link">远程连接</h2><button class="icon" data-i="x" data-close aria-label="关闭"></button></div>

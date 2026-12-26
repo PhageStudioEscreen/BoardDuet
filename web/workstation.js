@@ -129,9 +129,10 @@ function startupError(err){
   $("toast").textContent=err.code?err.message:"无法连接工作台，请检查连接后刷新页面";
   $("toast").hidden=false;
 }
+let updateCatalog=null,instanceId="",installing=false;
 async function boot(){
   const role=await (await fetch("/role")).json();
-  guest=role.remote;
+  guest=role.remote;instanceId=role.instance;
   $("appVersion").textContent="v"+role.version;
   setupRequired=role.private&&role.setup===true;
   code=sessionStorage.getItem(guest?"rk-guest":"rk-local")||"";
@@ -153,6 +154,7 @@ async function startWorkspace(){
   if(document.activeElement===document.body)focusTerminal();
   if(!guest&&!station){
     $("updates").hidden=false;
+    $("updateChannel").value=localStorage.getItem("boardduet-channel")==="preview"?"preview":"stable";
     $("autoUpdate").checked=localStorage.getItem("boardduet-check-updates")==="1";
     checkDaily();
     setInterval(checkDaily,3600000);
@@ -169,40 +171,101 @@ $("autoUpdate").onchange=()=>{
   checkDaily();
 };
 $("checkUpdate").onclick=()=>checkUpdate(false);
-async function checkUpdate(automatic){
-  const button=$("checkUpdate"), status=$("updateStatus"), links=$("updateLinks");
-  if(button.disabled||guest||station)return;
-  button.disabled=true;
-  status.hidden=false;
-  status.textContent="正在检查 GitHub 正式版…";
-  links.hidden=true;
+function displayUpdate(automatic=false){
+  const preview=$("updateChannel").value==="preview", notice=$("previewNotice");
+  const next=updateCatalog?.preview, item=preview?next:updateCatalog;
+  const status=$("updateStatus"), links=$("updateLinks"), apply=$("applyUpdate");
+  const warning="预览版可能不稳定，请勿用于生产设备。";
+  notice.hidden=!preview&&!next?.newer;
+  notice.textContent=preview?warning:"另有预览版 v"+next?.latest+"，切换通道后才能安装。"+warning;
   links.replaceChildren();
-  try{
-    localStorage.setItem("boardduet-last-check",String(Date.now()));
-    const result=await api("ui.update");
-    if(stopped||$("login").open)return;
-    $("newVersion").textContent=result.newer?" → v"+result.latest:"";
-    $("settings").classList.toggle("hasUpdate",result.newer);
-    if(!result.newer){
-      status.textContent="已是最新版本";
-      return;
-    }
-    const ready=result.downloads.length>0;
-    status.textContent=ready?"下载后请等任务结束，在本机退出服务，再替换程序或安装新版。配置和密码会保留。":
-      "发现新版，当前平台的安装包尚未就绪，请稍后再检查。";
-    for(const file of result.downloads){
+  links.hidden=apply.hidden=$("releaseNotes").hidden=true;
+  if(!updateCatalog)return;
+  $("newVersion").textContent=item?.newer?" → v"+item.latest:"";
+  $("settings").classList.toggle("hasUpdate",!!(updateCatalog.newer||next?.newer));
+  const label=preview?"预览版":"正式版";
+  status.hidden=false;
+  if(!item?.newer){
+    status.textContent=item?.latest?"当前不低于最新"+label+" v"+item.latest:"暂无可用"+label;
+  }else{
+    const ready=item.downloads.some(file=>file.name===updateCatalog.installer);
+    status.textContent=ready?"升级会断开连接并重启工作台，保留配置和密码。"+
+        (updateCatalog.installer.endsWith(".deb")?"安装及回滚需要系统授权。":""):
+      item.downloads.length?"当前环境请下载后手动安装。":"当前平台的安装包尚未就绪，请稍后再检查。";
+    $("releaseNotes").hidden=!item.notes;
+    $("releaseNotes").querySelector("p").textContent=item.notes||"";
+    for(const file of item.downloads){
       const link=el("a","下载 "+file.name);
       link.href=file.url;link.target="_blank";link.rel="noreferrer";
       links.append(link);
     }
-    links.hidden=!ready;
-    if(automatic)notify("BoardDuet v"+result.latest+" 已发布，可在设备设置中查看");
+    links.hidden=!item.downloads.length;
+    apply.hidden=!ready;
+    apply.disabled=!!state.active||installing;
+    apply.textContent=state.active?"烧录中，暂不可升级":"立即升级至"+label+" v"+item.latest;
+  }
+  if(automatic){
+    if(updateCatalog.newer)notify("BoardDuet 正式版 v"+updateCatalog.latest+" 已发布。"+
+        (next?.newer?"另有预览版 v"+next.latest+"，可能不稳定。":"可在设备设置中查看。"));
+    else if(next?.newer)notify("发现预览版 v"+next.latest+"。"+warning);
+  }
+}
+$("updateChannel").onchange=()=>{
+  localStorage.setItem("boardduet-channel",$("updateChannel").value);
+  displayUpdate();
+};
+async function checkUpdate(automatic){
+  const button=$("checkUpdate"), status=$("updateStatus");
+  if(button.disabled||guest||station||installing)return;
+  button.disabled=true;
+  updateCatalog=null;
+  displayUpdate();
+  status.hidden=false;
+  status.textContent="正在检查 GitHub 发布版本…";
+  try{
+    const result=await api("ui.update");
+    if(stopped||$("login").open)return;
+    updateCatalog=result;
+    localStorage.setItem("boardduet-last-check",String(Date.now()));
+    displayUpdate(automatic);
   }catch(err){
     status.textContent=err.message;
   }finally{
     button.disabled=false;
   }
 }
+$("applyUpdate").onclick=async()=>{
+  if(!updateCatalog||installing||station||guest)return;
+  const channel=$("updateChannel").value, preview=channel==="preview";
+  const item=preview?updateCatalog.preview:updateCatalog, status=$("updateStatus");
+  if(!item?.newer||!confirm((preview?"警告：预览版可能不稳定，请勿用于生产设备。\n":"")+
+      "确认安装"+(preview?"预览版":"正式版")+" v"+item.latest+"？工作台将重启，需重新登录。"))return;
+  installing=true;
+  $("checkUpdate").disabled=$("updateChannel").disabled=$("applyUpdate").disabled=$("stop").disabled=true;
+  status.textContent="正在下载并校验安装包，请勿关闭工作台…";
+  try{
+    await api("ui.upgrade",{channel,version:item.latest,accept_preview:preview});
+  }catch(err){
+    status.textContent=err.message;
+    installing=false;
+    $("checkUpdate").disabled=$("updateChannel").disabled=$("applyUpdate").disabled=$("stop").disabled=false;
+    return;
+  }
+  stopped=true;
+  sessionStorage.removeItem("rk-local");
+  status.textContent="正在安装并重启，请留意接板电脑上的系统授权提示…";
+  for(let i=0;i<180;i++){
+    await new Promise(resolve=>setTimeout(resolve,1000));
+    try{
+      const role=await (await fetch("/role",{cache:"no-store"})).json();
+      if(role.instance===instanceId)continue;
+      if(role.version!==item.latest)alert("升级未完成，已恢复运行 v"+role.version+"。请检查安装权限。");
+      location.reload();
+      return;
+    }catch{}
+  }
+  status.textContent="尚未重新连接，请检查接板端服务和状态目录中的 update-result.json。";
+};
 function showTools(){
   const names={adb:"ADB",fastboot:"Fastboot",rockusb:"Rockchip"};
   $("toolList").replaceChildren(...Object.entries(names).map(([k,name])=>{
