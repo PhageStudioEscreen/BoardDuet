@@ -150,7 +150,16 @@ main() {
     stage=
     tmp=$(mktemp -d)
     trap cleanup EXIT
-    fetch "https://api.github.com/repos/$repo/releases?per_page=100" "$tmp/releases.json"
+    local api="https://api.github.com/repos/$repo/releases?per_page=100"
+    if [[ -n ${BOARDDUET_API_TOKEN:-} ]]; then
+        # Shared CI runners may exhaust the anonymous API quota. Never send a
+        # credential to asset downloads, redirects or the installed program.
+        printf 'Authorization: Bearer %s\n' "$BOARDDUET_API_TOKEN" |
+            curl -q --proto '=https' -fsS --retry 3 --connect-timeout 20 -H @- "$api" -o "$tmp/releases.json"
+        unset BOARDDUET_API_TOKEN
+    else
+        fetch "$api" "$tmp/releases.json"
+    fi
     tag=$(candidates | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/{print substr($0,2)}' |
         LC_ALL=C sort -t. -k1,1n -k2,2n -k3,3n | tail -1)
     if [[ $preview == 1 ]]; then

@@ -22,6 +22,8 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install, reinstall and start the released executable with isolated state
+        env:
+          BOARDDUET_API_TOKEN: ${{ runner.os != 'Windows' && github.token || '' }}
         shell: python
         run: |
           import os, re, subprocess, sys
@@ -52,4 +54,5 @@ jobs:
               result.check_returncode()
               assert b"SHA-256 OK" in result.stdout and b"may be unstable" in result.stdout
               version = re.search(rb"Downloading BoardDuet v([0-9.]+)", result.stdout)[1].decode()
+          os.environ.pop("BOARDDUET_API_TOKEN", None)
           smoke_test(exe, version)
