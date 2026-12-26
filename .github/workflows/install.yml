@@ -37,10 +37,19 @@ jobs:
               exe = (Path.home() / "Applications/BoardDuet.app/Contents/MacOS/BoardDuet"
                      if sys.platform == "darwin" else Path("/usr/bin/boardduet"))
               cmd = ["bash", "install.sh", "--preview", "--no-start"]
+          # Exercise the exact default too. A preview-only repository must fail
+          # closed without even creating the install target.
+          stable = [arg.replace(" -Preview ", " ") for arg in cmd if arg != "--preview"]
+          probe = subprocess.run(stable, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+          print(probe.stdout.decode("utf-8", "replace"), flush=True)
+          if probe.returncode:
+              assert b"No stable release" in probe.stdout and not exe.exists()
+          else:
+              assert b"SHA-256 OK" in probe.stdout and b"may be unstable" not in probe.stdout
           for _ in range(2):
-              result = subprocess.run(cmd, stdout=subprocess.PIPE)
+              result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
               print(result.stdout.decode("utf-8", "replace"), flush=True)
               result.check_returncode()
-              assert b"SHA-256 OK" in result.stdout
+              assert b"SHA-256 OK" in result.stdout and b"may be unstable" in result.stdout
               version = re.search(rb"Downloading BoardDuet v([0-9.]+)", result.stdout)[1].decode()
           smoke_test(exe, version)
