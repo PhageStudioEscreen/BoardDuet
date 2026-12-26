@@ -8,7 +8,7 @@ BoardDuet lets developers and AI agents share a physical board. Monitor serial o
 
 Run **one** command on the computer connected to the board. Desktop packages include ADB, Fastboot and `upgrade_tool`. No GitHub login, repository checkout or Android SDK is required.
 
-The installer checks SHA-256 and installs the latest **stable release only**. If you see `No stable release`, there is no complete stable package for your platform. For testing, see [Preview builds](#preview-builds) at the end.
+The installer verifies SHA-256 and installs the [latest stable release](https://github.com/PhageStudioEscreen/BoardDuet/releases/latest) by default. **Upgrading from v0.9.0 to [v0.9.1](https://github.com/PhageStudioEscreen/BoardDuet/releases/tag/v0.9.1)?** [Stop the old service](#stop-and-upgrade), then run the command below without a preview flag.
 
 ### Windows 11 x64
 

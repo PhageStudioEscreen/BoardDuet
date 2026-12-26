@@ -8,7 +8,7 @@ BoardDuet 让开发者与 AI Agent 共用一块开发板。你可以在浏览器
 
 在**连接开发板的电脑**上，按系统选择一条命令。独立版内置 ADB、Fastboot 和 `upgrade_tool`，无需克隆仓库、登录 GitHub 或另装 Android SDK。
 
-脚本只安装最新**正式版**，安装前自动校验 SHA-256。若提示 `No stable release`，说明该平台暂无可用正式版；参与测试请看[文末说明](#预览版)。
+脚本默认安装[最新正式版](https://github.com/PhageStudioEscreen/BoardDuet/releases/latest)，安装前自动校验 SHA-256。**从 v0.9.0 升级到 [v0.9.1](https://github.com/PhageStudioEscreen/BoardDuet/releases/tag/v0.9.1)**：先[退出旧服务](#退出与升级)，再执行下方对应平台的命令，不加预览参数。
 
 ### Windows 11 x64
 
