@@ -1,6 +1,8 @@
 # BoardDuet · Agent 命令手册
 
-运行位置：Linux 编译服务器。依赖 Python 3.9+ 标准库，已安装单文件客户端、配对文件，由 Windows、macOS 或 Linux 接板电脑通过[网页高级入口](./user-guide.md#高级编译服务器-agent-接入)自动安装并维持 SSH 反向隧道。Windows 本机同名命令可换为 `.\rkctl.bat`，macOS 和 Linux 为 `python3 rkctl.py`。先显式选板，给并发 Agent 分配不同的 `RK_SESSION`。
+尚未配对或需要连接另一台接板服务器？先读[编译服务器 Agent 接入指南](https://github.com/PhageStudioEscreen/BoardDuet/blob/main/docs/agent-setup.md)。
+
+运行位置：Linux 编译服务器。需 Python 3.9+ 标准库、已安装的单文件客户端、配对文件和可用的 SSH 隧道。Windows 本机同名命令可换为 `.\rkctl.bat`，macOS 和 Linux 为 `python3 rkctl.py`。先显式选板，给并发 Agent 分配不同的 `RK_SESSION`。
 
 ```sh
 RK="$HOME/.local/bin/rkctl-remote"

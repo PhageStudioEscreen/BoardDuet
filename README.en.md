@@ -1,6 +1,6 @@
 # BoardDuet
 
-[中文](./README.md) · [Install](#one-line-install-or-upgrade) · [User guide (Chinese)](./docs/user-guide.md) · [Downloads](https://github.com/PhageStudioEscreen/BoardDuet/releases)
+[中文](./README.md) · [Agent setup](#build-server-agent-setup) · [Install](#one-line-install-or-upgrade) · [User guide (Chinese)](./docs/user-guide.md) · [Downloads](https://github.com/PhageStudioEscreen/BoardDuet/releases)
 
 BoardDuet lets developers and AI agents share a physical board. Monitor serial output, debug over ADB, and review Rockchip firmware writes in your browser. The current target is **PGS escreen 191 (RK3506, eMMC)**. The 229 is not supported yet.
 
@@ -44,7 +44,15 @@ Review the [PowerShell](./install.ps1) or [Bash](./install.sh) script before run
 
 1. **Set a password.** Desktop installs open the [local workbench](http://127.0.0.1:8765/). For a remote server, use the forwarded address above. Never expose the management port to the public internet.
 2. **Bind the board.** Choose **检测设备** (Detect) → **设备设置** (Settings). Bind ADB while the system is running and Rockusb when the same board is in Loader mode. For serial monitoring, select the port and baud rate. Windows drivers are under **设备工具与路径** (Device tools and paths).
-3. **Optional: connect an agent.** Use the advanced SSH pairing panel under **远程连接** (Remote connection). BoardDuet deploys the restricted CLI automatically. Access starts read-only. See the [agent guide](./docs/agent-guide.md).
+3. **Optional: connect an agent.** Open the advanced SSH panel under **远程连接** (Remote connection) or send the [setup prompt](#build-server-agent-setup) to your build server agent.
+
+## Build server agent setup
+
+A build-only host needs the restricted CLI, not the desktop app or a second BoardDuet service. Give the agent this prompt, replacing the placeholders:
+
+> Read https://raw.githubusercontent.com/PhageStudioEscreen/BoardDuet/main/docs/agent-setup.md and follow it on this build server. The USB host is [host or SSH alias] and the board alias is [escreen-191]. Check existing connections first. Choose the correct SSH direction, set up the restricted CLI, and tell me which steps need the board operator. Verify read-only access. Do not overwrite credentials, print secrets, reboot, or flash.
+
+Use automatic pairing if the USB host can SSH into the build server. If SSH works only in the opposite direction, use a dedicated profile and local forwarding to the Linux USB host. See the [setup guide](./docs/agent-setup.md), [CLI reference](./docs/agent-guide.md) and [Agent Skill](./integrations/skills/boardduet/SKILL.md).
 
 ![BoardDuet showing simulated serial output, ADB status and a boot-only selection](./docs/images/workstation.png)
 
