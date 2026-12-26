@@ -57,6 +57,10 @@ python -m scripts.build_native
 
 当前流程需要允许发布后添加附件。若仓库启用不可变发行版，请先通过试构建获取附件，上传到草稿后再发布，并调整自动上传步骤。不要给应用分发 GitHub 令牌。更换签名方案后要对签名后的最终文件重新计算校验和。
 
+## 升级验证
+
+[原生升级测试](./scripts/test_native_update.py)在临时目录启动成品助手，分别验证替换成功及版本不符回滚，不安装系统软件或接触 USB。[安装工作流](./.github/workflows/install.yml)显式使用预览参数验证已有预览附件；安装通道、拒绝未确认预览、错误校验和、设备忙及系统授权失败另有离线测试。执行预览构建不会自动改变用户的软件更新通道。
+
 ## Python 兼容包
 
 1. 从干净的检出构建，使用 `python -m scripts.build_packages`。已有可信 wheel 缓存时可改用 `python -m scripts.build_packages --wheels dist/wheels`。生成 DEB 需要 `dpkg-deb`。

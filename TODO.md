@@ -12,13 +12,14 @@
 
 ## B · 发布预览
 
-仓库现已公开，可用[一键部署](README.md#一键安装或升级)获取最新版。A 阶段人工体验可与 C 阶段一并记录。已发布 [v0.9.0](https://github.com/PhageStudioEscreen/BoardDuet/releases/tag/v0.9.0)，见[命令下载](docs/download-0.9.0.md)与[校验记录](DONE.md)。
+仓库现已公开，[一键部署](README.md#一键安装或升级)默认仅选择正式版，只有预览时须显式选择预览参数。A 阶段人工体验可与 C 阶段一并记录。已发布 [v0.9.0](https://github.com/PhageStudioEscreen/BoardDuet/releases/tag/v0.9.0)，见[命令下载](docs/download-0.9.0.md)与[校验记录](DONE.md)。
 
 ## C · 预览后部署与实板 / 由维护者分平台验收
 
 | 191 测试项 | Windows 11 x64 | macOS（注明芯片） | Linux x86_64 |
 | --- | --- | --- | --- |
 | 核验摘要，安装、首次密码、退出和重启 | 待验 | 待验 | 待验 |
+| 具备升级功能的版本 → 更新版：预览风险确认、保留配置和重启（DEB 另验系统授权与用户服务） | 待验 | 待验 | 待验 |
 | 工具执行、驱动或 USB 权限、串口 1500000 8N1 | 待验 | 待验 | 待验 |
 | 绑定同一实板，ADB 读取版本、文件往返 | 待验 | 待验 | 待验 |
 | ADB 切换 Loader，重新枚举，唯一目标核对 | 待验 | 待验 | 待验 |

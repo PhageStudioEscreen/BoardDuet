@@ -10,7 +10,7 @@ BoardDuet lets a developer and a command-line agent share one physical embedded 
 
 ## One-line install or upgrade
 
-Quit the running service first. These commands execute [PowerShell](install.ps1) or [Bash](install.sh) from this repository. Each run selects the highest complete version available for the platform, **including pre-releases**, and checks SHA-256 before installation.
+Quit the running service first. These commands execute [PowerShell](install.ps1) or [Bash](install.sh) from this repository. By default these commands select the highest complete **stable release only** and check SHA-256. If there is no stable release, they stop instead of installing a preview.
 
 Windows 11 x64 (PowerShell):
 
@@ -25,6 +25,18 @@ curl -fsSL https://raw.githubusercontent.com/PhageStudioEscreen/BoardDuet/main/i
 ```
 
 On Ubuntu, run as a regular user. The installer uses sudo for the DEB, udev and USB/serial groups. For a headless Ubuntu server replace the final `bash` with `bash -s -- --server` to enable a localhost-only systemd user service with lingering.
+
+**Preview builds may be unstable.** To explicitly select the newest pre-release, use the following commands. Add `--server` after `--preview` for an Ubuntu user service.
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/PhageStudioEscreen/BoardDuet/main/install.ps1))) -Preview
+```
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/PhageStudioEscreen/BoardDuet/main/install.sh | bash -s -- --preview
+```
+
+Starting with 0.9.1, the local desktop update panel can show preview warnings alongside stable releases. Installation is never automatic. Switching to Preview and confirming the warning are required for preview installation. Users on 0.9.0 need the installer once to get this feature.
 
 ## First run
 

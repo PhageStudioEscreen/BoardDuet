@@ -14,7 +14,11 @@ BoardDuet connects developers and AI agents to the same physical board. Build wi
 
 ## 一键安装或升级
 
-每次执行都从 [GitHub Releases](https://github.com/PhageStudioEscreen/BoardDuet/releases) 选择当前平台可用的最高版本（**含预览版**），先核对 SHA-256，再安装。升级前请在工作台「设备设置 → 退出服务」，同一命令可重复使用。无需登录 GitHub 或克隆仓库。
+每次执行都从 [GitHub Releases](https://github.com/PhageStudioEscreen/BoardDuet/releases) 选择当前平台可用的最新**正式版**（无正式版时停止，不自动改装预览版），先核对 SHA-256，再安装。升级前请在工作台「设备设置 → 退出服务」，同一命令可重复使用。无需登录 GitHub 或克隆仓库。
+
+> **预览版可能不稳定。** 如果发布页只有 Pre-release，或希望参与 191 验收，请使用下方「预览版」命令。正式版和预览版分别按版本号选择，不会混选。
+
+### 正式版（默认）
 
 **Windows 11 x64 · PowerShell**
 
@@ -33,6 +37,28 @@ curl -fsSL https://raw.githubusercontent.com/PhageStudioEscreen/BoardDuet/main/i
 ```bash
 curl -fsSL https://raw.githubusercontent.com/PhageStudioEscreen/BoardDuet/main/install.sh | bash -s -- --server
 ```
+
+### 预览版（显式选择）
+
+**Windows 11 x64 · PowerShell**（`-Preview`）
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/PhageStudioEscreen/BoardDuet/main/install.ps1))) -Preview
+```
+
+**macOS 或 Ubuntu 桌面**（`--preview`）
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/PhageStudioEscreen/BoardDuet/main/install.sh | bash -s -- --preview
+```
+
+**Ubuntu 服务器**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/PhageStudioEscreen/BoardDuet/main/install.sh | bash -s -- --server --preview
+```
+
+### 安装后
 
 桌面版安装后自动启动，浏览器访问 [本机工作台](http://127.0.0.1:8765/)。Ubuntu 使用普通用户执行，安装时会请求 sudo，并按需加入 dialout / plugdev 组，权限变化后需重新登录。服务器模式还会启用 linger，使服务在注销后继续运行。
 
@@ -71,7 +97,7 @@ curl -fsSL https://raw.githubusercontent.com/PhageStudioEscreen/BoardDuet/main/i
 
 > 首次设置没有邀请码，能访问管理页的第一位用户可以设置密码。默认只监听本机。先设密码再开放可信内网，不要把管理端口暴露到公网。
 
-在「设备设置 → 软件更新」检查新版，也可开启每日提醒。下载后退出旧服务，再替换程序；不会中断烧录或自动执行下载的文件。详见[安装和更新](./docs/user-guide.md#软件更新)。
+从 0.9.1 开始，支持在本机「设备设置 → 软件更新」查看正式版和预览提醒，并在确认后升级独立版。v0.9.0 用户需要先用安装脚本升级一次。详见[安装和更新](./docs/user-guide.md#软件更新)。
 
 ### 从源码运行
 
