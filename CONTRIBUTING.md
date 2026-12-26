@@ -1,6 +1,26 @@
 # 参与 BoardDuet 开发
 
-先按 [快速开始](./README.md#快速开始) 建立虚拟环境。建议使用 CPython 3.12。用模拟设备提交最小复现；安全问题请按 [安全说明](./SECURITY.md) 私下报告。
+用模拟设备提交最小复现；安全问题请按 [安全说明](./SECURITY.md) 私下报告。
+
+## 从源码运行
+
+建议使用标准版 CPython 3.12，Windows 和 macOS 支持 3.11–3.14，Linux 支持 3.10–3.14。在项目根目录执行。
+
+Linux / macOS：
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+./BoardDuet.sh
+```
+
+Windows（PowerShell）：
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\BoardDuet.bat
+```
 
 ## 目录结构
 
