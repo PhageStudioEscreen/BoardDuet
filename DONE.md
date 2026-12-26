@@ -43,3 +43,9 @@
 - [原生测试 #51898432371](https://github.com/PhageStudioEscreen/BoardDuet/actions/runs/51898432371)：Windows x64、macOS Intel / ARM64、Linux 便携版均在隔离目录实际运行替换、重启、配置保留和故意制造版本不符后的回滚测试。只生成候选附件，不创建 Release。
 - 本机 Chromium + Linux 独立版：以新代码生成临时低版本 0.8.9（未发布），通过真实 GitHub 接口检查正式版、看到预览警告、切换通道并确认，下载实际 v0.9.0，重启后按原密码登录，助手状态 updated。首次复测暴露助手运行时依赖原可执行文件，已改用独立副本并重测通过。
 - 本机离线测试 86 通过、Windows 专属 1 项跳过；浏览器 8 通过。DEB 系统授权、回滚与 systemd 重启使用模拟验证，仍需实际部署环境验收。
+
+## 2026-12-26 · v0.9.1 正式发布
+
+- [GitHub 最新正式版 v0.9.1](https://github.com/PhageStudioEscreen/BoardDuet/releases/tag/v0.9.1) 指向 `1538f2f`，非预览、非草稿。v0.9.0 保持预览状态。
+- [正式发布工作流](https://github.com/PhageStudioEscreen/BoardDuet/actions/runs/51903083242)：四个原生构建、启动、替换和故障回滚测试通过。五个桌面附件、一个 Agent 包及 SHA256SUMS 已上传。回下载后核对七个 GitHub 摘要及清单中的六项，全部匹配。
+- 使用真实 Linux v0.9.0 在临时状态目录请求更新，识别出 v0.9.1 和两个 Linux 下载链接。公开默认脚本选中 v0.9.1 DEB，并通过隔离解包比对。正式版 Linux 便携包启动、首次密码、内置工具版本和退出测试通过。未在用户主机安装或写板。
