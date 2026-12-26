@@ -1,0 +1,46 @@
+name: Test public installers
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, 'verify/install-*']
+    paths: [install.sh, install.ps1, .github/workflows/install.yml]
+permissions:
+  contents: read
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15, macos-15-intel, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Install, reinstall and start the released executable with isolated state
+        shell: python
+        run: |
+          import os, re, subprocess, sys
+          from pathlib import Path
+          sys.path.insert(0, str(Path.cwd()))
+          from scripts.build_native import smoke_test
+
+          if sys.platform == "win32":
+              exe = Path(os.environ["LOCALAPPDATA"]) / "BoardDuet/BoardDuet.exe"
+              cmd = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                     "& ([scriptblock]::Create((Get-Content -Raw install.ps1))) -NoStart"]
+          else:
+              exe = (Path.home() / "Applications/BoardDuet.app/Contents/MacOS/BoardDuet"
+                     if sys.platform == "darwin" else Path("/usr/bin/boardduet"))
+              cmd = ["bash", "install.sh", "--no-start"]
+          for _ in range(2):
+              result = subprocess.run(cmd, stdout=subprocess.PIPE)
+              print(result.stdout.decode("utf-8", "replace"), flush=True)
+              result.check_returncode()
+              assert b"SHA-256 OK" in result.stdout
+              version = re.search(rb"Downloading BoardDuet v([0-9.]+)", result.stdout)[1].decode()
+          smoke_test(exe, version)
