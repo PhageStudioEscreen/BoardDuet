@@ -1,5 +1,7 @@
 # 下载 v0.9.0 预览版
 
+需要最新版本请用[一键部署](../README.md#一键安装或升级)。下面的命令仅用于复现固定版本。
+
 [GitHub Pre-release](https://github.com/PhageStudioEscreen/BoardDuet/releases/tag/v0.9.0) 用于 191 三平台验收。仓库私有时，每台电脑需要用有仓库读取权限的 GitHub 账号登录。可以直接在浏览器下载，或安装 [GitHub CLI](https://cli.github.com/) 并执行 `gh auth login`。以下命令在空目录执行；不需要克隆仓库，也不用单独下载 Agent 包。请勿使用旧的 Actions 试构建清单校验新版本。
 
 **Windows 11 x64 · PowerShell**

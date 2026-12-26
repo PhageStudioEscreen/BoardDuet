@@ -8,6 +8,24 @@ BoardDuet lets a developer and a command-line agent share one physical embedded 
 
 ![BoardDuet showing simulated serial output and a boot-only selection](docs/images/workstation.png)
 
+## One-line install or upgrade
+
+Quit the running service first. These commands execute [PowerShell](install.ps1) or [Bash](install.sh) from this repository. Each run selects the highest complete version available for the platform, **including pre-releases**, and checks SHA-256 before installation.
+
+Windows 11 x64 (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/PhageStudioEscreen/BoardDuet/main/install.ps1 | iex
+```
+
+macOS (Apple silicon or Intel) and Ubuntu desktop (x86_64):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/PhageStudioEscreen/BoardDuet/main/install.sh | bash
+```
+
+On Ubuntu, run as a regular user. The installer uses sudo for the DEB, udev and USB/serial groups. For a headless Ubuntu server replace the final `bash` with `bash -s -- --server` to enable a localhost-only systemd user service with lingering.
+
 ## First run
 
 1. When a [preview](https://github.com/PhageStudioEscreen/BoardDuet/releases) is available, verify its SHA256SUMS. Choose the Windows x64 executable, the macOS app ZIP for your processor, or the Linux x86_64 DEB / tarball. Desktop packages include Python, ADB, Fastboot and upgrade_tool. Windows and macOS packages are not commercially signed or notarized.

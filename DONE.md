@@ -29,3 +29,9 @@
 - [发布工作流 #51772786338](https://github.com/PhageStudioEscreen/BoardDuet/actions/runs/51772786338) 四个原生构建和汇总发布均成功。[v0.9.0](https://github.com/PhageStudioEscreen/BoardDuet/releases/tag/v0.9.0) 指向 3786650，标记为 Pre-release，非草稿。仓库仍为私有。
 - 使用 GitHub CLI 从 Release 重新下载全部七个附件，五个桌面包和一个 Agent 包均通过随附 SHA256SUMS 校验。请按[三平台下载说明](docs/download-0.9.0.md)使用发布附件，不混用 A 阶段试构建文件。
 - 按维护者安排先发预览，再分机验收；人工体验、驱动与 191 实板结果仍待记录。
+
+## 2026-12-26 · 公开仓库一键部署
+
+- [安装入口](README.md#一键安装或升级)不需要 GitHub 登录。Windows PowerShell 与 macOS / Ubuntu Bash 脚本动态选择当前平台最高的完整发布版本，包括预览版；校验后安装。
+- [四平台原生测试](https://github.com/PhageStudioEscreen/BoardDuet/actions/runs/51892552627) 在 Windows Server 2025、macOS 15 ARM64 / Intel、Ubuntu 22.04 上各安装两次 v0.9.0，再隔离启动，检查登录、工具版本及退出。未替代 Windows 11 真机、桌面交互或实板验收。
+- 本地离线测试 78 通过，1 项 Windows 专属测试跳过。模拟覆盖版本排序、跳过草稿与不完整发布、摘要错误拒绝安装、服务器用户服务配置和已有自定义服务保护；未在用户服务器上修改 sudo 权限或启用服务。

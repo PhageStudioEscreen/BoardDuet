@@ -2,7 +2,7 @@
 
 **PGS escreen 191 · RK3506 eMMC · [v0.9.0 预览版](https://github.com/PhageStudioEscreen/BoardDuet/releases/tag/v0.9.0)**
 
-[三平台命令下载](./docs/download-0.9.0.md) · [English](./README.en.md) · [目标](./GOAL.md) · [分阶段验收](./TODO.md) · [已完成及证据](./DONE.md) · [Agent Skill](./integrations/skills/boardduet/SKILL.md)
+[一键部署](#一键安装或升级) · [English](./README.en.md) · [目标](./GOAL.md) · [分阶段验收](./TODO.md) · [已完成及证据](./DONE.md) · [Agent Skill](./integrations/skills/boardduet/SKILL.md)
 
 当前主线：ADB 检查 → 切换 Loader → Rockchip upgrade_tool 预览和写入 → 启动与 ADB 验证。229 未适配，Fastboot 仅保留兼容入口。三平台实板结果以验收记录为准。
 
@@ -11,6 +11,32 @@
 BoardDuet connects developers and AI agents to the same physical board. Build with your own toolchain, flash a reviewed image, then feed real device output back into the next change.
 
 [安装与操作](./docs/user-guide.md) · [Agent 命令](./docs/agent-guide.md) · [安全边界](./SECURITY.md) · [项目结构与开发](./CONTRIBUTING.md#目录结构)
+
+## 一键安装或升级
+
+每次执行都从 [GitHub Releases](https://github.com/PhageStudioEscreen/BoardDuet/releases) 选择当前平台可用的最高版本（**含预览版**），先核对 SHA-256，再安装。升级前请在工作台「设备设置 → 退出服务」，同一命令可重复使用。无需登录 GitHub 或克隆仓库。
+
+**Windows 11 x64 · PowerShell**
+
+```powershell
+irm https://raw.githubusercontent.com/PhageStudioEscreen/BoardDuet/main/install.ps1 | iex
+```
+
+**macOS（Apple 芯片 / Intel）或 Ubuntu 桌面（x86_64）**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/PhageStudioEscreen/BoardDuet/main/install.sh | bash
+```
+
+**Ubuntu 服务器（x86_64）** · 安装并启用仅监听本机的 systemd 用户服务：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/PhageStudioEscreen/BoardDuet/main/install.sh | bash -s -- --server
+```
+
+桌面版安装后自动启动，浏览器访问 [本机工作台](http://127.0.0.1:8765/)。Ubuntu 使用普通用户执行，安装时会请求 sudo，并按需加入 dialout / plugdev 组，权限变化后需重新登录。服务器模式还会启用 linger，使服务在注销后继续运行。
+
+以上命令会执行公开仓库中的脚本，可先查看 [Windows 脚本](./install.ps1)、[macOS / Linux 脚本](./install.sh)和[部署说明](./docs/user-guide.md#一键部署)。也可手动下载安装包。
 
 ![191 工作台：串口、ADB 和 boot 单分区选择](./docs/images/workstation.png)
 

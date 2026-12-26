@@ -8,6 +8,17 @@
 
 正常运行时用 ADB，获准重启后在「ADB 工具」选择 loader（固件须支持），或手动进入 Loader；重新检测并核对 Rockusb 标识，预览后核对选项。仅更新内核时只选 boot。Rockusb 扫描校验 191 SDK 的分区定义，暂存后核对普通镜像大小（uboot 4 MiB、boot 12 MiB、rootfs 1536 MiB）。没有分区表的单文件不代表已确认板型；不校验整包内部布局或稀疏镜像展开容量。
 
+## 一键部署
+
+复制 [README 中对应平台的一行命令](../README.md#一键安装或升级)。请先确认脚本来源。脚本只从官方仓库读取最近 100 条发布记录，按 v主版本.次版本.修订号从高到低选取，跳过草稿及缺少对应附件或 SHA256SUMS 的版本。校验失败直接停止，不改用更旧的安装包。不同于工作台的稳定版更新提醒，脚本会选取预览版；需要特定版本请[手动下载](https://github.com/PhageStudioEscreen/BoardDuet/releases)。
+
+- Windows：在 PowerShell 中运行，安装至 `%LOCALAPPDATA%\BoardDuet`，有桌面目录时创建快捷方式。USB 驱动仍按需安装。
+- macOS：自动识别 CPU，安装到 `~/Applications/BoardDuet.app`，不需要 Homebrew。此前若手动装在系统 Applications 下，注意区分两份应用。
+- Ubuntu 桌面：需要 curl 和系统自带的 /usr/bin/python3（仅用于解析发布记录），DEB 由 apt 安装。不要使用 sudo 运行整条管道。重新登录后再检查串口和 USB 权限。
+- Ubuntu 服务器：使用支持 systemd 用户会话的普通账户，执行带 `--server` 的命令。自动启动并启用用户服务和 linger，默认只在 127.0.0.1:8765 提供服务，不对公网或局域网开放。不同内容的已有用户服务不会被覆盖。可从另一台电脑运行 `ssh -N -L 18765:127.0.0.1:8765 用户名@服务器IP`，然后在这台电脑访问 http://127.0.0.1:18765/ 设置密码。
+
+升级前停止旧服务，确认没有任务执行。若使用 systemd，先运行 `systemctl --user stop boardduet`，再执行同一条服务器部署命令。查看状态用 `systemctl --user status boardduet`，查看日志用 `journalctl --user -u boardduet -f`。不再需要开机启动可用 `systemctl --user disable --now boardduet`。仅在其他服务不依赖 linger 时再执行 `sudo loginctl disable-linger "$USER"`。
+
 ## 启动和退出
 
 正式版从 [GitHub Releases](https://github.com/PhageStudioEscreen/BoardDuet/releases) 下载。桌面独立版包含 Python 运行时、应用依赖、ADB、Fastboot 和 Rockchip 升级工具。请核对发布者、文件名和同一版本的 `SHA256SUMS`，不要关闭系统安全保护。
