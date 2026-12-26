@@ -1,5 +1,6 @@
 """Discover official releases and verify a selected asset before installation."""
 import hashlib
+import http.client
 import io
 import json
 import platform
@@ -73,7 +74,7 @@ def catalog():
         if exc.code == 404:
             raise Fault("NO_RELEASE", "尚无公开版本或仓库不可访问") from exc
         raise Fault("UPDATE_HTTP", f"GitHub 暂时不可用（HTTP {exc.code}），请稍后再试") from exc
-    except (OSError, ValueError, TypeError) as exc:
+    except (OSError, ValueError, TypeError, http.client.HTTPException) as exc:
         raise Fault("UPDATE_CHECK", "无法获取版本信息，请检查网络或稍后再试") from exc
 
 

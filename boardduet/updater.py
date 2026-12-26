@@ -115,9 +115,10 @@ def independent_env():
 
 def launch_worker(work):
     job = json.loads((work / "job.json").read_text("utf-8"))
-    exe = Path(sys.executable)
+    # PyInstaller can lazily read modules from its own executable even after
+    # startup. Never replace the archive underneath the running helper.
     if sys.platform == "win32":
-        # The old onefile stub holds a Windows file lock until its child exits.
+        # The onefile stub also keeps the Windows helper locked until exit.
         runtime = Path(job["state"]) / "runtime"
         runtime.mkdir(exist_ok=True)
         exe = runtime / "BoardDuet-update.exe"
@@ -127,6 +128,13 @@ def launch_worker(work):
             os.replace(tmp, exe)
         finally:
             tmp.unlink(missing_ok=True)
+    elif sys.platform == "darwin":
+        helper = work / "helper.app"
+        subprocess.run(["/usr/bin/ditto", job["target"], helper], check=True, timeout=90)
+        exe = helper / "Contents/MacOS/BoardDuet"
+    else:
+        exe = work / "updater"
+        shutil.copy2(sys.executable, exe)
     cmd = [str(exe), "--boardduet-update", str(work)]
     if job["managed"]:
         cmd = ["systemd-run", "--user", "--collect", "--quiet", *cmd]
@@ -149,7 +157,10 @@ def begin(server, params, authorized):
         with backend.exclusive():
             require(not backend.storage.uploads, "DEVICE_BUSY", "请先完成上传")
         # Don't block hardware access during a potentially slow download.
-        work = prepare(backend.state, params, server.server_port, server.server_address[0], server.bridge)
+        try:
+            work = prepare(backend.state, params, server.server_port, server.server_address[0], server.bridge)
+        except (OSError, ValueError, subprocess.SubprocessError, tarfile.TarError) as exc:
+            raise Fault("UPDATE_PREPARE", "更新下载或解包失败，旧版仍在运行，请检查网络、权限和磁盘空间") from exc
         with backend.exclusive():
             require(authorized(), "UNAUTHORIZED", "登录已失效")
             require(not backend.storage.uploads, "DEVICE_BUSY", "请先完成上传")
@@ -224,12 +235,13 @@ def apply(work, job):
     swapped = False
     try:
         require(digest(work / job["package"]) == job["checksum"], "BAD_UPDATE", "安装前校验失败")
-        if job["deb"]:
-            install_deb(candidate)
-        else:
-            replace(target, backup)
-            replace(candidate, target)
-        swapped = True
+        with instance_lock():
+            if job["deb"]:
+                install_deb(candidate)
+            else:
+                replace(target, backup)
+                replace(candidate, target)
+            swapped = True
         restart(job, job["version"])
         return "updated"
     except Exception as exc:
@@ -272,7 +284,8 @@ def worker(work):
     try:
         status = apply(work, job)
     except Exception as exc:
-        atomic_json(state / "update-result.json", {"status": "failed", "error": str(exc), "backup": str(work)})
+        atomic_json(state / "update-result.json", {"status": "failed", "error": str(exc),
+                                                    "cause": str(exc.__context__ or ""), "backup": str(work)})
         return 1
     atomic_json(state / "update-result.json", {"status": status, "version": job["version"]})
     shutil.rmtree(work, ignore_errors=True)
