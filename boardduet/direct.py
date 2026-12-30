@@ -196,10 +196,22 @@ class DirectSession:
             self.channels.discard(task)
             writer.close()
 
-    async def request(self, p):
+    async def restore(self):
+        """Fresh per-connection directories and tickets, never reattach a project."""
+        decisions = await asyncio.to_thread(self.board.programs.restorable, self.parent["issuer"])
+        for row in decisions:
+            if (row["user"], row["uid"]) != (self.user, self.uid):
+                continue
+            try:
+                await self.request(dict(row, connection=self.tag), restore=row["id"])
+            except Fault as exc:
+                self.check()
+                self.board.journal.add("error", f"直连程序授权未恢复 · {exc.code}")
+
+    async def request(self, p, *, restore=None):
         require(p["user"] == self.user and p["connection"] == self.tag, "WRONG_ACCOUNT", "只能授权当前 SSH 登录账户")
         params = dict(board=p["board"], user=self.user, uid=self.uid, scope=p["scope"], minutes=p["minutes"])
-        issued = await asyncio.to_thread(self.board.programs.open, params, self.host, self.parent, direct=True)
+        issued = await asyncio.to_thread(self.board.programs.open, params, self.host, self.parent, direct=True, restore=restore)
         info = issued["info"]
         key = info["id"]
         auth = dict(id=key, ticket=issued["ticket"])

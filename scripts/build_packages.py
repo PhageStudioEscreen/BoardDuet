@@ -16,14 +16,15 @@ OUT = ROOT / "dist" / "release"
 COMMON = """
 boardduet/__init__.py boardduet/__main__.py boardduet/backend.py boardduet/core.py
 boardduet/events.py boardduet/serial_port.py boardduet/storage.py boardduet/server.py
-boardduet/programs.py boardduet/program_bridge.py boardduet/pgs.py boardduet/adb_files.py boardduet/transfers.py
+boardduet/programs.py boardduet/program_memory.py boardduet/program_bridge.py boardduet/pgs.py boardduet/adb_files.py boardduet/transfers.py
 boardduet/screen.py boardduet/drm_reader.py boardduet/deployment.py boardduet/access.py
 boardduet/direct.py boardduet/ssh_session.py
+boardduet/mirror.py boardduet/mirror_device.py boardduet/simulator.py boardduet/sim_session.py
 boardduet/agent_link.py boardduet/pairing.py boardduet/stations.py boardduet/web_assets.py boardduet/web_auth.py
 boardduet/updates.py boardduet/updater.py boardduet/adb_console.py boardduet/firmware.py boardduet/notices.py VERSION
 rkctl.py rkctl_remote.py requirements.txt
 docs/user-guide.md docs/agent-guide.md
-web/vendor/xterm.LICENSE web/vendor/addon-fit.LICENSE
+web/vendor/xterm.LICENSE web/vendor/addon-fit.LICENSE web/vendor/novnc.LICENSE
 LICENSE SECURITY.md THIRD_PARTY_NOTICES.md tools/README.md
 licenses/pyserial.LICENSE licenses/libffi.LICENSE licenses/OpenSSL.LICENSE
 """.split() + ["web/" + (url[1:] or "index.html") for url in WEB_FILES]

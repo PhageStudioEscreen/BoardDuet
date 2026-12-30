@@ -1,6 +1,7 @@
 """Local execution authority. No browser or remote client opens a hardware handle."""
 import contextlib
 import json
+import math
 import re
 import shutil
 import sys
@@ -43,10 +44,19 @@ def defaults():
     return dict(platform_tools="", rockchip_tools="", board="escreen-191", port="", hwid="",
                 baud=1500000, bits=8, parity="N", stop=1, flow="none", newline="CR",
                 adb="", fastboot="", rockusb="", source="", agent_propose=False, agent_ask=False, agent_control=False, agent_parts=[],
-                expires=0, boot_text="login:", reboot=True, reset=True, abort=True)
+                agent_minutes=None, expires=0, boot_text="login:", reboot=True, reset=True, abort=True)
+
+
+def agent_active(cfg):
+    expiry = cfg["expires"]
+    return cfg["agent_minutes"] == 0 if expiry is None else expiry > time.time()
 
 
 def validate(cfg):
+    term, end = cfg["agent_minutes"], cfg["expires"]
+    require((term is None or type(term) is int and term in access.GRANT_TERMS)
+            and (end is None and term == 0 or type(end) in (float, int) and math.isfinite(end)),
+            "BAD_GRANT", "授权期限无效")
     require(re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", cfg["board"]), "BAD_BOARD", "板卡别名仅限字母、数字、- 和 _")
     require(50 <= int(cfg["baud"]) <= 12000000 and cfg["bits"] in (5, 6, 7, 8) and
             cfg["parity"] in ("N", "O", "E", "M", "S") and cfg["stop"] in (1, 1.5, 2) and
@@ -91,6 +101,7 @@ class Backend:
         self.storage = Storage(state)
         self.term = serial_port.Terminal(self.journal)
         self.gate = threading.RLock()
+        self.mirror_lock = threading.Lock()
         self.stopping = False
         self.active = None
         self.pending = {}
@@ -122,7 +133,7 @@ class Backend:
 
     def can_stage(self):
         cfg = self.cfg
-        return cfg["expires"] > time.time() and bool(cfg["agent_ask"] or cfg["agent_propose"] or cfg["agent_control"] or cfg["agent_parts"])
+        return agent_active(cfg) and bool(cfg["agent_ask"] or cfg["agent_propose"] or cfg["agent_control"] or cfg["agent_parts"])
 
     def pending_reviews(self):
         now = time.time()
@@ -130,7 +141,7 @@ class Backend:
 
     def status(self, remote=False):
         cfg = self.cfg
-        granted = cfg["expires"] > time.time()
+        granted = agent_active(cfg)
         return {"profile": ESCREEN_191, "board": cfg["board"], "workspace": self.workspace(), "serial": self.term.state(), "active": self.active,
                 "devices": self.devices, "jobs": self.journal.recent(),
                 "control": granted and cfg["agent_control"], "agent_propose": granted and cfg["agent_propose"],
@@ -165,13 +176,16 @@ class Backend:
             if "agent_mode" in p:
                 mode = p["agent_mode"]
                 require(mode in ("ask", "full", "read") and set(p) <= {"board", "agent_mode", "minutes"}
-                        and type(p.get("minutes")) is int and (p["minutes"] == 0 if mode == "read" else p["minutes"] > 0),
+                        and type(p.get("minutes")) is int and (mode != "read" or p["minutes"] == 0),
                         "BAD_GRANT", "请选择授权模式和有效期")
                 require(p.get("board", new["board"]) == new["board"], "WRONG_BOARD", "设备已改变")
                 new.update(agent_control=mode == "full", agent_propose=False, agent_ask=mode == "ask",
                            agent_parts=sorted(DEFAULT_PARTITIONS) if mode == "full" else [])
             elif any(k in p for k in ("agent_control", "agent_propose", "agent_parts")):
-                new["agent_ask"] = False
+                # Custom permissions replace the entire previous policy.
+                require("minutes" in p or not any(p.get(k) for k in ("agent_control", "agent_propose", "agent_parts")),
+                        "BAD_GRANT", "请选择授权时长")
+                new.update(agent_ask=False, agent_control=False, agent_propose=False, agent_parts=[])
             for key in ("board", "port", "baud", "bits", "parity", "stop", "flow", "newline",
                         "adb", "fastboot", "rockusb", "source", "platform_tools", "rockchip_tools",
                         "agent_propose", "agent_control", "agent_parts",
@@ -179,9 +193,14 @@ class Backend:
                 if key in p:
                     new[key] = p[key]
             if "minutes" in p:
-                minutes = int(p["minutes"])
-                require(0 <= minutes <= 1440, "BAD_INPUT", "有效期限为 0–1440 分钟")
-                new["expires"] = time.time() + minutes * 60 if minutes else 0
+                minutes = access.grant_minutes(p["minutes"])
+                # A bare zero must not turn an expired grant into permanent access.
+                require(any(k in p for k in ("agent_mode", "agent_propose", "agent_control", "agent_parts")),
+                        "BAD_GRANT", "请选择授权模式")
+                new["agent_minutes"] = minutes
+                new["expires"] = time.time() + minutes * 60 if minutes else None
+            if not any(new[k] for k in ("agent_control", "agent_propose", "agent_ask", "agent_parts")):
+                new.update(agent_minutes=None, expires=0)
             validate(new)
             if new["port"] and (new["port"] != self.cfg["port"] or not new["hwid"] or p.get("rebind")):
                 match = next((item for item in serial_port.ports() if item["port"] == new["port"]), None)
@@ -191,7 +210,7 @@ class Backend:
                 new["hwid"] = ""
             rebound = any(new[k] != self.cfg[k] for k in BINDING)
             if rebound:
-                new.update(expires=0, agent_propose=False, agent_ask=False, agent_control=False, agent_parts=[])
+                new.update(agent_minutes=None, expires=0, agent_propose=False, agent_ask=False, agent_control=False, agent_parts=[])
             if any(new[k] != self.cfg[k] for k in ("port", "hwid", "baud", "bits", "parity", "stop",
                                                      "flow", "newline", "board")):
                 require(not self.term.device, "DEVICE_BUSY", "修改绑定或串口参数前请先断开串口")
@@ -203,6 +222,9 @@ class Backend:
                     if new[key] and new[key] != self.cfg[key]:
                         require(Path(new[key]).is_absolute() and all(executable(tools[m]) for m in modes),
                                 "BAD_TOOLS", f"请选择包含 {label} 的可信工具目录（绝对路径）")
+            if rebound:
+                # Never let switching back to an old device revive its approvals.
+                self.programs.saved.clear()
             atomic_json(self.file, new)
             if rebound:
                 self.programs.clear()
@@ -210,10 +232,11 @@ class Backend:
                 self.notices.clear()
             if any(self.cfg[k] != new[k] for k in ("board", "adb", "platform_tools")):
                 self.close_console()
+                self.devices = {}
             self.tools = tools
             self.cfg = new
             self.prune_plans(clear=True)
-            if not new["agent_control"] or new["expires"] <= time.time():
+            if not new["agent_control"] or not agent_active(new):
                 self.release_remote()
             self.journal.add("system", "本机已更新板卡配置与授权 · " + new["board"])
             return new
@@ -221,7 +244,7 @@ class Backend:
     def clear_access(self):
         """A fresh pairing must never inherit the previous peer's permissions."""
         with self.gate:
-            new = dict(self.cfg, expires=0, agent_parts=[], agent_control=False, agent_propose=False, agent_ask=False)
+            new = dict(self.cfg, agent_minutes=None, expires=0, agent_parts=[], agent_control=False, agent_propose=False, agent_ask=False)
             atomic_json(self.file, new)
             self.cfg = new
             for plan in list(self.pending.values()):
@@ -243,7 +266,7 @@ class Backend:
         try:
             shell = self.console
             if shell and (shell.closed.is_set() or time.monotonic() >= shell.deadline or
-                          (shell.owner.startswith("Agent/") and self.cfg["expires"] <= time.time())):
+                          (shell.owner.startswith("Agent/") and not agent_active(self.cfg))):
                 self.close_console()
         finally:
             self.gate.release()
@@ -252,7 +275,7 @@ class Backend:
         # Never hold the board lock during a long poll or a blocked pipe write.
         with self.gate:
             self.prune_console()
-            require(not remote or (self.cfg["agent_control"] and self.cfg["expires"] > time.time()),
+            require(not remote or (self.cfg["agent_control"] and agent_active(self.cfg)),
                     "DENIED", "ADB Shell 需要交互授权")
             require(p["board"] == self.cfg["board"], "WRONG_BOARD", "板卡绑定已改变")
             if action == "adb.console.open":
@@ -304,16 +327,45 @@ class Backend:
     def usb_denied(text):
         return sys.platform == "linux" and re.search(r"no permissions|permission denied|LIBUSB_ERROR_ACCESS", text, re.I)
 
-    def discover(self):
-        result = {}
-        for mode in ("adb", "fastboot", "rockusb", "serial"):
+    def identify(self, result, probe=True):
+        """Keep detected identity separate from the alias and flash layout."""
+        result.pop("identity", None)
+        target = self.cfg["adb"]
+        matches = [d for d in result.get("adb", []) if d["id"] == target]
+        if not target or len(matches) != 1 or matches[0]["state"] != "device":
+            return
+        if not probe:
+            cached = self.devices.get("identity")
+            if cached and cached["adb"] == target:
+                result["identity"] = cached
+            return
+        # Query only the explicitly bound device. A missing DT on another
+        # platform or a failed model query must not block ADB or preview.
+        try:
+            raw = self.run([str(self.tools["adb"]), "-s", target, "shell", "cat",
+                            "/proc/device-tree/model"], timeout=2)
+            model = raw.strip("\x00\r\n ")
+        except (Fault, OSError):
+            model = ""
+        if not model or len(model) > 80 or not model.isprintable():
+            model = matches[0].get("model", "")
+        if model:
+            result["identity"] = {"adb": target, "model": model}
+
+    def discover(self, *, adb_only=False, identify=False):
+        result = self.devices.copy() if adb_only else {}
+        for mode in (("adb",) if adb_only else ("adb", "fastboot", "rockusb", "serial")):
+            result.pop(mode + "_error", None)
+            result.pop(mode + "_code", None)
             try:
                 result[mode] = serial_port.ports() if mode == "serial" else self.enumerate(mode)
             except (Fault, OSError) as exc:
                 result[mode] = []
                 result[mode + "_error"] = str(exc)
                 result[mode + "_code"] = getattr(exc, "code", "DETECTION_FAILED")
-        result["scanned_at"] = time.time()
+        self.identify(result, identify)
+        if not adb_only:
+            result["scanned_at"] = time.time()
         self.devices = result
         return result
 
@@ -329,13 +381,22 @@ class Backend:
             matches = [row for row in rows if row["id"] == target]
             require(rows == previous and len(matches) == 1 and matches[0]["state"] == "device",
                     "DEVICES_CHANGED", "检测结果已变化或编号不唯一，请重新检测并核对")
+            snapshot = dict(self.devices)
             self.configure({"adb": target})
+            self.identify(snapshot)
+            self.devices = snapshot
             return {"adb": target}
 
-    def target(self, mode):
+    def target(self, mode, *, update_adb=False):
         target = self.cfg[mode]
         require(target, "NOT_BOUND", f"请先在本机设置中绑定 {mode} 设备")
-        rows = self.enumerate(mode)
+        if update_adb and mode == "adb":
+            snapshot = self.discover(adb_only=True, identify=True)
+            if "adb_error" in snapshot:
+                raise Fault(snapshot["adb_code"], snapshot["adb_error"])
+            rows = snapshot["adb"]
+        else:
+            rows = self.enumerate(mode)
         if mode == "rockusb":
             require(rows, "NO_DEVICE", "未发现 Rockusb 设备")
             require(len(rows) == 1 and rows[0]["id"], "TARGET_AMBIGUOUS",
@@ -846,7 +907,7 @@ class Backend:
         if action == "devices.list":
             with self.exclusive(allow_lease=True):
                 if not p.get("verify_board"):
-                    return self.discover()
+                    return self.discover(adb_only=p.get("adb_only") is True, identify=not remote)
                 require(p.get("board") == self.cfg["board"], "WRONG_BOARD", "板卡绑定与 --board 不符")
                 # Capture the binding under the same lock as enumeration. Do not
                 # put per-caller metadata in the device cache shared with the UI.
@@ -898,7 +959,7 @@ class Backend:
                 if peer or remote:
                     plan.update(remote=True, operator=owner)
                 if remote:
-                    plan["expires"] = min(plan["expires"], self.cfg["expires"])
+                    plan["expires"] = access.limit_expiry(self.cfg, plan["expires"])
                     if not self.can_stage():
                         self.drop_plan(plan, "expired")
                         raise Fault("DENIED", "暂存期间授权已到期，请重新授权")
@@ -924,14 +985,14 @@ class Backend:
             return self.verify(p)
         if remote and action in access.PAIRED:
             with self.gate:
-                if self.cfg["agent_ask"] and self.cfg["expires"] > time.time():
+                if self.cfg["agent_ask"] and agent_active(self.cfg):
                     require(p.get("board") == self.cfg["board"], "WRONG_BOARD", "设备已改变")
                     review = self.programs.review_command(action, p, owner)
                 else:
                     review = None
             if review:
                 return review.receive()
-        control = not remote or (self.cfg["expires"] > time.time() and self.cfg["agent_control"])
+        control = not remote or (agent_active(self.cfg) and self.cfg["agent_control"])
         if action.startswith("artifact."):
             with self.storage.lock:
                 require(not remote or self.can_stage(), "DENIED", "请先在接板电脑授权「仅提交方案」")

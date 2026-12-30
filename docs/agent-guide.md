@@ -11,7 +11,19 @@ python3 -I -B "$ENTRY" device status --json
 
 - `hardware` 后面是硬件客户端子命令，例如 `serial tail`、`notify --text '已完成模拟预览'`。不要再传 `--program`、`--board`、`--station` 或 `--session`。先核对实际权限。
 - `device` 后面使用下文 PGS CLI 的设备子命令和业务参数，省略 `TARGET`。入口已绑定站点、键盘、授权及会话。编译和打包仍使用已有工程工具，不需要设备凭据。
-- 网页由接板人选「接入已有工程」，不再手动运行 `web serve`。停止、断线、换绑或撤销后请从新授权复制入口。丢失回执先查原请求，不能用新授权重发写入。
+- 网页由接板人选「接入已有工程」，不再手动运行 `web serve`。重连后请从恢复的授权复制新入口；换绑、撤销或到期则须重新申请。丢失回执先查原请求，不能用新授权重发写入。
+
+### 模拟与开发打包
+
+模拟预览由接板人从首页选择可信工程与应用，不需要打开 5900、6080 或再启动一套 VNC。不要把模拟结果写成实机验收。
+
+用户明确要求打包时，核对工程支持 `dev-package`（PGS CLI 0.5.0）且本次 `doctor` 返回 `build.progress`。例如在工程根目录使用：
+
+```sh
+python3 -I -B "$ENTRY" build focus --out ./out-focus-01
+```
+
+入口调用工程的打包工具，只上报当前应用和编译状态；输出目录须为空或不存在。首次使用会在 Linux 开发账户创建该应用的私有签名，**不自动改变键盘信任**。独立核对公钥指纹后再处理首次信任。暂存、安装、启动、截图、回滚各有独立操作和回执。断线后核对原输出及原请求号，不推断失败或重发。
 
 ## 兼容入口
 
@@ -62,11 +74,11 @@ ESCREEN 1.91‘ 已连接到键盘，**不要要求用户单独接屏幕**。在
 
 开发版使用同一个单文件客户端，不重配、不覆盖既有客户端。**程序账户不运行管理命令。** Linux 编译端已运行可信工作台，程序使用不同的非特权系统账户；先按[安全说明](https://github.com/PhageStudioEscreen/BoardDuet/blob/main/SECURITY.md#实板与-agent)隔离管理凭据、可执行文件和直接设备访问。两端先设置好管理密码。Linux 本机接板可直接选 `local`；Windows 接板时，先在 Windows 管理网页选择「连接管理 → 本机程序授权 → 开启受限通道」，无需再登录 SSH 或选择高权限共享。只有 SFTP 时无法接入设备。
 
-1. **管理者**可在[接板端网页](https://github.com/PhageStudioEscreen/BoardDuet/blob/main/docs/user-guide.md#本机程序授权)选已连接的 Linux 编译电脑、填独立账户并申请。也可在 Linux 工作台执行以下管理命令。替换示例账户和别名，跨机时把 `local` 换成 `program targets` 的完整目标 ID。优先使用 `program-…`，这种仅限程序的目标不会出现在 `station list` 或普通设备选择器里。新申请默认 `full`、30 分钟，有效期从申请时算起，可选 1–60 分钟。下面的示例显式限定为只读；使用 `--scope ask` 可逐次确认。
+1. **管理者**可在[接板端网页](https://github.com/PhageStudioEscreen/BoardDuet/blob/main/docs/user-guide.md#本机程序授权)选已连接的 Linux 编译电脑、填独立账户并申请。也可在 Linux 工作台执行以下管理命令。替换示例账户和别名，跨机时把 `local` 换成 `program targets` 的完整目标 ID。优先使用 `program-…`，这种仅限程序的目标不会出现在 `station list` 或普通设备选择器里。新申请默认 `full`、永久。`--minutes` 取 `0`（永久）、`1440`、`10080`、`43200` 或 `525600`（1、7、30、365 天）。限时从申请时算起。下面的示例显式限定为只读；使用 `--scope ask` 可逐次确认。
 
    ```sh
    python3 rkctl.py program targets --json
-   python3 rkctl.py program request --station local --board escreen-191 --user builder --scope read --minutes 30 --json
+   python3 rkctl.py program request --station local --board escreen-191 --user builder --scope read --minutes 1440 --json
    ```
 
 2. **接板人**在接键盘的电脑上核对 `result.id`、账户、绑定和范围，选择批准或拒绝。也可以在接板端本机执行 `python3 rkctl.py program list --json`，再执行 `python3 rkctl.py program approve --board escreen-191 --id 申请编号 --json`；将 `approve` 换成 `revoke` 即拒绝申请或撤销授权。编译端不能代替另一台接板机批准。
@@ -79,6 +91,8 @@ ESCREEN 1.91‘ 已连接到键盘，**不要要求用户单独接屏幕**。在
    "${RK[@]}" devices list --json
    "${RK[@]}" serial tail --lines 80 --json
    ```
+
+首次批准后，工作台可以在核对同一编译机、账户和设备后记住批准。`expires=null` 表示程序授权不限时。`program list` 中 `status=saved` 是当前不在线的批准，只能撤销，不能当作入口。重连后重新复制新的 `handle` 或 `run.py`；旧入口和操作请求不恢复。
 
 核对 `result.program.id`、`result.workspace` 和 `result.capabilities`。程序不使用网页选站、配对文件或 `--station`。下面的操作都沿用上面的完整参数：
 
@@ -244,7 +258,7 @@ ESCREEN 1.91‘ eMMC 使用 ADB + Rockusb；Fastboot 仅保留兼容。可将 [B
 
 确认已在接板端绑定过 ADB 和 Rockusb，核对实物为 ESCREEN 1.91‘。仅在获得交互授权且允许重启时执行 `"$RK" adb reboot loader --json`，否则人工进入 Loader。随后执行 `"$RK" devices wait --mode rockusb --timeout 30s --json`。只等待已绑定且唯一的 Rockusb 目标，不自动重启、重试写入或把 Maskrom 当作 Loader。
 
-以 boot 单分区为例。**预览不会写板**。受限 Agent 上传或预览时需要限时授权，优先请接板人选择「仅提交方案」（`doctor` 的 `result.agent_propose` 为 true），不要为此申请 Shell 或自动烧录。交互、自动烧录授权也包含暂存能力。传入服务器文件时，客户端先分块上传并校验 SHA-256。也可单独 `artifact upload ./boot.img --json` 后通过 `--artifact boot=摘要` 引用。
+以 boot 单分区为例。**预览不会写板**。受限 Agent 上传或预览时需要有效授权，优先请接板人选择「仅提交方案」（`doctor` 的 `result.agent_propose` 为 true），不要为此申请 Shell 或自动烧录。交互、自动烧录授权也包含暂存能力。传入服务器文件时，客户端先分块上传并校验 SHA-256。也可单独 `artifact upload ./boot.img --json` 后通过 `--artifact boot=摘要` 引用。
 
 ```sh
 "$RK" flash plan --mode rockusb --parts boot --image boot=./boot.img --purpose '更新显示驱动，验证开机画面' --reboot --json

@@ -8,6 +8,7 @@ const homeView=(()=>{
 
   function layout(home){
     active=home;
+    if(!home)window.screenMirror?.stop();
     document.body.classList.toggle("home",home);
     $("homeTab").setAttribute("aria-pressed",String(home));
     $("proTab").setAttribute("aria-pressed",String(!home));
@@ -64,6 +65,105 @@ const homeView=(()=>{
   }
   $("changeSite").onclick=$("manageShare").onclick=()=>$("remote").click();
   $("localReviews").onclick=()=>chooseStation("");
+
+  const steps=Array.from($("journey").children);
+  steps.forEach((button,i)=>button.onclick=()=>guide.open(i===0?0:i+1));
+  function plan(check){
+    const review=()=>programAccess.open();
+    const jobs=()=>firmwarePanel.showJobs();
+    const setup=(title,hint,label,action,stage=0)=>({title,hint,label,action,stage});
+    if(state.active||firmwarePanel.unresolved||state.jobs.find(j=>j.board===state.board)?.state==="unknown"){
+      return setup(state.active?"正在更新设备":"先核实上次更新","请保持供电，核对原任务的执行情况。不要重启或重复提交。","查看任务记录",jobs,3);
+    }
+    if(state.pending.length)return setup("有固件方案等你确认","请核对目标设备和要写入的分区，确认后才会开始烧录。","核对方案",jobs,3);
+    if(!station&&state.home_programs)return setup("需要你确认一项操作","先查看申请账户和操作内容。只有确认是你刚发起的请求，才允许它继续。","查看申请",review,1);
+    if(check.kind!=="ready"){
+      if(["error","partial","download","candidate","multiple","mismatch"].includes(check.kind))
+        return setup(check.title,check.hint,check.candidates.length?"核对设备":"查看检测结果",()=>guide.open(1));
+      return setup(check.title,check.hint,check.kind==="start"?"检测屏幕":"重新检测",()=>$("detect").click());
+    }
+    if(station)return setup("已检测到远程屏幕","你在查看另一台电脑的设备。开发前请核对项目和接键盘的电脑。","核对开发设置",()=>$("pgsOpen").click(),1);
+    const progress=application();
+    if(progress)return setup(progress.title,progress.hint,progress.label,progress.action,3);
+    return compilerPanel.next?.()||setup("已检测到绑定的屏幕","现在可以查看实机画面。开发应用请连接开发电脑。","开发设置",()=>$("pgsOpen").click(),1);
+  }
+  function advance(check){
+    if(!active||!$("online").classList.contains("on"))return;
+    const {title,hint,label,action,stage}=plan(check);
+    const help=$("helpVia");
+    help.hidden=!!state.active;
+    help.textContent=stage?"查看这一步":"如何打开 USB HUB？";
+    help.onclick=()=>guide.open(stage?stage+1:0);
+    $("stepTitle").textContent=title;
+    $("stepHint").textContent=hint;
+    $("stepAction").textContent=scanning?"正在检测…":label;
+    $("stepAction").disabled=scanning;
+    $("stepAction").onclick=action;
+    steps.forEach((button,index)=>{
+      button.setAttribute("aria-current",index===stage?"step":"false");
+      button.querySelector("b").textContent=index===0&&check.kind==="ready"?"✓":String(index+1);
+    });
+  }
+  function application(){
+    if(station)return null;
+    const grant=state.programs.find(g=>g.id===compilerPanel.selected?.()&&g.status==="active"&&grantInTime(g));
+    if(!grant)return null;
+    const job=grant.deployment, build=grant.build, file=grant.file;
+    const show=(title,hint,index,failed=false,label="核对任务",action=()=>programAccess.open())=>{
+      const newest=Math.max(job?.started||0,file?.started||0,build?.started||0);
+      const name=job?.started===newest?job.plan.name+" "+job.plan.version:build?.started===newest?build.app:"";
+      return {title,hint,index,failed,label,action,name};
+    };
+    if(job?.state==="unknown")return show("应用操作结果待核对","请用原请求号核对，不要重复提交。",2,true);
+    if(job?.state==="writing")return show("正在执行应用操作","请保持键盘连接，等待设备回执。",2);
+    if(build&&build.started>Math.max(job?.started||0,file?.started||0)){
+      if(build.state==="failed")return show("编译没有完成","请让 Copilot 查看编译错误。没有因此修改键盘。",0,true,"准备排查说明",()=>diagnostics.handoff("failure"));
+      if(build.state==="running"&&Date.now()/1000-build.started>1800)return show("编译进度已超时","请先在开发电脑核对本次输出。",0,true);
+      if(build.state==="running")return show("开发电脑正在编译","这是开发电脑报告的进度。打包成功后，还需要传到键盘。",0);
+      return show("应用已打包","还没有安装。让 Copilot 核对包和签名来源，再发送到键盘。",1,false,"查看开发设置",()=>$("pgsOpen").click());
+    }
+    if(file?.direction==="push"&&file.path.endsWith(".pgsapp")&&(!job||file.started>job.started)){
+      if(file.state==="succeeded")return show("应用包已传到键盘","暂存不是安装。请核对应用名称和版本，再选择安装。",2,false,"查看应用",()=>$("pgsOpen").click());
+      if(["pending","approved","uploading","writing"].includes(file.state))return show("正在发送应用包","请保持连接，传输完成前不要重复发送。",1);
+      return show("请核对传输结果","请先查原任务，确认是否完整收到应用包。",1,true);
+    }
+    if(!job)return null;
+    if(job.state==="succeeded"&&job.verified==="running")return show("已收到启动回执","请看键盘的实际画面，试试按键和操作。应用启动不代表效果一定正确。",3,false,"反馈实际效果",()=>diagnostics.handoff("revise"));
+    if(job.state==="succeeded")return show("已核对安装版本","还没有验证启动。回到键盘桌面，打开这个应用，再对照预期效果。",3,false,"查看应用",()=>$("pgsOpen").click());
+    return show("应用操作未完成","查看这次的回执和处理建议。不要直接刷整机。",2,true);
+  }
+  function renderProgress(){
+    const progress=application();
+    const rows=state.app_receipts||[], history=$("appReceipts");
+    $("appHistory").hidden=!rows.length;
+    const signature=JSON.stringify(rows);
+    if(history.dataset.items!==signature){
+      history.dataset.items=signature;
+      const verb={install:"安装",rollback:"回滚",launch:"启动"};
+      const result={unknown:"结果未知，请查原请求",failed:"未完成",pending:"待确认",rejected:"已拒绝",
+        expired:"已过期",invalidated:"已失效",writing:"正在操作"};
+      history.replaceChildren(...rows.map(job=>{
+        const card=el("p");
+        const label=job.state==="succeeded"?(job.verified==="running"?"已核对启动":"已核对版本"):result[job.state]||"待核对";
+        card.append(el("strong",verb[job.action]+" · "+job.app+" "+job.version+" · "+label),
+          el("small",new Date(job.started*1000).toLocaleString()+" · 请求号 "+job.request_id));
+        return card;
+      }));
+    }
+    $("appProgress").hidden=!progress;
+    $("taskSummary").hidden=!!progress&&!state.active&&!state.pending.length&&!firmwarePanel.unresolved&&!state.jobs.length&&!state.approvals?.length;
+    if(!progress)return;
+    $("appName").textContent=[progress.name,progress.title].filter(Boolean).join(" · ");
+    $("appNext").textContent=progress.hint;
+    $("appReview").onclick=()=>programAccess.open();
+    const stages=["编译","发送","安装","验收"].map((name,i)=>{
+      const item=el("li",name);
+      if(i===progress.index)item.setAttribute("aria-current","step");
+      return item;
+    });
+    $("appStages").replaceChildren(...stages);
+    $("appProgress").dataset.tone=progress.failed?"warn":"";
+  }
 
   function site(){
     const remote=directory?.devices.find(d=>d.id===station);
@@ -122,8 +222,13 @@ const homeView=(()=>{
       return task("idle",labels[receipt.state]||"查看审批结果",receipt.state==="pending"?
         "可在接板电脑核对，也可以在任务记录中撤回。":"这份方案未执行，设备没有因此被修改。","查看详情");
     }
-    if(!recent)return task("idle","暂无更新任务",station?"这里显示所选电脑的任务。需要审批时，请到接板电脑核对。":
-      "收到更新方案时，可以在这里核对内容、确认或拒绝。");
+    if(!recent&&state.app_receipts?.length){
+      const latest=state.app_receipts[0];
+      if(latest.state==="unknown")return task("warn","上次应用操作结果未知","在下方核对请求号，不要重复安装。");
+      return task("idle","上次操作 · "+latest.app+" "+latest.version,"这是设备的历史记录。要确认当前运行效果，请查看实机。");
+    }
+    if(!recent)return task("idle","还没有设备操作",station?"这里显示所选电脑的任务。需要审批时，请到接板电脑核对。":
+      "这里会显示编译、传输和安装进度。");
     const issue=diagnostics.outcome(recent);
     if(issue)return task("warn",issue.title,issue.impact+issue.next,"查看详情");
     if(recent.state==="succeeded"){
@@ -134,6 +239,7 @@ const homeView=(()=>{
     task("idle",diagnostics.jobLabels[recent.state]||"任务状态待核实","请到任务记录核实执行情况。","查看任务");
   }
   function offline(){
+    window.screenMirror?.stop();
     if(!active||lost)return;
     $("stepTitle").textContent="暂时无法连接工作台";
     $("stepHint").textContent="当前设备状态无法确认。恢复连接后，请先核对任务记录，不要重复提交。";
@@ -141,11 +247,15 @@ const homeView=(()=>{
     $("stepAction").disabled=false;
     $("stepAction").onclick=poll;
     $("scanStamp").textContent="";
+    $("appProgress").hidden=$("appHistory").hidden=true;$("taskSummary").hidden=false;
+    for(const button of steps)button.removeAttribute("aria-current");
     task("warn","任务状态待核实","请等待工作台恢复连接。");
   }
   function render(check){
     if(!active)return;
     if(!$("online").classList.contains("on"))return offline();
+    window.simulator?.update(check);
+    window.screenMirror?.render(check);
     $("siteLabel").textContent=site();
     $("changeSite").hidden=!directory?.devices.length;
     const timestamp=devices.scanned_at;
@@ -154,7 +264,7 @@ const homeView=(()=>{
       when.toLocaleTimeString("zh-CN"):when.toLocaleDateString("zh-CN")):check.kind==="start"?"未检测":$("scanTime").textContent||"检测结果";
     $("localReviews").hidden=!station||!state.home_pending;
     if(!$("localReviews").hidden)$("localReviews").textContent="本机另有 "+state.home_pending+" 项待确认 · 切回本机";
-    renderTask();
+    renderTask();renderProgress();
   }
-  return {init,render,renderSharing,offline,records,terminal,get active(){return active;}};
+  return {init,render,plan,advance,renderSharing,offline,records,terminal,get active(){return active;}};
 })();

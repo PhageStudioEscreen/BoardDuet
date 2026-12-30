@@ -17,6 +17,7 @@ __pycache__/
 .rkctl/
 .rk-state/
 board.json
+program-approvals.json
 client.json
 local.json
 web-code.txt

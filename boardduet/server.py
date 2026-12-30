@@ -13,7 +13,7 @@ import webbrowser
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from boardduet import updater
+from boardduet import mirror, simulator, updater
 from boardduet.agent_link import FirmwareSSH, Link
 from boardduet.backend import Backend
 from boardduet.core import ROOT, TOOL_DIRS, USB_SUPPORT, Fault, atomic_json, instance_lock, require
@@ -21,7 +21,8 @@ from boardduet.pairing import client_program, profile
 from boardduet.stations import Stations
 from boardduet.updates import VERSION, check_update
 from boardduet.web_assets import WEB_FILES
-from boardduet.web_auth import REMEMBER_SECONDS, WebAuth
+from boardduet.access import grant_minutes
+from boardduet.web_auth import DEFAULT_REMEMBER, MAX_COOKIE_SECONDS, WebAuth
 
 
 class Listener(ThreadingHTTPServer):
@@ -45,6 +46,8 @@ class Listener(ThreadingHTTPServer):
         self.backend, self.remote = backend, remote
         self.secret = "" if guest else secrets.token_urlsafe(32)
         self.private_ui = not remote
+        self.sim_lock = threading.Lock()
+        self.mirror_source = mirror.adb_stream if self.private_ui else None
         self.linux_server = self.private_ui and sys.platform == "linux"
         self.auth = WebAuth(backend.state) if self.private_ui else None
         self.stations = None if remote else Stations(backend, self.auth)
@@ -133,7 +136,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         # xterm's DOM renderer creates style elements for cell geometry and colors.
-        self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' blob:; style-src-elem 'self' 'unsafe-inline'; "
+        self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' blob: data:; style-src-elem 'self' 'unsafe-inline'; "
                          "frame-ancestors 'none'; base-uri 'none'; object-src 'none'")
         self.send_header("Connection", "close")
         self.end_headers()
@@ -193,14 +196,31 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/role":
             return self.send_content(json.dumps({"remote": self.server.remote, "private": self.server.private_ui,
                                                  "version": VERSION, "instance": self.server.instance, "setup": bool(self.server.auth and self.server.auth.setup)}).encode())
-        if self.path == "/stream" and self.local_origin() and self.headers.get("Upgrade", "").lower() == "websocket":
+        if self.path in ("/mirror", "/sim") and (self.lan or not self.server.private_ui or not self.server.auth):
+            return self.send_error(403)
+        if self.path in ("/stream", "/mirror", "/sim") and self.local_origin() and self.headers.get("Upgrade", "").lower() == "websocket":
             from simple_websocket import ConnectionClosed, Server
             env = {"HTTP_" + k.upper().replace("-", "_"): v for k, v in self.headers.items()}
+            if self.path == "/mirror":
+                # Loopback only. Recompressing JPEG delays the frame ACK.
+                env.pop("HTTP_SEC_WEBSOCKET_EXTENSIONS", None)
             env["werkzeug.socket"] = self.connection
             self.close_connection = True
             try:
-                ws = Server.accept(env, max_message_size=512, ping_interval=15)
+                ws = Server.accept(env, max_message_size=65536 if self.path == "/sim" else 512, ping_interval=15)
                 start = json.loads(ws.receive(timeout=5))
+                if self.path in ("/mirror", "/sim"):
+                    try:
+                        if self.path == "/sim":
+                            simulator.serve(self.server, ws, start)
+                        elif self.server.mirror_source:
+                            mirror.serve(self.server, ws, start)
+                    except Fault as exc:
+                        ws.send(json.dumps({"code": exc.code}))
+                    finally:
+                        if ws.connected:
+                            ws.close()
+                    return
                 token = start.get("code", "")
                 def valid():
                     if self.server.auth:
@@ -246,10 +266,10 @@ class Handler(BaseHTTPRequestHandler):
         path = ROOT / "web" / (self.path[1:] or "index.html")
         self.send_content(path.read_bytes(), WEB_FILES[self.path])
 
-    def device_cookie(self, value=""):
+    def device_cookie(self, value="", minutes=0):
         # Browser cookies are shared across ports. Scope the verifier to the
         # login endpoint; a second, origin-scoped selector is also required.
-        age = REMEMBER_SECONDS if value else 0
+        age = (minutes * 60 or MAX_COOKIE_SECONDS) if value else 0
         secure = "; Secure" if self.lan else ""
         return (f"bd_device_{self.server.server_port}={value}; Path=/unlock; Max-Age={age}; "
                 f"HttpOnly; SameSite=Strict{secure}")
@@ -270,18 +290,23 @@ class Handler(BaseHTTPRequestHandler):
                 auth.logout(self.web_token(), origin, body.get("device"), verifier)
                 headers["Set-Cookie"] = self.device_cookie()
                 return {}
-            return auth.resume(origin, body.get("device"), verifier, self.web_token())
+            token = auth.resume(origin, body.get("device"), verifier, self.web_token())
+            if auth.permanent(token):
+                headers["Set-Cookie"] = self.device_cookie(verifier)
+            return token
         remember = body.get("remember") is True
         require(not remember or self.management_ui(), "DENIED", "只能在管理网页记住设备")
+        if remember:
+            minutes = grant_minutes(body.get("rememberMinutes", DEFAULT_REMEMBER))
         token = auth.unlock(self.client_address[0], body)
         if remember:
             try:
-                selector, cookie = auth.remember(token, origin)
+                selector, cookie = auth.remember(token, origin, minutes)
             except OSError:
                 # Enrollment or login already succeeded. Keep the ordinary
                 # short session rather than asking the user to enroll again.
                 return token
-            headers["Set-Cookie"] = self.device_cookie(cookie)
+            headers["Set-Cookie"] = self.device_cookie(cookie, minutes)
             headers["X-RK-Device"] = selector
         return token
 
@@ -299,13 +324,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def describe_workstation(self, result, station, manager, paired_cli):
         if manager:
+            result["simulator"] = bool(not station and not self.lan and self.server.private_ui)
+            result["mirror"] = bool(not station and not self.lan and self.server.mirror_source)
             result["notice_head"] = self.server.backend.notices.head()
             result["home_board"] = self.server.backend.cfg["board"]
             result["compiler"] = {"local": self.server.linux_server, "screen": True, "deploy": True, "profiles": True}
             programs = self.server.backend.programs.summary()
             commands = self.server.backend.programs.command_summary()
+            cfg = self.server.backend.cfg
+            result["app_receipts"] = [] if station else self.server.backend.journal.app_receipts(cfg["board"], cfg["adb"])
             result["command_reviews"] = [] if station else commands
             result["programs"] = [] if station else programs
+            result["saved_programs"] = [] if station else self.server.backend.programs.offline()
             result["home_programs"] = len(commands) + sum(
                 (row["status"] == "pending") + sum(row.get(k, {}).get("state") == "pending"
                                                   for k in ("file", "screen", "deployment"))

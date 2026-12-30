@@ -11,6 +11,10 @@ from boardduet.core import require
 PROFILES = ("full", "ask")
 SCOPES = (*PROFILES, "read", "propose", "version", "files", "screen", "deploy")
 DEFAULT = "full"
+# Durations are expressed in minutes; 0 is an explicit permanent grant.
+# A revoked/absent permission has an expiry of 0, never None.
+DAY = 24 * 60
+GRANT_TERMS = (DAY, 7 * DAY, 30 * DAY, 365 * DAY, 0)
 COMMANDS = {
     "adb.version": (), "adb.shell": ("args", "timeout"), "adb.reboot": ("target", "timeout"),
     "adb.log": ("lines", "timeout"), "serial.open": (), "serial.close": (),
@@ -24,6 +28,17 @@ REVIEW_SECONDS = 40
 
 def supports(scope, feature):
     return scope in PROFILES or scope == feature
+
+
+def grant_minutes(value):
+    require(type(value) is int and value in GRANT_TERMS,
+            "BAD_GRANT", "请选择 1 天、一周、一个月、一年或永久")
+    return value
+
+
+def limit_expiry(info, deadline):
+    """A permanent approval never makes an individual operation permanent."""
+    return deadline if info["expires"] is None else min(deadline, info["expires"])
 
 
 def device_command(board, action, params, owner):
@@ -69,7 +84,7 @@ class CommandReview:
                         user=info["user"] if grant else "独立配对 Agent",
                         source=info["source"] if grant else "", grant=info["id"] if grant else "",
                         session=owner.rsplit("/", 1)[-1],
-                        expires=min(time.time()+REVIEW_SECONDS, info["expires"]))
+                        expires=limit_expiry(info, time.time()+REVIEW_SECONDS))
         board.journal.add("system", f"等待确认设备操作 · {action} · {self.row['id']}")
 
     def live(self):

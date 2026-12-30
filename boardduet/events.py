@@ -200,6 +200,25 @@ class Journal:
             if row:
                 return dict(json.loads(row[1]), state=row[0])
 
+    def app_receipts(self, board, target):
+        """Recent display-only history. The column, not stale JSON, owns crash recovery."""
+        if not target:
+            return []
+        with self.lock:
+            rows = self.db.execute("SELECT state,data FROM file_jobs ORDER BY rowid DESC LIMIT 50").fetchall()
+        receipts = []
+        for state, data in rows:
+            job = json.loads(data)
+            if job.get("kind") != "deployment" or job.get("board") != board or job.get("target") != target:
+                continue
+            plan = job["plan"]
+            receipts.append(dict(state=state, started=job["started"], request_id=job["request_id"],
+                                 app=plan["app"], version=plan["version"], action=plan["pick"].partition(":")[0],
+                                 verified=job.get("verified", "") if state == "succeeded" else ""))
+            if len(receipts) == 5:
+                break
+        return receipts
+
     def find(self, value, by_request=False):
         with self.lock:
             column = "request" if by_request else "id"

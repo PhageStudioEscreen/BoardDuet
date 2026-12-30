@@ -132,8 +132,8 @@ function showTools(){
   support.replaceChildren();
   const hint={
     win32:"如 Windows 未识别 Rockchip 设备，请解压 DriverAssitant，运行 DriverInstall.exe。Google USB 驱动仅用于硬件 ID 匹配的设备。",
-    darwin:"macOS 无需额外 ADB 驱动。请用 USB 数据线连接键盘，在 VIA 中开启 USB HUB，解锁 Mac 并允许配件连接。内置 Rockchip 2.44 支持 Intel 和 Apple 芯片。",
-    linux:"Linux 无需额外 ADB 驱动。DEB 已包含 USB 规则，安装后请重新插拔。其他安装方式如权限不足，可下载规则放入 /etc/udev/rules.d/ 并重载。无桌面时请检查 plugdev 组。"
+    darwin:"用 USB 数据线连接键盘，在 VIA 中开启 USB HUB。解锁 Mac，允许配件连接。",
+    linux:"请重新插拔键盘。若权限不足，检查 plugdev 组和 /etc/udev/rules.d/ 下的 USB 规则。"
   }[state.system];
   support.hidden=!hint&&!files.length;
   if(hint)support.append(el("p",hint));
@@ -162,7 +162,7 @@ function renderConnection(){
   const link=state.link;
   if(!link||guest)return;
   const online=link.phase==="online", known=!!link.saved.host;
-  $("agent").textContent=(directory?.program_link?.direct?"兼容入口 · 独立 Agent 配对":
+  $("agent").textContent=(directory?.program_link?.direct?"独立 Agent 配对":
     station?"本机 Agent 接入":"编译服务器 Agent 接入")+(online?"（已连接）":"");
   if(!$("connection").open)return;
   $("peer").textContent=link.busy&&!online?"编译服务器":link.saved.host||"编译服务器";
@@ -177,8 +177,8 @@ function renderConnection(){
     const c=link.client;
     $("clientState").textContent=clientLabel(link);
     $("clientDetail").textContent=!("client" in link)?"请先更新并重启工作台服务，再检查客户端。":
-      !c?"重新检查原配对，不会修改远端文件。":
-      c.current?"已通过原配对回连 · "+new Date(c.checked_at*1000).toLocaleString("zh-CN"):
+      !c?"检查编译电脑上的客户端连接。":
+      c.current?"连接验证通过 · "+new Date(c.checked_at*1000).toLocaleString("zh-CN"):
       c.can_update?"可以换成此工作台附带的客户端。只替换程序，保留配对和设备授权。":
       "此客户端不是当前账户的独立常规文件，请由服务器管理员核对安装方式。";
     $("checkClient").disabled=$("updateClient").disabled=!("client" in link)||maintainingClient||link.client_busy;
@@ -206,7 +206,7 @@ function renderConnection(){
   $("startLink").textContent=reuse?"连接":!checkedHost?"检查服务器":$("existing").checked?"信任并连接":"信任并配对";
   $("pairHint").textContent=reuse?"配对已保存。断线会自动重连，关闭网页不影响连接。":
     $("existing").checked?"沿用已安装的客户端与配对文件，先断开旧的命令行隧道。":
-    "将在可信服务器的当前账户安装客户端及凭据。请在下方「Agent 权限」保存授权，保存前只读。";
+    "将在可信服务器的当前账户安装客户端及凭据。配对后默认只读，请在下方设置权限。";
 }
 function fillLink(){
   const s=state.link.saved;
@@ -230,7 +230,7 @@ $("propose").onchange=syncGrantOptions;
 function syncAgentMode(){
   const mode=$("agentMode").value;
   $("agentCustom").hidden=mode!=="custom";
-  $("minutes").disabled=mode==="read";
+  $("agentTerm").hidden=$("minutes").disabled=mode==="read";
   $("agentPolicy").hidden=mode==="custom";
   $("agentPolicy").dataset.mode=mode;
   $("agentPolicy").textContent={
@@ -250,7 +250,10 @@ function fillAccess(){
   $("control").checked=state.control;
   for(const input of autoParts)input.checked=state.agent_parts.includes(input.value);
   syncGrantOptions();
-  $("expires").textContent=cfg.expires*1000>Date.now()?"授权到期："+new Date(cfg.expires*1000).toLocaleString():"当前只读";
+  const permanent=cfg.expires===null&&cfg.agent_minutes===0;
+  $("minutes").value=String(cfg.agent_minutes??(cfg.expires?1440:0));
+  $("expires").textContent=permanent?"永久授权，可随时恢复只读":cfg.expires*1000>Date.now()?
+    "授权到期："+new Date(cfg.expires*1000).toLocaleString():"当前只读";
 }
 function hideCode(){
   $("codeBox").hidden=true;$("guestCode").textContent="";$("showCode").textContent="查看访问码";
@@ -260,12 +263,12 @@ async function maintainClient(update){
   const link=state.link, client=link?.client;
   if(maintainingClient||link?.phase!=="online"||link.client_busy)return;
   if(update&&(!client?.can_update||!confirm("仅更新 "+link.saved.host+" 上的 Agent 客户端？\n"+
-    "新程序会先用原配对验证，成功后替换 rkctl-remote。若旧程序有本地修改，将被覆盖。不会改动配对、授权或开发板。")))return;
+    "验证通过后将替换 rkctl-remote，覆盖本地修改。设备绑定和权限保持不变。")))return;
   maintainingClient=true;
   renderConnection();
   try{
     state.link=await api(update?"link.client_update":"link.client_check",update?{confirm:client.check_id}:{});
-    notify(update?"客户端已更新，原配对验证通过。":"已用原配对重新检查客户端。");
+    notify(update?"客户端已更新并验证。":"客户端连接已验证。");
   }catch(err){notify(err.message);}
   finally{maintainingClient=false;await poll();renderConnection();}
 }
@@ -465,6 +468,7 @@ let directoryTimer=0, listRevision=0;
 function showOffline(){
   if(!station||lost||changing||$("login").open)return;
   lost=true;
+  renderIdentity(false);
   compilerPanel.offline?.();
   cancelInput();
   for(const dialog of document.querySelectorAll("dialog[open]"))if(dialog.id!=="stations")dialog.close();
@@ -556,7 +560,7 @@ async function refreshStations(){
       pendingSwitch=false;
       const incoming=result.devices.find(d=>d.id.startsWith("server-"));
       if(result.program_link?.direct){
-        if($("stations").open)programAccess.open();
+        if($("stations").open&&!window.simulator?.resume())programAccess.open();
       }else if(incoming&&!result.saved.share)await chooseStation(incoming.id);
       else $("stations").close();
     }else if(result.phase==="error")pendingSwitch=false;
@@ -577,8 +581,8 @@ function updateServerForm(){
   $("shareOption").hidden=direct;
   if(direct)$("shareDevice").checked=false;
   $("serverHint").textContent=direct?
-    "使用运行 VS Code 工程的 Linux 普通账户。需要 Python 3.10+ 和 SSH 套接字转发，无需在编译机启动 BoardDuet。":
-    "使用已运行 BoardDuet 的 SSH 账户。可切换到对方的设备，也可按需共享本机设备。";
+    "填写 VS Code 工程所在电脑的 SSH 登录账户和地址。":
+    "使用对方工作台的 SSH 账户登录，选择要操作的设备。";
   checkedServer=null;
   $("serverPassword").value="";
   $("serverTrust").hidden=true;

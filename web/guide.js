@@ -4,7 +4,7 @@
 // the currently selected workstation; it cannot read or toggle the switch.
 const guide=(()=>{
   const dialog=$("guide"), target=$("guideTarget");
-  const tabs=["键盘连接","检测绑定","开始使用","更新确认"];
+  const tabs=["接键盘","认屏幕","连工程","提需求","看效果"];
   let page=0, busy=false, lastScan="", scanFailed=false;
   const steps=tabs.map((name,index)=>{
     const button=el("button",(index+1)+" "+name);
@@ -16,6 +16,7 @@ const guide=(()=>{
   function refresh(){
     if(!dialog.open)return;
     if(page===0)$("guideNext").disabled=scanning||!!state.active||busy;
+    if(page>=2){lesson(page);return;}
     if(page!==1)return;
     const check=diagnostics.connection(), rows=devices.adb||[];
     const binding=!scanFailed&&!guest&&!cfg.adb&&check.candidates.length>0;
@@ -35,12 +36,12 @@ const guide=(()=>{
     $("guideTry").textContent=!scanFailed&&check.kind==="start"?"检测设备":"重新检测";
     $("guideTry").className=!binding&&!ready?"primary":"link";
     $("guideNext").disabled=scanning||busy;
-    $("guideNext").className=ready?"primary":"";
-    $("guideNext").textContent=ready?"下一步":"跳过绑定";
+    $("guideNext").className=ready?"primary":"link";
+    $("guideNext").textContent=ready?"准备开发":"先看后续步骤";
     $("guideTip").textContent=state.active?"正在执行任务。保持连接，结束后再检测。":guest?
       "绑定只能在接板电脑或有管理权限的工作台上完成。":ready?
       "已匹配设备编号。工作台没有修改设备。":
-      "检测不等于绑定。日常使用只需 USB 调试，串口和下载设备不必同时出现。";
+      "选择屏幕对应的 USB 调试编号，确认后保存绑定。";
     if(scanning)return;
     const serial=devices.serial_error?"检测失败":state.serial.open?"已连接":
       devices.serial?devices.serial.length+" 个端口":"待检测";
@@ -62,13 +63,69 @@ const guide=(()=>{
     }
   }
   target.onchange=()=>{$("guideBind").disabled=busy||!target.value||!!state.active;};
+  // Reading ahead is always safe. The action itself resolves against live
+  // state again, so a walkthrough can never click through an approval.
+  let lessonAction;
+  function lesson(n){
+    const check=diagnostics.connection(), ready=check.kind==="ready";
+    const plan=guest?null:homeView.plan(check);
+    let heading,text,items,tip,button,action;
+    const close=()=>dialog.close();
+    $("guideSkip").hidden=guest||n!==2||!ready;
+    if(guest){
+      heading="请在接键盘的电脑上继续";
+      text="这里只能使用接板人开放的功能。";
+      items=["确认是要操作的那块屏幕。","请让接板人使用本机首页准备开发和核对权限。"];
+      tip="请联系接板人核对设备权限。";button="知道了";action=close;
+    }else if(n===2){
+      heading=ready?"让开发电脑找到键盘":"先确认键盘，再准备开发";
+      text="开发电脑就是放着 EScreen 工程的 Linux 电脑。键盘留在日常使用的电脑上。";
+      items=["Windows 或 Mac：选「直连 Linux 编译机」。工程在本机 Ubuntu 上？直接选本机。",
+        "核对账户后授权。完全接管可直接操作设备；不确定时选「每次询问」。",
+        "选择 VS Code 中的同一份可信工程，检查开发工具和屏幕。"];
+      tip=ready?plan.title+"。"+plan.hint:"未检测到已绑定的屏幕。可以先阅读后面的步骤。";
+      if(!ready){button="去确认屏幕";action=inspect;}
+      else if(plan.stage===1){button=plan.label;action=()=>{close();plan.action();};}
+      else{button="下一步：提需求";action=()=>show(3);}
+    }else if(n===3){
+      heading="用一句话描述你想要的效果";
+      text="例如：做一个 25 分钟的专注时钟，按确认键开始，再按一次暂停。";
+      items=["点击「准备需求」，写下目标，或使用示例。","复制说明，粘贴到 VS Code 内置 Copilot 的聊天框。",
+        "先让它在模拟器里展示效果。满意后，再明确告诉它要安装哪个应用。"];
+      tip="如果连接中断或授权到期，回首页重新连接并复制新说明。";
+      button="准备需求";action=()=>{close();diagnostics.handoff("develop");};
+    }else{
+      heading="在键盘上试一次，才算完成";
+      text="查看任务进度，确认应用已安装并启动。";
+      items=["已打包：文件还在开发电脑上，键盘没有改变。",
+        "已安装：确认应用名称和版本。首次信任开发签名时，需独立核对公钥指纹。",
+        "已启动：对照实机画面，试一次开始、暂停和返回。效果不对就把实际情况交给 Copilot。"];
+      tip="断线或结果不明时，请查原任务，不要重复安装。回滚只能恢复保留的旧版本，不保证恢复应用数据。";
+      button="回首页看进度";action=()=>{close();homeViewNavigate();};
+    }
+    lessonAction=action;
+    const list=$("guideList");
+    if(list.dataset.page!==String(n)){
+      list.dataset.page=String(n);list.replaceChildren(...items.map(t=>el("li",t)));
+    }
+    for(const [id,value] of Object.entries({guideHeading:heading,guideText:text,guideTip:tip,guideNext:button})){
+      if($(id).textContent!==value)$(id).textContent=value;
+    }
+    $("guideNext").disabled=busy||scanning;
+    $("guideTry").hidden=guest||n===4;
+    $("guideTry").textContent=n===2?"先看提需求":"如何验收？";
+  }
+  function homeViewNavigate(){
+    if(!homeView.active)$("homeTab").click();
+    $("taskHeading").scrollIntoView({block:"nearest"});
+  }
   function show(n){
     page=n;
     steps.forEach((button,i)=>button.setAttribute("aria-current",i===n?"step":"false"));
     $("viaHelp").hidden=n!==0;
     $("guideCheck").hidden=n!==1;
-    $("guideUsage").hidden=n!==2;
-    $("guideDevelop").hidden=guest;
+    $("guideUsage").hidden=n<2;
+    $("guideSim").hidden=guest||!!station||!state.simulator||n!==0;
     $("guideError").hidden=true;
     const host=directory?.devices.find(item=>item.id===station)?.name;
     $("guideHost").textContent="检测位置："+(guest?"接板电脑":station?host||"所选站点":"本机直连");
@@ -81,26 +138,13 @@ const guide=(()=>{
     const heading=$("guideHeading"), text=$("guideText"), tip=$("guideTip");
     if(n===0){
       heading.textContent="用 USB 数据线连接键盘";
-      text.textContent=modelName+" 已装在键盘上，无需单独接线。在连接键盘的电脑上打开 VIA 并选择键盘。";
-      tip.textContent="只需打开图中的 USB HUB，不用恢复出厂或升级。开启后回到这里检测。";
+      text.textContent="用 USB 数据线连接 COLORS104 键盘。打开 VIA，选择键盘，再点「通用配置」。";
+      tip.textContent="打开图中的 USB HUB 开关，再回到这里检测屏幕。";
       $("guideNext").textContent="检测设备";
       $("guideNext").disabled=scanning||!!state.active;
     }else if(n===1){
       lastScan="";refresh();
-    }else if(n===2){
-      heading.textContent="用 AI 协作，或在终端里直接输入";
-      text.textContent="用你原来的 AI 工具描述想做的功能。可以手动复制需求，不需要配对，也不用在这里填写模型密钥。";
-      tip.textContent=guest?"该页面是受限访问，终端输入需要接板人授权。":
-        "希望在这里看到 AI 的图文提示？在「AI 协作」里连接 Agent。只收提示不需要授予控制权限。";
-      $("guideTry").textContent="打开 ADB Shell";
-      $("guideNext").textContent="了解更新";
-    }else{
-      heading.textContent="先看更新方案，再决定是否写入";
-      text.textContent="只让 AI 准备固件时，选「仅提交方案」。独立配对请在「自定义权限」中选择。核对设备、用途、影响和重启计划后再决定。";
-      tip.textContent="普通开发不需要进入下载模式。写入完成不等于启动成功；若中断或结果未知，先按原请求号核对，不要重复烧录。";
-      $("guideTry").textContent="查看任务记录";
-      $("guideNext").textContent="完成";
-    }
+    }else lesson(n);
     dialog.scrollTop=0;
   }
   function open(n=0){
@@ -151,6 +195,10 @@ const guide=(()=>{
     }finally{pending(false);lastScan="";refresh();}
   };
   $("tutorial").onclick=$("openGuide").onclick=$("helpVia").onclick=()=>open();
+  $("guideSim").onclick=()=>{
+    dialog.close();if(!homeView.active)$("homeTab").click();
+    $("simOpen").click();
+  };
   $("guideSwitch").onclick=()=>{dialog.close();$("remote").click();};
   $("guideSettings").onclick=()=>{
     dialog.close();settings("adb");
@@ -160,17 +208,16 @@ const guide=(()=>{
     }
   };
   $("guideDiagnose").onclick=()=>diagnostics.handoff("connect");
-  $("guideDevelop").onclick=()=>diagnostics.handoff("develop");
-  $("guideSkip").onclick=()=>dialog.close();
+  $("guideSkip").onclick=()=>{dialog.close();if(!homeView.active)$("homeTab").click();};
   $("guideBack").onclick=()=>show(page-1);
   $("guideNext").onclick=()=>{
     if(page===0)return inspect();
-    if(page===tabs.length-1)dialog.close();else show(page+1);
+    if(page===1)return show(2);
+    lesson(page);lessonAction();
   };
   $("guideTry").onclick=()=>{
     if(page===1)return inspect();
-    dialog.close();
-    if(page===2)homeView.terminal("adb");else firmwarePanel.showJobs();
+    if(page<4)show(page+1);
   };
   function locate(x,y){
     const pane=$("viaScroll");

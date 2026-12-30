@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import zlib
 from types import SimpleNamespace
@@ -55,10 +56,10 @@ class PgsCLI(SSHFixture):
     async def grant(self, scope, local=False):
         if local:
             client = self.compiler
-            result = client.call("program.request", target="local", user="builder", minutes=10, scope=scope)
+            result = client.call("program.request", target="local", user="builder", minutes=1440, scope=scope)
         else:
             client = self.manager
-            result = await asyncio.to_thread(client.call, "program.request_connected", user="builder", minutes=10,
+            result = await asyncio.to_thread(client.call, "program.request_connected", user="builder", minutes=1440,
                                              scope=scope, connection=self.connection)
         info = result["result"]
         client.call("program.approve", id=info["id"])
@@ -413,8 +414,24 @@ class DirectCLI(DirectFixture):
         config.parent.mkdir(parents=True)
         source = json.loads((versions[0].parent/"index.json").read_text())["source"]
         self.assertNotEqual(source, "official")
-        config.write_text(json.dumps(dict(sources=[dict(id=source, public_key=pub.read_text(), enabled=True,
-                                                        priority=1, url="/offline/index.json")])))
+        if source.startswith("dev-"):
+            index = versions[0].parent/"index.json"
+            app = json.loads(index.read_text())["apps"][0]["manifest"]["id"]
+            der = subprocess.check_output(["openssl", "pkey", "-pubin", "-in", pub, "-outform", "DER"])
+            fingerprint = hashlib.sha256(der).hexdigest()
+            def trust(name, pin):
+                return subprocess.run([cli.with_name("pgs-pkg"), "--root", board, "source", "trust-dev",
+                                       name, index, "--fingerprint", pin], capture_output=True)
+            self.assertNotEqual(trust(app, fingerprint[:24]+"0"*40).returncode, 0)
+            self.assertNotEqual(trust("other", fingerprint).returncode, 0)
+            self.assertFalse(config.exists())
+            result = trust(app, fingerprint)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(config.read_text())["sources"][0]["apps"], [app])
+            self.assertNotEqual(trust(app, fingerprint).returncode, 0)
+        else:
+            config.write_text(json.dumps(dict(sources=[dict(id=source, public_key=pub.read_text(), enabled=True,
+                                                            priority=1, url="/offline/index.json")])))
         for file in versions[0].parent.glob("*.pgslib"):
             shutil.copyfile(file, inbox/file.name)
 

@@ -18,6 +18,8 @@ from boardduet.core import Fault, atomic_json, digest, ordered, require
 from boardduet.direct import DirectSession
 from boardduet.pairing import COMMAND, profile
 from boardduet.program_bridge import ProgramBridge
+from boardduet.program_memory import identity as issuer_id
+from boardduet.program_memory import local_issuer
 from rkctl_remote import Client, ReplyError
 
 LOOPBACK = "127.0.0.1"
@@ -71,6 +73,9 @@ class Stations(SSHConnection):
         self.listener = None
         self.sessions = {}
         self.program_bridge = ProgramBridge(backend.state)
+        if self.auth is not None and self.auth.setup:
+            # A reset management password must not inherit unattended control.
+            self.backend.programs.saved.clear()
         self.direct = None
         self.outgoing = None
         if self.file.is_file():
@@ -83,6 +88,13 @@ class Stations(SSHConnection):
                 self.message = "请重新填写服务器连接"
 
     def restore(self):
+        if self.auth and not self.auth.setup:
+            for row in self.backend.programs.restorable(local_issuer(self.host)):
+                params = {k: row[k] for k in ("user", "scope", "minutes", "board")}
+                try:
+                    self.request_program(dict(params, target="local"), restore=row["id"])
+                except (Fault, OSError) as exc:
+                    self.backend.journal.add("error", f"本机程序授权未恢复 · {getattr(exc, 'code', 'IO_ERROR')}")
         if self.saved.get("auto"):
             self.start(self.saved, None)
 
@@ -176,8 +188,8 @@ class Stations(SSHConnection):
             require(entry, "STATION_OFFLINE", "受限通道未开启或已断开，请接板人重新开启")
             return entry["program"]
 
-    def request_program(self, p, *, expected=None):
-        """Resolve once. A reconnect, even to the same station, is a new authority."""
+    def request_program(self, p, *, expected=None, restore=None):
+        """Resolve once. A reconnect always needs a new socket and ticket."""
         target = p["target"]
         require(isinstance(target, str) and target, "BAD_INPUT", "请选择完整站点 ID 或 local")
         peer = None if target == "local" else self._program_peer(target)
@@ -186,10 +198,12 @@ class Stations(SSHConnection):
         def send(action, params):
             if peer is None:
                 if action == "program.open":
-                    return self.backend.programs.open(params, self.host)
+                    return self.backend.programs.open(params, self.host, restore=restore)
                 return self.backend.programs.rpc(action, params)
             require(self._program_peer(target) is peer, "STATION_OFFLINE", "原站点连接已结束，请重新申请")
             try:
+                if action == "program.open" and restore is not None:
+                    params = dict(params, restore=restore)
                 result = call(peer, action, params)
                 require(self._program_peer(target) is peer, "STATION_OFFLINE", "操作期间站点连接已改变")
                 return result
@@ -337,7 +351,7 @@ class Stations(SSHConnection):
                     if access.get("program") and p.get("program_id") == access["program_id"]:
                         access["program_until"] = access["until"]
                 return dict(board=self.backend.cfg["board"], name=self.host, pgs_version=pgs.PROTOCOL, screen_version=1, deploy_version=1,
-                            profiles_version=1,
+                            profiles_version=1, terms_version=1,
                             program_id=access.get("program_id"),
                             program_version=PROGRAM_VERSION if role == "server" else 0)
             if action.startswith(("peer.program_", "peer.pgs_")):
@@ -363,14 +377,16 @@ class Stations(SSHConnection):
             require(not self.auth.setup, "SETUP_REQUIRED", "请先为 Linux 工作台设置管理密码")
             # A connected desktop can only ask for its OWN keyboard. Never
             # accept a station, UID, or broker handle chosen by the peer.
+            restore = p.pop("restore", None)
             require(set(p) == {"board", "user", "scope", "minutes"}, "BAD_INPUT", "程序申请参数错误")
             with self.lock:
                 peer = access.get("program") or access.get("peer")
                 require(peer and self.sessions.get(token) is access, "STATION_OFFLINE", "接板端未开放程序申请")
                 target = ("program-" if access.get("program") else "shared-") + access["identity"]
-            return self.request_program(dict(p, target=target), expected=peer)
+            return self.request_program(dict(p, target=target), expected=peer, restore=restore)
         if action == "program.open":
-            return self.backend.programs.open(p, access["name"], access)
+            restore = p.pop("restore", None)
+            return self.backend.programs.open(p, access["name"], access, restore=restore)
         if action in ("program.invoke", "program.check", "program.release"):
             return self.backend.programs.rpc(action, p, access)
         if action == "peer.live":
@@ -446,6 +462,7 @@ class Stations(SSHConnection):
             projects = [dict(id=p["id"], name=p["name"]) for p in item["projects"]
                         if re.fullmatch("[a-f0-9]{24}", p["id"]) and re.fullmatch(r"[\w.-]{1,48}", p["name"])]
             result.append(dict({k: grant[k] for k in ("id", "user", "scope", "expires", "board", "status", "source")},
+                               approval_id=grant.get("approval_id"), restored=grant.get("restored", False),
                                target=target, handle=item["handle"], projects=projects, screen=grant.get("screen"),
                                deployment=grant.get("deployment")))
         return result
@@ -523,10 +540,22 @@ class Stations(SSHConnection):
         rows = self._home_projects(result, target)
         return dict(targets=[dict(id=target, name=self.host, board=self.backend.cfg["board"], grants=rows)])
 
-    def request_connected(self, p):
+    def _restore_connected(self, current):
+        if not self.auth or self.auth.setup or not current.get("terms"):
+            return
+        for row in self.backend.programs.restorable(current["issuer"]):
+            try:
+                self.request_connected(dict(connection=current["connection"],
+                                            **{k: row[k] for k in ("board", "user", "scope", "minutes")}),
+                                       restore=row["id"])
+            except Fault as exc:
+                self.backend.journal.add("error", f"已连接的程序授权未恢复 · {exc.code}")
+
+    def request_connected(self, p, *, restore=None):
         """Desktop convenience: the Linux broker still resolves and verifies the account."""
         p = dict(p)
         p.setdefault("scope", permissions.DEFAULT)
+        permissions.grant_minutes(p.setdefault("minutes", 0))
         if self.direct:
             direct = self._direct(p.get("connection"))
             require(set(p) == {"board", "connection", "user", "scope", "minutes"}, "BAD_INPUT", "程序申请参数错误")
@@ -534,13 +563,17 @@ class Stations(SSHConnection):
             return direct.run(direct.request, p)
         with self.lock:
             current = self._connection(p)
+            require(current["terms"], "UPGRADE_REQUIRED", "编译端不支持所选授权期限，请更新工作台")
             require(p["scope"] not in permissions.PROFILES or current["profiles"], "UPGRADE_REQUIRED", "请升级两端工作台以支持授权模式")
             require(p.get("scope") != "screen" or current["screen"], "UPGRADE_REQUIRED", "请升级并重启编译端工作台")
             require(p.get("scope") != "deploy" or current["deploy"], "UPGRADE_REQUIRED", "请升级并重启编译端工作台")
             require(current.get("program_token") or current["shared_token"], "OFFLINE", "请先开启受限通道")
             require(p["board"] == self.backend.cfg["board"], "WRONG_BOARD", "本机绑定已改变")
             require(set(p) == {"board", "connection", "user", "scope", "minutes"}, "BAD_INPUT", "程序申请参数错误")
-        result = call(current["peer"], "peer.program_request", {k: v for k, v in p.items() if k != "connection"})
+        request = {k: v for k, v in p.items() if k != "connection"}
+        if restore is not None:
+            request["restore"] = restore
+        result = call(current["peer"], "peer.program_request", request)
         with self.lock:
             require(self._connection(p) is current, "SOURCE_CHANGED", "工作台连接已改变")
             parent = self.sessions.get(current.get("program_token") or current["shared_token"])
@@ -567,6 +600,8 @@ class Stations(SSHConnection):
         try:
             if enable:
                 descriptor = self._issue("program", current["name"], "")
+                with self.lock:
+                    self.sessions[descriptor["token"]]["issuer"] = current["issuer"]
                 future = asyncio.run_coroutine_threadsafe(reverse_port(conn, descriptor["port"]), loop)
                 try:
                     forward = future.result(timeout=15)
@@ -591,6 +626,8 @@ class Stations(SSHConnection):
                 if forward:
                     with contextlib.suppress(RuntimeError):
                         loop.call_soon_threadsafe(forward.close)
+        if enable:
+            self._restore_connected(current)
         return self.status()
 
     def dispatch(self, action, p):
@@ -607,6 +644,8 @@ class Stations(SSHConnection):
             if action in ("station.disconnect", "station.forget"):
                 self.stop()
                 if action == "station.forget":
+                    if self.saved:
+                        self.backend.programs.forget_source(self.saved["host"])
                     self.file.unlink(missing_ok=True)
                     self.saved = {}
                 elif self.saved:
@@ -656,10 +695,17 @@ class Stations(SSHConnection):
         await session.close()
 
     async def _setup(self, stack, conn, cfg, install, replace):
+        # Bind approvals to the actual host key verified by SSH, not merely a
+        # saved display name, an editable fingerprint string or a route ID.
+        ssh_identity = issuer_id(cfg["host"], cfg["port"] or 22, conn.get_extra_info("username"),
+                                 conn.get_server_host_key().get_fingerprint())
         if cfg.get("direct"):
             session = DirectSession(self.backend, conn, cfg["host"])
             stack.push_async_callback(self._close_direct, session)
             await session.start()
+            session.parent["issuer"] = issuer_id("direct", ssh_identity)
+            if not self.auth.setup:
+                await session.restore()
             with self.lock:
                 if self.stopping:
                     raise asyncio.CancelledError
@@ -688,11 +734,14 @@ class Stations(SSHConnection):
             if self.stopping:
                 raise asyncio.CancelledError
             self.save_endpoint(cfg)
-            self.outgoing = dict(peer=peer, name=cfg["host"], board=info["board"], identity=identity,
+            issuer = issuer_id("shared" if share else "program", ssh_identity, peer["pin"])
+            if share:
+                self.sessions[share["token"]]["issuer"] = issuer
+            self.outgoing = dict(peer=peer, name=cfg["host"], board=info["board"], identity=identity, issuer=issuer,
                                  pgs=info.get("pgs_version") == pgs.PROTOCOL,
                                  screen=info.get("screen_version") == 1,
                                  deploy=info.get("deploy_version") == 1,
-                                 profiles=info.get("profiles_version") == 1,
+                                 profiles=info.get("profiles_version") == 1, terms=info.get("terms_version") == 1,
                                  connection=secrets.token_hex(12), program_v=info.get("program_version") == PROGRAM_VERSION,
                                  shared_token=share["token"] if share else None)
 
@@ -711,6 +760,8 @@ class Stations(SSHConnection):
         if self.direct:
             return await self.direct.monitor()
         current = self.outgoing
+        if current["shared_token"]:
+            await asyncio.to_thread(self._restore_connected, current)
         closed = asyncio.create_task(conn.wait_closed())
         try:
             while not (await asyncio.wait([closed], timeout=4))[0]:
@@ -736,7 +787,7 @@ class Stations(SSHConnection):
                             self._drop(current.pop("program_token"))
                             current.pop("forward").close()
                             current.update(connection=secrets.token_hex(12),
-                                           program_message="受限通道已失效。原授权未恢复，请重新开启并申请。")
+                                           program_message="受限通道已失效。请重新开启，核对已记住的授权。")
         finally:
             closed.cancel()
             if not conn.is_closed():

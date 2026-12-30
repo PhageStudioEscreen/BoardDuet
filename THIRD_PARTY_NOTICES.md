@@ -9,6 +9,10 @@
 | [@xterm/xterm](https://www.npmjs.com/package/@xterm/xterm/v/6.0.0) | 6.0.0 | [MIT](./web/vendor/xterm.LICENSE)，含终端样式 |
 | [@xterm/addon-fit](https://www.npmjs.com/package/@xterm/addon-fit/v/0.11.0) | 0.11.0 | [MIT](./web/vendor/addon-fit.LICENSE) |
 
+## 离线模拟器
+
+[noVNC 1.7.0](https://github.com/novnc/noVNC/tree/v1.7.0)（[MPL-2.0、附带许可与作者](web/vendor/novnc.LICENSE)）仅在打开模拟预览时加载。可获取[对应未修改的源码](https://registry.npmjs.org/@novnc/novnc/-/novnc-1.7.0.tgz)，在解包目录使用 esbuild 0.25.12 从 `core/rfb.js` 以 `--bundle --format=esm --target=es2022 --minify --legal-comments=inline` 生成 `novnc.mjs`。Xvfb 和 x11vnc 使用 Linux 系统已有版本，不包含在本软件包中。
+
 ## 桌面独立版
 
 原生构建包含 [CPython](https://www.python.org/psf/license/) 运行时、[PyInstaller 启动程序](https://pyinstaller.org/en/stable/license.html)（GPL 及其打包例外）和 [certifi](https://pypi.org/project/certifi/)（MPL-2.0，供 GitHub HTTPS 证书校验）。构建时从实际使用的 Python 与安装包复制版权和许可文本到程序资源的 `licenses/`，不改变这些组件的许可。

@@ -1,12 +1,42 @@
 "use strict";
 const $ = id => document.getElementById(id);
-const modelName=$("modelName").textContent;
-// The CLI alias is a stable protocol identifier, not the product's display name.
-const boardLabel=alias=>alias==="escreen-191"?modelName:alias;
+// Share the same five choices between account, Agent and browser approvals.
+for(const input of document.querySelectorAll('#programTerm input')){
+  const label=input.parentElement.textContent.trim();
+  for(const [id,initial] of [["minutes","0"],["rememberMinutes","10080"]]){
+    const selected=input.value===initial;
+    $(id).add(new Option(label,input.value,selected,selected));
+  }
+}
+// Protocol aliases are never replaced in commands or permission records.
+const boardLabel=alias=>alias==="escreen-191"?"键盘屏幕":alias;
+function connectedModel(){
+  const id=devices.identity;
+  if(!cfg.adb||id?.adb!==cfg.adb||typeof id.model!=="string"||devices.adb_error)return "";
+  const matches=(devices.adb||[]).filter(row=>row.id===cfg.adb);
+  return matches.length===1&&matches[0].state==="device"?id.model:"";
+}
+function renderIdentity(online){
+  const raw=online?connectedModel():"";
+  const match=/^(?:PhageStudio )?EScreen (\d+\.\d+)$/i.exec(raw);
+  const model=match?"ESCREEN "+match[1]+"‘":raw;
+  const alias=state.board==="escreen-191"?"":state.board;
+  const ready=online&&diagnostics.connection().kind==="ready";
+  const fallback=ready?"已连接设备":"未连接设备";
+  const name=model||(online&&(!devices.adb||ready||!cfg.adb)&&alias)||fallback;
+  $("board").textContent=name;
+  $("board").title=[raw,"设备别名："+state.board].filter(Boolean).join(" · ");
+  $("modelName").textContent=raw||fallback;
+  $("modelDetails").textContent=raw?"设备上报":"";
+  $("modelDetails").hidden=!raw;
+  document.title="BoardDuet · "+name;
+}
 const combinedScope=scope=>scope==="full"||scope==="ask";
+const grantInTime=g=>g.expires===null&&g.minutes===0||Number.isFinite(g.expires)&&g.expires*1000>Date.now();
 const pairedAccess=()=>state.agent_ask?"每次询问":state.agent_propose?"仅提交方案":
   state.control&&["boot","rootfs"].every(part=>state.agent_parts?.includes(part))?"完全接管":state.control?"可交互":state.agent_parts?.length?"可暂存":"只读";
 const paths = {
+ minimize:"M4 9h5V4M20 9h-5V4M4 15h5v5M20 15h-5v5",
  shield:"M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5zM12 7v5m0 4v.1",
  spark:"m10 3 2.4 6.6L19 12l-6.6 2.4L10 21l-2.4-6.6L1 12l6.6-2.4zM19 2v6m-3-3h6",
  edit:"m14 5 5 5M4 20l5-1L21 7a2 2 0 0 0 0-3l-1-1a2 2 0 0 0-3 0L5 15z",
@@ -16,6 +46,7 @@ const paths = {
  book:"M12 6v15C9 18 5 18 2 19V4c4-1 7-1 10 2 3-3 6-3 10-2v15c-3-1-7-1-10 2",
  logout:"M10 4H4v16h6m-1-8h12m-5-5 5 5-5 5",
  chevron:"m6 9 6 6 6-6",
+ camera:"M3 7h4l2-3h6l2 3h4v13H3zM16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0",
  monitor:"M3 4h18v13H3zM8 21h8m-4-4v4",
  arrow:"M4 12h16m-6-6 6 6-6 6",
  check:"m5 12 4 4 10-10",
@@ -151,8 +182,7 @@ function card(key,label,sub,status,up,field) {
 function renderState() {
   if(stopped||!state.serial) return;
   const s=state.serial, isSerial=tab==="serial", mine=s.owner===owner;
-  $("board").textContent=boardLabel(state.board);
-  $("board").title=modelName+" · 设备别名："+state.board;
+  renderIdentity($("online").classList.contains("on")&&!lost);
   renderConnection();
   if(!guest)programAccess.render();
   if(!guest)compilerPanel.render();
@@ -214,6 +244,7 @@ function renderState() {
   if(!installing&&!$("applyUpdate").hidden&&$("applyUpdate").disabled!==!!state.active)displayUpdate();
   updateScreen();
 }
+let nextPresence=0;
 async function poll() {
   if(stopped||lost||changing||$("login").open)return;
   try {
@@ -224,13 +255,22 @@ async function poll() {
       return;
     }
     if(guest)cfg=state.workspace;
+    // The live preview already checks the bound board at each connection.
+    // Other views refresh ADB alone, without scanning firmware or serial ports.
+    const checkPresence=!homeView.active||station||$("mirror").classList.contains("paused");
+    if(checkPresence&&!guest&&cfg.adb&&!scanning&&!state.active&&!document.hidden&&performance.now()>=nextPresence){
+      nextPresence=performance.now()+6000;
+      try{devices=await api("devices.list",{adb_only:true});}
+      catch(err){if(err.code!=="DEVICE_BUSY")throw err;}
+      if(stopped||changing||lost)return;
+    }
     if(station)owner=state.operator;
     $("online").className="status on";$("online").textContent=guest||station?"远端在线":"本机在线";
     renderState();
   } catch(e) {
     if(stopped)return;
     if(station&&e.code==="STATION_OFFLINE")showOffline();
-    $("online").className="status";$("online").textContent="服务已断开";
+    $("online").className="status";$("online").textContent="服务已断开";renderIdentity(false);
     if(!guest){compilerPanel.offline?.();homeView.offline();}
     if(!(e instanceof TypeError)||e.message!=="Failed to fetch")console.warn(e.message);
   }
@@ -306,7 +346,7 @@ $("configForm").onsubmit=async e=>{
   try {
     const source=cfg.source, previous=cfg.adb;
     cfg=await api("config.set",data);$("setup").close();
-    if(previous!==cfg.adb){disconnectAdb();adbHistory.clear();adbQueue.clear();adbDropped=false;adbVT?.reset();}
+    if(previous!==cfg.adb){nextPresence=0;disconnectAdb();adbHistory.clear();adbQueue.clear();adbDropped=false;adbVT?.reset();}
     if(source!==cfg.source)firmwarePanel.reloadFolder(true);
     await poll();notify("设备设置已保存");focusTerminal();
   }catch(err){notify(err.message);}

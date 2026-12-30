@@ -25,8 +25,8 @@ class Deployment(unittest.TestCase):
         self.rpc = self.enterContext(patch("boardduet.deployment.exchange", side_effect=self.device))
         self.auth = self.grant("deploy")
 
-    def grant(self, scope):
-        row = self.b.programs.open(request("test", scope), "build")
+    def grant(self, scope, uid=20001):
+        row = self.b.programs.open(request("test", scope, uid=uid), "build")
         self.b.programs.manage("program.approve", dict(board="test", id=row["info"]["id"]))
         return dict(id=row["info"]["id"], ticket=row["ticket"])
 
@@ -61,7 +61,7 @@ class Deployment(unittest.TestCase):
         self.assertEqual(self.submit(), pending)
         self.assertEqual(self.rpc.call_count, 1)
         for data in (dict(token="0"*64), dict(job="other"), dict(request_id="other"),
-                     dict(accept=[]), dict(id=self.grant("deploy")["id"])):
+                     dict(accept=[]), dict(id=self.grant("deploy", uid=20002)["id"])):
             with self.assertRaises(Fault):
                 self.decide(pending, **data)
         with self.assertRaises(Fault):
@@ -124,3 +124,10 @@ class Deployment(unittest.TestCase):
         restored = Journal(self.b.state)
         self.addCleanup(restored.db.close)
         self.assertEqual(restored.operation("first", True)["state"], "unknown")
+        history, = restored.app_receipts("test", "ADB1")
+        self.assertEqual(history["state"], "unknown")
+        self.assertEqual(history["verified"], "")
+        self.assertNotIn("owner", history)
+        self.assertNotIn("target", history)
+        self.assertFalse(restored.app_receipts("test", "other"))
+        self.assertFalse(restored.app_receipts("other", "ADB1"))

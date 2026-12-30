@@ -47,7 +47,7 @@ class WebProjects(SSHFixture):
             reply = caller.call("program.request", user="builder", target="local", scope=scope)
         else:
             caller = self.manager
-            reply = await asyncio.to_thread(caller.call, "program.request_connected", user="builder", minutes=5,
+            reply = await asyncio.to_thread(caller.call, "program.request_connected", user="builder", minutes=1440,
                                             scope=scope, connection=self.connection)
         info = reply["result"]
         if approve:

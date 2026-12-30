@@ -28,7 +28,8 @@ OUT = ROOT / "dist/native"
 def collect_files(folder, version):
     """Copy only runtime resources and license files, never the checkout or state."""
     for name in COMMON:
-        if name.endswith(".py") and name not in ("rkctl_remote.py", "boardduet/drm_reader.py", "boardduet/ssh_session.py"):
+        if name.endswith(".py") and name not in ("rkctl_remote.py", "boardduet/drm_reader.py", "boardduet/ssh_session.py",
+                                                "boardduet/mirror_device.py", "boardduet/sim_session.py"):
             continue
         dest = folder / name
         dest.parent.mkdir(parents=True, exist_ok=True)

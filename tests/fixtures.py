@@ -26,6 +26,8 @@ from tests.fakes import FakeTools
 @contextlib.contextmanager
 def listener(backend, guest=None, listen="127.0.0.1", *, port=0):
     with Listener(backend, port, remote=bool(guest), guest=guest, listen=listen) as server:
+        # Never start a real ADB subprocess from the simulated UI.
+        server.mirror_source = None
         thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
         thread.start()
         try:

@@ -13,10 +13,13 @@ import time
 from cryptography.exceptions import InvalidKey
 from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 
+from boardduet.access import DAY, grant_minutes
 from boardduet.core import Fault, atomic_json, require
 
 SESSION_SECONDS = 12 * 3600
-REMEMBER_SECONDS = 15 * 86400
+DEFAULT_REMEMBER = 7 * DAY
+MAX_COOKIE_SECONDS = 365 * 86400
+PERMANENT = "permanent"
 MAX_DEVICES = 32
 
 # Accept exactly the PHC profile written below. A corrupt record is never
@@ -55,8 +58,8 @@ def read_devices(path):
         now = time.time()
         if isinstance(data, dict) and len(data) <= MAX_DEVICES:
             return {key: end for key, end in data.items()
-                    if re.fullmatch("[a-f0-9]{64}", key) and isinstance(end, (float, int))
-                    and now < end <= now + REMEMBER_SECONDS}
+                    if re.fullmatch("[a-f0-9]{64}", key) and (end == PERMANENT or
+                        type(end) in (float, int) and now < end <= now + MAX_COOKIE_SECONDS)}
     except (OSError, ValueError, RecursionError, Fault):
         pass
     return {}
@@ -149,24 +152,33 @@ class WebAuth:
         atomic_json(self.device_path, devices)
         self.devices = devices
 
-    def remember(self, token, origin):
+    def remember(self, token, origin, minutes=DEFAULT_REMEMBER):
+        grant_minutes(minutes)
         selector, cookie = secrets.token_urlsafe(18), secrets.token_urlsafe(32)
         key = self._device_key(origin, selector, cookie)
         with self.session_lock:
             require(key and token in self.sessions, "UNAUTHORIZED", "请重新登录")
             now = time.time()
-            devices = {k: end for k, end in self.devices.items() if end > now}
+            devices = {k: end for k, end in self.devices.items() if end == PERMANENT or end > now}
             if len(devices) >= MAX_DEVICES:
-                del devices[min(devices, key=devices.get)]
-            devices[key] = now + REMEMBER_SECONDS
+                del devices[min(devices, key=lambda k: float("inf") if devices[k] == PERMANENT else devices[k])]
+            devices[key] = now + minutes * 60 if minutes else PERMANENT
             self._save_devices(devices)
             self.sessions[token] = (self.sessions[token][0], key)
         return selector, cookie
 
+    def _remembered(self, key):
+        end = self.devices.get(key, 0)
+        return end == PERMANENT or end > time.time()
+
+    def permanent(self, token):
+        with self.session_lock:
+            return self.devices.get(self.sessions.get(token, (0, None))[1]) == PERMANENT
+
     def resume(self, origin, selector, cookie, current=""):
         key = self._device_key(origin, selector, cookie)
         with self.session_lock:
-            require(key and self.devices.get(key, 0) > time.time(), "UNAUTHORIZED", "免登录已失效，请重新登录")
+            require(key and self._remembered(key), "UNAUTHORIZED", "免登录已失效，请重新登录")
             end, device = self.sessions.get(current, (0, None))
             if device == key and end > time.monotonic():
                 return current
@@ -177,7 +189,7 @@ class WebAuth:
             return False
         with self.session_lock:
             end, device = self.sessions.get(token, (0, None))
-            return end > time.monotonic() and (device is None or self.devices.get(device, 0) > time.time())
+            return end > time.monotonic() and (device is None or self._remembered(device))
 
     def logout(self, token, origin="", selector=None, cookie=None):
         # A different tab may have opted in after this tab signed in normally.

@@ -42,7 +42,7 @@ class ProgramChannel(SSHFixture):
 
     async def apply(self, scope="read"):
         return (await asyncio.to_thread(self.manager.call, "program.request_connected", user="builder",
-                                        minutes=10, scope=scope, connection=self.channel()["connection"]))["result"]
+                                        minutes=1440, scope=scope, connection=self.channel()["connection"]))["result"]
 
     def account(self):
         # The ordinary suite runs under a single unprivileged UID. In a
@@ -153,7 +153,7 @@ class ProgramChannel(SSHFixture):
             await asyncio.to_thread(trusted.call, "peer.program_offer", channel=dict(channel, pin="0"*64))
         with self.assertRaises(ReplyError):
             await asyncio.to_thread(trusted.call, "peer.program_request", user="builder", target="local",
-                                    minutes=1, scope="read")
+                                    minutes=1440, scope="read")
         self.assertFalse(self.b.notices.messages() or self.server_board.programs.grants)
         with self.account():
             target = self.server.stations.status()["program_targets"][0]
@@ -197,6 +197,29 @@ class ProgramChannel(SSHFixture):
         with self.assertRaises(ReplyError):
             self.manager.call("program.approve", id=grant["id"])
 
+    async def test_reopen_verified_program_channel_rechecks_uid_and_original_deadline(self):
+        await self.connect()
+        await self.toggle(True)
+        with self.account():
+            grant = (await asyncio.to_thread(self.manager.call, "program.request_connected",
+                                            user="builder", scope="read", minutes=10080,
+                                            connection=self.channel()["connection"]))["result"]
+            self.manager.call("program.approve", id=grant["id"])
+            await self.toggle(False)
+        self.assertFalse(self.b.programs.grants)
+        with patch("boardduet.program_bridge.program_uid", return_value=20002):
+            await self.toggle(True)
+            self.assertFalse(self.b.programs.grants)
+            await self.toggle(False)
+        with self.account():
+            await self.toggle(True)
+            fresh, = self.b.programs.summary()
+            self.assertTrue(fresh["restored"])
+            self.assertEqual(fresh["expires"], grant["expires"])
+            self.assertNotEqual(fresh["id"], grant["id"])
+            self.assertEqual(fresh["status"], "active")
+            self.assertFalse(self.link.saved["share"])
+
     async def test_follow_only_reads_after_approval_and_stops_with_channel(self):
         await self.connect()
         await self.toggle(True)
@@ -228,7 +251,7 @@ class ProgramChannel(SSHFixture):
         entry = dict(until=time.monotonic()+30, role="shared", tag="old")
         stations.sessions["share"] = entry
         grant = self.b.programs.open(dict(user="builder", uid=20001, board=self.b.cfg["board"],
-                                          minutes=1, scope="read"), "build", entry)
+                                          minutes=1440, scope="read"), "build", entry)
         entry["until"] = 0
         conn = Mock(wait_closed=AsyncMock(), is_closed=Mock(return_value=True))
         with patch.object(stations, "_ping", return_value={"board": "test"}), \

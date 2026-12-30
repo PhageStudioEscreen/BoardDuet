@@ -6,6 +6,7 @@ import subprocess
 import threading
 import time
 
+from boardduet.access import limit_expiry
 from boardduet.adb_files import binary_shell
 from boardduet.core import Fault, require
 
@@ -125,7 +126,7 @@ def invoke(board, grant, owner, action, params, preview):
                    board=info["board"], user=info["user"], uid=info["uid"], target=target, plan=result,
                    project=preview["name"] if preview else "", project_id=preview["project"] if preview else "",
                    preview=preview, started=time.time(),
-                   expires=min(info["expires"], time.time()+300))
+                   expires=limit_expiry(info, time.time()+300))
         job = grant["deployment"] = Deployment(board, row)
         if info["scope"] == "full":
             try:

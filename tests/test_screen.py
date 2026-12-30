@@ -33,6 +33,7 @@ os.execl(sys.executable, "python3", "-I", "-B", "-S", "{ROOT}/tests/kms_fixture.
 
     def test_current_scanout_not_unshown_padding(self):
         frame = self.capture("display")
+        self.assertEqual(self.capture("implicit"), frame)
         self.assertEqual((frame["width"], frame["height"], frame["stride"]), (240, 536, 1024))
         self.assertEqual(base64.b64decode(frame["data"]), (b"\x01\x02\x03\x00"*240 + bytes(64))*536)
 

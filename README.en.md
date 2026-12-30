@@ -44,6 +44,8 @@ Review the [PowerShell](./scripts/install/install.ps1) or [Bash](./scripts/insta
 
 ## First run
 
+**No keyboard yet?** Open the simulator on Home. Choose a trusted EScreen project on your local Linux PC or direct SSH host, then choose an app. BoardDuet runs a private noVNC preview with keyboard, mouse and PNG export. This does not install an app on the keyboard or grant access to hardware.
+
 1. **Set a password.** Desktop installs open the [local workbench](http://127.0.0.1:8765/). For a remote server, use the forwarded address above. Never expose the management port to the public internet.
 2. **Connect the keyboard by USB.** The screen needs no separate cable. On the computer with the keyboard, open [VIA](https://via.phagestudio.cn/), select the keyboard and enable **USB HUB** under **通用配置** (General settings). [See the switch](./web/via-usb-hub.png).
 3. **Check the device.** Select the computer with the keyboard in BoardDuet. Go to **新手指南 → 检测设备** (Guide → Detect), check the ADB identifier, then choose **确认绑定** (Confirm binding). You do not need upgrade mode for normal use.
@@ -51,11 +53,13 @@ Review the [PowerShell](./scripts/install/install.ps1) or [Bash](./scripts/insta
 
 ![BoardDuet development build: guided keyboard setup, AI handoff and update status](./docs/images/home.png)
 
+**[Live screen on the USB host](./docs/user-guide.md#本机实时预览)**: the signed-in local home view replaces the keyboard illustration with a 536 × 240 preview when the bound ADB device is online. Click the screen to focus it for navigation keys and left-button touch gestures. Preview settings default to Smooth at 30 FPS. Pause holds the last frame; Screenshot downloads it as a PNG. Frames stay between the keyboard and the local management page. This is separate from per-request project screenshots.
+
 ## Build server agent setup
 
-**Development build: [direct Linux connection](./docs/user-guide.md#直连-linux-编译机).** Run BoardDuet on the USB computer only. Select **远程连接 → 直连 Linux 编译机**, verify the SSH fingerprint and approve the login account and device. Linux needs a non-root SSH login with Unix socket forwarding, Python 3.10+ and an existing EScreen checkout, not a second BoardDuet installation. Open the checkout in VS Code over Remote - SSH and use **复制给 Copilot** with the editor's built-in GitHub Copilot. There is no separate Copilot CLI. Use **接入已有工程** to select a trusted checkout and check it from the desktop. This does not provision an SDK or flash the board.
+**[Direct Linux connection](./docs/user-guide.md#直连-linux-编译机).** Open BoardDuet on the computer connected to the keyboard. Select **远程连接 → 直连 Linux 编译机**, verify the SSH fingerprint and approve the login account and device. Linux needs a non-root SSH login with Unix socket forwarding, Python 3.10+ and an existing EScreen checkout. Open the checkout in VS Code over Remote - SSH and use **复制给 Copilot** with the editor's built-in GitHub Copilot. Use **接入已有工程** to select a trusted checkout and check it from the desktop. This does not provision an SDK or flash the board.
 
-Already connected to a trusted Linux workstation? On the USB host, choose **连接管理 → 本机程序授权 → 开启受限通道** to reuse SSH without another login or full device sharing. Request [short-lived access](./docs/agent-guide.md#独立程序授权) for a separate Linux account and approve it on the USB host. Use the resulting `--program` handle with `rkctl-remote` instead of the independent pairing flow below. Never give the program workstation credentials.
+Already connected to a trusted Linux workstation? On the USB host, choose **连接管理 → 本机程序授权 → 开启受限通道** to reuse SSH without another login or full device sharing. Request [program access](./docs/agent-guide.md#独立程序授权) for a separate Linux account and approve it on the USB host. Use the resulting `--program` handle with `rkctl-remote` instead of the independent pairing flow below. Never give the program workstation credentials. Program access defaults to permanent after explicit approval. You can instead choose 1, 7, 30 or 365 days. A verified reconnect can reuse the approval, but always issues a new handle. Revoke access on the USB host, even while disconnected.
 
 **New requests preselect Full control (完全接管), not automatic trust.** The USB host must first approve the account and bound device. One grant covers board commands, file exchange, screenshots, app deployment and firmware. Full control can modify device data, including automatic flashing of `boot` and `rootfs`. **Ask every time (每次询问)** prompts for each operation beyond diagnostics, serial observation and notices. The USB host can switch these modes or revoke access. Read-only and single-purpose grants remain available; existing grants are not upgraded. Use matching workstations, the single-file client and PGS CLI 0.4.0 or newer.
 

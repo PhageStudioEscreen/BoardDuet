@@ -394,7 +394,7 @@ class Workstation(unittest.TestCase):
                 self.assertFalse(call(action, params={"board": self.b.cfg["board"]})["ok"], action)
 
     def test_grant_revocation_releases_input(self):
-        self.b.configure(dict(agent_control=True, minutes=30))
+        self.b.configure(dict(agent_control=True, minutes=1440))
         self.b.term.device = object()
         self.b.term.acquire("Agent/old")
         key = self.b.dispatch("artifact.browser", {"board": "escreen-191", "size": 3}, True, "old")["upload"]
@@ -541,7 +541,7 @@ class DeviceStations(SSHFixture):
 class Connection(SSHFixture):
     async def test_update_only_cli_preserves_pairing_and_grants(self):
         program = await self.connect_legacy_client()
-        self.b.configure(dict(agent_control=True, agent_parts=["boot"], minutes=10))
+        self.b.configure(dict(agent_control=True, agent_parts=["boot"], minutes=1440))
         profile = self.home / ".config/rkctl/client.json"
         saved = {p: (p.stat().st_ino, p.read_bytes()) for p in
                  (profile, self.link.paired, self.link.file, self.b.file)}
@@ -594,7 +594,7 @@ class Connection(SSHFixture):
         self.assertEqual(original_path.read_bytes(), original)
 
     async def test_pair_reconnect_revoke(self):
-        self.b.configure(dict(agent_control=True, minutes=10))
+        self.b.configure(dict(agent_control=True, minutes=1440))
         self.link.dispatch("link.pair", self.cfg)
         await self.wait("online")
         self.assertFalse(self.b.status()["control"])

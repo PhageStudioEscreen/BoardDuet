@@ -9,6 +9,8 @@ description: 通过 BoardDuet 的独立程序授权或已有配对检查 ESCREEN
 
 用户在 VS Code 内置 Copilot 中提供本次临时 `run.py` 入口时，在指定 Linux 账户的可信 EScreen 根目录使用复制的完整命令。先运行入口的 `hardware doctor --json` 和 `device status --json`。用 `hardware` 代替下文带参数的硬件客户端，`device` 代替带目标参数的 PGS 设备入口；不要重复添加站点、授权、板卡或会话。编译打包仍使用工程工具。下文的范围、请求号、风险、截图去向和回执规则不变。
 
+本机首页可直接预览可信工程的 noVNC 模拟器，模拟图不是实机验收。仅在用户要求打包、入口支持 `build.progress` 且工程提供 `dev-package` 时，使用该入口的 `build APP --out NEW_DIRECTORY`。编译状态由开发端上报，不是设备回执；不得自动信任新来源。
+
 不安装另一套 Copilot 或 Linux 工作台。网页由接板人接入已有工程。入口失效则停止，不搜索其他会话或回退到原配对。
 
 ## 已有工作台连接：受限程序
@@ -26,7 +28,7 @@ RK_PROGRAM=(rkctl-remote --program "$HANDLE" --board "$BOARD" --session build-a)
 - 核对 `result.program.scope`。`full`（申请默认值，须先批准）和 `ask` 都允许同一入口用于设备调试、文件、截图及部署，配合 `profiles=1` 客户端和 PGS CLI 0.4.0+。`full` 直接执行，`ask` 逐项确认；接板人可中途切换模式。只做用户指定的操作，不自行扩大权限；遇到 `REJECTED` / `APPROVAL_EXPIRED` 不重发。
 - 可查绑定；有 `serial.tail` 能力时可读批准后的串口。若 `result.can_notify` 为真，用 `"${RK_PROGRAM[@]}" notify --text '模拟器预览，未安装' --image ./preview.png --json` 向接板人发送提示，不能把提示当成审批。
 - 查询内核用 `adb version`，`version` 范围只允许一次，不换成 Shell；`propose` 只用本授权、本会话上传的镜像提交方案，不能直接写入。
-- 未批准、到期、断线或拒绝时说明原因。即使工作台自动重连，原授权也不恢复。不要删掉 `--program` 重试，那会换成另一个身份和目标。
+- 未批准、到期、断线或拒绝时说明原因。工作台可以记住批准，但重连后原入口永远失效。请从已核对的账户复制新入口，重新检查权限；不得重放写入。不要删掉 `--program` 重试，那会换成另一个身份和目标。
 
 ### 编译端 PGS CLI
 

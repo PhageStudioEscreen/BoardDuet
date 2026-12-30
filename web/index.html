@@ -2,20 +2,20 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>BoardDuet · ESCREEN 1.91‘</title>
+<title>BoardDuet · 未连接设备</title>
 <link rel="icon" href="/boardduet.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/app.css"><link rel="stylesheet" href="/home.css">
 <script src="/app.js" defer></script><script src="/folders.js" defer></script>
 <script src="/diagnostics.js" defer></script><script src="/guide.js" defer></script>
 <script src="/collaboration.js" defer></script><script src="/workstation.js" defer></script><script src="/firmware.js" defer></script>
-<script src="/home.js" defer></script><script src="/session.js" defer></script>
+<script src="/home.js" defer></script><script src="/mirror.js" defer></script><script src="/simulator.js" defer></script><script src="/session.js" defer></script>
 </head>
 <body class="locked">
 <header><div class="wrap bar">
   <div class="brand"><img src="/boardduet.svg" width="36" height="36" alt="">BoardDuet</div>
   <span class="divider"></span>
   <div class="target">
-    <h1 id="board">—</h1><span id="access" class="badge">本机直连</span>
+    <h1 id="board">未连接设备</h1><span id="access" class="badge">本机直连</span>
     <span id="subtitle" hidden>远端工作台</span>
     <select id="station" aria-label="切换设备来源" hidden><option value="">本机直连</option></select>
   </div>
@@ -46,18 +46,83 @@
         <span id="scanStamp"></span>
       </div>
       <div id="homeStep"></div>
+      <button id="simOpen" class="link" data-i="monitor" aria-haspopup="dialog" hidden>没有键盘？先用模拟器</button>
+      <p id="mirrorNotice" hidden></p>
     </div>
-    <img id="keyboardArt" src="/keyboard.svg" width="1540" height="612" alt="COLORS104 键盘，数字区上方为 ESCREEN 1.91‘ 屏幕和旋钮">
+    <img id="keyboardArt" src="/keyboard.svg" width="1540" height="612" alt="COLORS104 键盘，数字区上方为屏幕和旋钮">
+    <button id="mirrorReturn" data-i="monitor" hidden>实机屏幕已在独立窗口打开 · 放回首页</button>
+    <section id="mirror" aria-label="键盘实时屏幕" hidden>
+      <div class="mirrorBar">
+        <strong id="mirrorStatus">正在连接</strong>
+        <span class="spacer"></span>
+        <button id="mirrorPause" class="icon" title="暂停预览" aria-label="暂停预览" data-i="pause"></button>
+        <button id="mirrorSave" data-i="camera" aria-label="截屏" title="截屏并下载 PNG" disabled><span>截屏</span></button>
+        <button id="mirrorSettings" data-i="settings" aria-label="预览设置" title="预览设置" aria-haspopup="dialog" aria-controls="mirrorOptions" hidden><span>设置</span></button>
+        <button id="mirrorPop" class="icon" data-i="monitor" aria-label="独立窗口" title="独立窗口"></button>
+        <button id="mirrorExpand" class="icon" title="放大预览" aria-label="放大预览" data-i="expand"></button>
+      </div>
+      <div class="mirrorGlass">
+        <canvas id="mirrorFrame" width="536" height="240" tabindex="-1" aria-label="实机画面" aria-describedby="mirrorHelp"></canvas>
+        <span id="mirrorMessage">正在获取画面…</span>
+      </div>
+      <div class="mirrorBar mirrorFoot">
+        <strong id="mirrorApp">实机屏幕</strong>
+        <span id="mirrorVersion" hidden></span>
+        <span id="mirrorAuthor" hidden></span>
+        <span class="spacer"></span>
+        <span id="mirrorHelp"></span>
+      </div>
+      <dialog id="mirrorOptions" aria-labelledby="mirrorOptionsTitle">
+        <div class="title">
+          <h2 id="mirrorOptionsTitle" data-i="settings">预览设置</h2>
+          <button class="icon" data-i="x" aria-label="关闭预览设置" data-close></button>
+        </div>
+        <div class="body">
+          <p>只调整电脑上的预览，不改变键盘屏幕的显示效果。</p>
+          <fieldset>
+            <legend>画质</legend>
+            <div id="mirrorQuality" class="mirrorChoices">
+              <label><input type="radio" name="previewQuality" value="95">原画</label>
+              <label><input type="radio" name="previewQuality" value="85">高清</label>
+              <label><input type="radio" name="previewQuality" value="65" checked>流畅</label>
+            </div>
+            <p id="qualityHint"></p>
+          </fieldset>
+          <fieldset>
+            <legend>帧率上限 <span>FPS</span></legend>
+            <div id="mirrorFps" class="mirrorChoices">
+              <label><input type="radio" name="previewFps" value="0">自动</label>
+              <label><input type="radio" name="previewFps" value="30" checked>30</label>
+              <label><input type="radio" name="previewFps" value="45">45</label>
+              <label><input type="radio" name="previewFps" value="60">60</label>
+            </div>
+            <p id="fpsHint"></p>
+          </fieldset>
+        </div>
+        <div class="actions">
+          <button class="link" id="mirrorDefaults" data-i="refresh">恢复默认</button>
+          <button class="primary" data-close>完成</button>
+        </div>
+      </dialog>
+    </section>
   </section>
   <section id="shareNotice" class="row" hidden aria-label="本机设备共享">
     <span class="sym" data-i="shield"></span>
     <div><strong>本机设备允许远程操作</strong><p id="shareScope"></p></div>
     <button id="manageShare">管理连接</button>
   </section>
-  <section id="pgsRoute" class="panel" hidden aria-label="编译与设备">
+  <section id="pgsRoute" class="panel" hidden aria-label="开发步骤">
+    <nav id="journey" aria-label="从连接到验收">
+      <button><b>1</b><span>连接键盘</span></button>
+      <button><b>2</b><span>准备开发</span></button>
+      <button><b>3</b><span>告诉 Copilot</span></button>
+      <button><b>4</b><span>验收效果</span></button>
+    </nav>
+    <div id="routeInfo" hidden>
     <div><span data-i="monitor">编译端</span><strong id="pgsHomeCompiler"></strong></div>
     <div><span data-i="chip">接板电脑</span><strong id="pgsHomeTarget"></strong></div>
     <div><span data-i="shield">程序授权</span><strong id="pgsHomeGrant"></strong></div>
+    </div>
     <button id="pgsOpen" aria-haspopup="dialog" data-i="settings"><span id="pgsOpenLabel">配置与检查</span></button>
   </section>
   <section class="channels" id="channels" aria-label="设备状态"></section>
@@ -93,8 +158,8 @@
           </div>
         </div>
         <div id="homeGoals" hidden>
-          <h2>想让 AI 帮你做什么？</h2>
-          <p>选择一个目标，核对并复制说明，再粘贴到你常用的 AI 工具。</p>
+          <h2>你想让屏幕做什么？</h2>
+          <p>选一个目标，用自己的话描述。复制后粘贴到 VS Code 内置的 Copilot。</p>
           <div class="goalChoices">
             <button data-goal="develop"><span class="sym" data-i="spark"></span><b>开发新功能</b><small>描述你想要的效果</small></button>
             <button data-goal="revise"><span class="sym" data-i="edit"></span><b>继续修改</b><small>对比现状和预期</small></button>
@@ -138,20 +203,27 @@
     </section>
     <aside id="overview" hidden>
       <section class="panel" aria-labelledby="taskHeading">
-        <div class="row homeHeading"><h2 id="taskHeading" data-i="list">更新任务</h2><button id="allTasks" class="link" aria-haspopup="dialog">全部记录</button></div>
+        <div class="row homeHeading"><h2 id="taskHeading" data-i="list">任务进度</h2><button id="allTasks" class="link" aria-haspopup="dialog">全部记录</button></div>
+        <div id="appProgress" hidden>
+          <strong id="appName"></strong>
+          <ol id="appStages"></ol>
+          <p id="appNext"></p>
+          <button class="link" id="appReview">查看详情</button>
+        </div>
         <div id="taskSummary" role="status"><strong id="taskTitle"></strong><p id="taskHint"></p></div>
+        <details id="appHistory" hidden><summary>最近的应用操作</summary><div id="appReceipts"></div></details>
         <button id="taskAction" class="primary" hidden></button>
         <button id="localReviews" hidden></button>
         <button id="programAlert" aria-haspopup="dialog" hidden></button>
       </section>
-      <section class="panel" aria-labelledby="shortcutsHeading">
-        <h2 id="shortcutsHeading">常用工具</h2>
+      <details class="panel" id="moreTools">
+        <summary id="shortcutsHeading">更多工具</summary>
         <div class="shortcuts">
           <button id="quickTerminal" data-i="terminal">调试终端</button>
           <button id="quickFirmware" data-i="flash">固件下载</button>
           <button id="quickLogs" data-i="clock">事件日志</button>
         </div>
-      </section>
+      </details>
     </aside>
     <section class="panel side" id="firmwareSide">
       <div class="tabbar">
@@ -159,7 +231,7 @@
         <button class="tab" id="jobsTab" data-i="list">任务记录 <span id="count">0</span></button>
       </div>
       <div id="flash">
-        <div class="seg"><button id="rockusb" class="selected">Rockchip</button><button id="fastboot">Fastboot · 兼容</button></div>
+        <div class="seg"><button id="rockusb" class="selected">Rockchip</button><button id="fastboot">Fastboot</button></div>
         <div class="row"><label for="inputMode">固件来源</label><select id="inputMode" autocomplete="off">
           <option value="folder">本机目录</option><option value="sftp" selected>编译服务器目录 · SFTP</option></select>
         </div>
@@ -219,7 +291,7 @@
   <p id="recordsScope"></p>
 </dialog>
 <dialog id="guide" aria-labelledby="guideTitle">
-  <div class="title"><h2 id="guideTitle" data-i="book">新手指南</h2><button class="icon" data-i="x" data-close aria-label="关闭指南"></button></div>
+  <div class="title"><h2 id="guideTitle" data-i="book">第一次使用 BoardDuet</h2><button class="icon" data-i="x" data-close aria-label="关闭指南"></button></div>
   <div class="body">
     <nav id="guideSteps" aria-label="教程步骤"></nav>
     <div class="row" id="guideSite"><span id="guideHost"></span><button id="guideSwitch" class="link">切换电脑</button></div>
@@ -246,12 +318,12 @@
       <div class="row"><button id="guideSettings" class="link">设备设置</button><span class="spacer"></span><button class="link" id="guideDiagnose" data-i="copy">复制给 AI</button></div>
     </section>
     <div id="guideUsage" class="stack" hidden>
-      <button class="primary" id="guideDevelop" data-i="copy">准备给 AI 的开发需求</button>
-      <button id="guideSkip">不接入 AI，直接使用工作台</button>
+      <ol id="guideList"></ol>
+      <button id="guideSkip" class="link">只看屏幕，稍后再开发</button>
     </div>
     <p id="guideTip"></p>
   </div>
-  <div class="actions"><button id="guideTry" class="link"></button><span class="spacer"></span><button id="guideBack">上一步</button><button id="guideNext" class="primary">下一步</button></div>
+  <div class="actions"><button class="link" id="guideSim">先用模拟器</button><button id="guideTry" class="link"></button><span class="spacer"></span><button id="guideBack">上一步</button><button id="guideNext" class="primary">下一步</button></div>
 </dialog>
 <dialog id="viaPreview" aria-labelledby="viaTitle">
   <div class="title"><h2 id="viaTitle">VIA · 通用配置 → USB HUB</h2><button class="icon" data-i="x" data-close aria-label="关闭截图"></button></div>
@@ -266,10 +338,10 @@
 <form id="configForm">
   <div class="title"><h2>设备设置</h2><button type="button" class="icon" data-i="x" data-close></button></div>
   <div class="body">
-    <div class="boardProfile"><strong id="modelName">ESCREEN 1.91‘</strong><span>RK3506 · eMMC</span>
-      <p>运行时使用 ADB，升级使用 Rockusb。229 暂未适配，板卡别名不改变硬件档案。</p>
+    <div class="boardProfile"><strong id="modelName">未连接设备</strong><span id="modelDetails" hidden></span>
+      <p>正常使用时通过 ADB 连接，升级固件时选择对应的下载设备。</p>
     </div>
-    <div class="row"><p>核对键盘上的屏幕。不同模式可分别检测并保存绑定。</p><span class="muted" id="scanTime"></span><button id="rescan" type="button" data-i="refresh">重新检测</button></div>
+    <div class="row"><p>核对设备编号后保存绑定。</p><span class="muted" id="scanTime"></span><button id="rescan" type="button" data-i="refresh">重新检测</button></div>
     <div id="setupHint" hidden><p id="setupHintText"></p><button type="button" class="link" id="setupVia">查看 VIA 设置图</button></div>
     <div class="grid">
       <label>板卡别名<input name="board" required pattern="[A-Za-z0-9_\-]+"></label>
@@ -325,6 +397,37 @@
   </div>
   <div class="actions"><button type="button" class="ghost danger" id="stop">退出服务</button><span class="spacer"></span><button type="button" data-close>取消</button><button type="submit" class="primary">保存设置</button></div>
 </form></dialog>
+<dialog id="simDialog" aria-labelledby="simTitle">
+  <div class="title"><h2 id="simTitle" data-i="monitor">模拟屏幕</h2><span class="badge">非实机</span><button class="icon" data-i="x" data-close aria-label="关闭模拟器"></button></div>
+  <div class="body">
+    <div id="simSetup" class="stack">
+      <p>在开发电脑上预览应用，确认效果后再安装到键盘。</p>
+      <label>开发电脑<select id="simHost"></select></label>
+      <button id="simConnect" class="link">连接 Linux 编译机</button>
+      <div id="simChoose" class="stack">
+        <label for="simFolder">EScreen 工程</label>
+        <div class="row"><input id="simFolder" readonly placeholder="选包含 apps 和 tools 的文件夹"><button id="simPick" data-i="folder">选择工程</button></div>
+        <label id="simApps" hidden>想预览哪个应用？<select id="simApp"></select></label>
+        <p class="muted">启动会编译并运行所选工程的代码，请只选择可信工程。模拟数据在关闭后清除。</p>
+      </div>
+    </div>
+    <div id="simView" hidden>
+      <div id="simCanvas" aria-label="536 × 240 模拟器画面"></div>
+      <div id="simKeys" class="row" aria-label="操作模拟器">
+        <button data-key="65361" aria-label="左">←</button><button data-key="65362" aria-label="上">↑</button>
+        <button data-key="65364" aria-label="下">↓</button><button data-key="65363" aria-label="右">→</button>
+        <button data-key="65293">确认</button><button data-key="65307">返回</button>
+      </div>
+    </div>
+    <p id="simState" role="status"></p>
+  </div>
+  <div class="actions">
+    <button id="simStop" hidden>停止模拟</button><span class="spacer"></span>
+    <button id="simSave" hidden data-i="download">保存模拟图</button>
+    <button id="simStart" class="primary" disabled>启动模拟</button>
+  </div>
+</dialog>
+<dialog id="mirrorDialog" aria-label="放大键盘屏幕"></dialog>
 <dialog id="stations">
   <div class="title"><h2 data-i="link">远程连接</h2><button class="icon" data-i="x" data-close aria-label="关闭"></button></div>
   <div class="body">
@@ -336,7 +439,7 @@
     </div>
     <form class="stack" id="stationForm" autocomplete="off">
       <label id="serverModeField">连接方式<select id="serverMode">
-        <option value="direct">直连 Linux 编译机（无需安装工作台）</option>
+        <option value="direct">直连 Linux 编译机</option>
         <option value="station">连接另一台 BoardDuet 工作台</option>
       </select></label>
       <p id="serverHint"></p>
@@ -350,7 +453,7 @@
       <label id="serverLogin" hidden>SSH 密码（密钥登录留空）<input type="password" id="serverPassword" autocomplete="new-password" placeholder="不保存到磁盘"></label>
       <div id="shareOption">
         <label class="check"><input id="shareDevice" type="checkbox">允许服务器操作本机设备 <b>高权限</b></label>
-        <p>仅在键盘接在本机、需要从服务器操作时启用。只取固件不需要共享。</p>
+        <p>允许对方直接控制接在本机的键盘。</p>
         <p id="shareHint" hidden>对方可以输入终端命令、传文件、重启和直接烧录 boot、rootfs，不受 Agent 权限限制。勾选自动连接也会恢复共享。</p>
       </div>
       <label class="check"><input id="serverAuto" type="checkbox">启动时自动连接（需免密 SSH）</label>
@@ -363,7 +466,7 @@
     </div>
     <p id="connectedClients" hidden></p>
     <button id="pgsStation" aria-haspopup="dialog" data-i="monitor" hidden><span id="pgsStationLabel"></span></button>
-    <p id="legacyPrograms" hidden>本机服务尚未加载新版程序通道。请在空闲时更新并重启工作台；现有连接仍可使用。</p>
+    <p id="legacyPrograms" hidden>程序授权暂不可用，请检查服务状态。</p>
     <button id="programAccess" data-i="shield" aria-haspopup="dialog" hidden><span id="programAccessLabel">本机程序授权</span></button>
     <button id="agent" class="ghost">编译服务器 Agent 接入</button>
   </div>
@@ -371,7 +474,7 @@
 <dialog id="pgsDialog" aria-labelledby="pgsTitle">
   <div class="title"><h2 id="pgsTitle" data-i="monitor">编译与设备</h2><button class="icon" data-i="x" data-close aria-label="关闭"></button></div>
   <div class="body">
-    <p>选择运行项目的电脑和接键盘的电脑。检查不会切换终端、安装或烧录。</p>
+    <p>选择工程所在的电脑和连接键盘的电脑。</p>
     <div class="pgsPair">
       <label>编译端<select id="pgsCompiler"></select></label>
       <label>接板电脑<select id="pgsTarget"></select></label>
@@ -400,7 +503,7 @@
         <input id="projectFolder" placeholder="选择已有工程根目录" spellcheck="false" autocomplete="off">
         <button id="pickProject" data-i="folder">选择目录</button>
       </div>
-      <p>检查会使用 SSH 登录账户运行所选工程的 PGS CLI。只选择可信工程，不会安装 SDK 或修改键盘。</p>
+      <p>将以 SSH 登录账户运行工程中的 PGS CLI，请只选择可信工程。</p>
       <button id="attachProject" class="primary" disabled>接入并检查</button>
     </section>
     <label id="pgsManual" hidden>请手动复制给 AI<textarea id="pgsText" rows="5" readonly></textarea></label>
@@ -424,7 +527,7 @@
       </div>
       <p id="screenStatus" role="status"></p>
       <div id="screenReview" hidden></div>
-      <img id="screenImage" width="536" height="240" alt="本次获准的 ESCREEN 1.91‘ 画面" hidden>
+      <img id="screenImage" width="536" height="240" alt="本次获准的设备画面" hidden>
     </section>
   </div>
   <div class="actions"><button id="pgsRefresh" data-i="refresh">刷新列表</button><button id="pgsCheck" class="primary" disabled>检查设备状态</button></div>
@@ -437,7 +540,7 @@
       <p id="programHint"></p>
       <button type="button" id="toggleProgramChannel">开启受限通道</button>
     </div>
-    <p>授权只对指定账户和当前连接有效。你可以切换模式，也可以随时撤销。</p>
+    <p>只批准你信任的账户。重连后旧入口失效；同一台编译机、同一账户和同一设备可以沿用已记住的批准。</p>
     <div id="commandReviews" class="stack" hidden></div>
     <div class="stack" id="programRows" aria-live="polite"></div>
     <label id="manualProgramCopy" hidden>无法写入剪贴板，请手动复制以下说明
@@ -464,7 +567,17 @@
           </optgroup>
         </select></label>
         <p id="programPolicy" class="policyNote" aria-live="polite"></p>
-        <label>有效期（分钟）<input id="programMinutes" required type="number" min="1" max="60" value="30"></label>
+        <fieldset id="programTerm" aria-describedby="programTermHint">
+          <legend>授权时长</legend>
+          <div>
+            <label><input type="radio" name="programMinutes" value="1440">1 天</label>
+            <label><input type="radio" name="programMinutes" value="10080">一周</label>
+            <label><input type="radio" name="programMinutes" value="43200">一个月</label>
+            <label><input type="radio" name="programMinutes" value="525600">一年</label>
+            <label><input type="radio" name="programMinutes" value="0" checked required>永久</label>
+          </div>
+          <p id="programTermHint" aria-live="polite"></p>
+        </fieldset>
         <button id="programSubmit" class="primary" type="submit">发送申请</button>
         <div id="programResult" class="linkState" hidden role="status">
           <p id="programHelp"></p><code id="programArgs"></code>
@@ -473,9 +586,9 @@
       </form>
     </details>
     <details>
-      <summary>客户端太旧或无法发送图文？</summary>
+      <summary>下载程序客户端</summary>
       <div class="stack">
-        <p>在编译电脑运行 rkctl-remote capabilities --json。若不支持此命令，请把新版单文件客户端交给独立账户，用 Python 3.9 或更高版本运行。无需覆盖旧脚本、配对文件或重新登录 SSH。</p>
+        <p>将客户端交给获准的编译账户，用 Python 3.9 或更高版本运行。</p>
         <button type="button" id="downloadProgram" data-i="download">下载单文件客户端</button>
       </div>
     </details>
@@ -484,7 +597,7 @@
 <dialog id="sftpDialog" aria-labelledby="sftpTitle">
   <div class="title"><h2 data-i="folder" id="sftpTitle">连接其他编译服务器</h2><button class="icon" data-i="x" data-close aria-label="关闭"></button></div>
   <div class="body">
-    <p>只通过 SSH 读取固件目录，不安装 Agent，不切换设备，也不替换已有工作台或 Agent 配对。</p>
+    <p>连接固件所在的电脑，选择需要读取的文件夹。</p>
     <div class="linkState" id="sftpState" hidden><strong id="sftpPeer"></strong><p id="sftpStatus" role="status"></p></div>
     <form class="stack" id="sftpForm" autocomplete="off">
       <div class="serverFields">
@@ -505,7 +618,7 @@
   <div class="title"><h2 id="healthTitle" data-i="link">连接状态</h2><button class="icon" data-i="x" data-close aria-label="关闭"></button></div>
   <div class="body">
     <div id="healthFacts"></div>
-    <p>工作台连接用于操作设备，SFTP 用于读固件，Agent 通道用于协作。只取固件不需要配对 Agent。</p>
+    <p>选择要检查的连接，查看状态和下一步操作。</p>
   </div>
   <div class="actions"><button data-close>关闭</button><button id="pgsHealth" hidden>编译与设备</button><button id="healthAgent" class="primary">管理本机 Agent</button></div>
 </dialog>
@@ -579,9 +692,9 @@
           <label class="check"><input type="checkbox" value="rootfs">rootfs</label>
         </div>
         </div>
-        <label>授权时长<select id="minutes"><option value="30">30 分钟</option><option value="120">2 小时</option><option value="480">8 小时</option></select></label>
+        <label id="agentTerm">授权时长<select id="minutes"></select></label>
         <p id="expires"></p>
-        <p>仅 boot、rootfs 可限时授权；引导链、分区表、整包、擦除和其他分区须由接板端确认。更改设备绑定或新配对会清除授权。</p>
+        <p>仅 boot 和 rootfs 可自动烧录，其他写入须在接板电脑确认。换绑设备或重新配对会撤销授权。</p>
         <div class="row"><button id="readonly" type="button">恢复只读</button><span class="spacer"></span><button class="primary">保存授权</button></div>
       </form>
     </details>
@@ -596,8 +709,9 @@
     <input id="passcode" type="password" aria-label="访问码" placeholder="输入访问码" autocomplete="off" maxlength="1024" enterkeyhint="done" aria-errormessage="loginError" required>
     <input id="confirmPassword" type="password" maxlength="1024" autocomplete="new-password" aria-label="确认密码" placeholder="再次输入密码" enterkeyhint="done" aria-errormessage="loginError" hidden>
     <label id="rememberLabel" class="check" hidden title="仅在可信设备上使用。退出登录后失效。">
-      <input id="rememberDevice" type="checkbox" autocomplete="off">此设备 15 天内无需再次登录
+      <input id="rememberDevice" type="checkbox" autocomplete="off">记住此设备
     </label>
+    <label id="rememberTerm" hidden>免登录时长<select id="rememberMinutes" autocomplete="off"></select></label>
     <p id="loginError" role="alert" class="error" hidden></p>
     <button id="loginSubmit" class="primary" type="submit">进入工作台</button>
   </form>
@@ -626,17 +740,24 @@
   </form>
 </dialog>
 <dialog id="handoffDialog" aria-labelledby="handoffTitle">
-  <div class="title"><h2 data-i="copy" id="handoffTitle">复制给 AI</h2><button class="icon" data-i="x" data-close aria-label="关闭"></button></div>
+  <div class="title"><h2 data-i="copy" id="handoffTitle">准备给 Copilot 的说明</h2><button class="icon" data-i="x" data-close aria-label="关闭"></button></div>
   <div class="body">
-    <p>核对后粘贴到你正在用的 AI 工具。工作台不会自动发送，也不会附上地址、凭据、原始日志或 Agent 消息。</p>
+    <p>在 VS Code 中打开对应的 EScreen 工程，把说明粘贴到 Copilot 聊天框。</p>
     <label>我想让 AI 帮我<select id="handoffGoal">
       <option value="connect">连接键盘和检测屏幕</option><option value="develop">开发新功能</option>
       <option value="failure">排查失败原因</option><option value="boot">核验启动结果</option><option value="revise">继续修改</option>
     </select></label>
-    <textarea id="handoffText" rows="10" aria-label="给 AI 的说明" spellcheck="false"></textarea>
+    <label id="requestLabel">说说你想要的效果
+      <textarea id="requestText" rows="3" maxlength="3000" placeholder="例如：做一个 25 分钟的专注时钟，按确认键开始或暂停。"></textarea>
+    </label>
+    <button id="useExample" class="link">试用「专注时钟」示例</button>
+    <p class="muted" id="handoffScope"></p>
+    <details id="handoffDetails"><summary>查看或编辑完整说明</summary>
+      <textarea id="handoffText" rows="8" aria-label="给 AI 的说明" spellcheck="false"></textarea>
+    </details>
     <p role="status" id="copyStatus"></p>
   </div>
-  <div class="actions"><button data-close>关闭</button><button class="primary" data-i="copy" id="copyHandoff">复制说明</button></div>
+  <div class="actions"><button data-close>关闭</button><button class="primary" data-i="copy" id="copyHandoff">复制给 Copilot</button></div>
 </dialog>
 <dialog id="noticeViewer" aria-labelledby="imageTitle">
   <div class="title"><h2 id="imageTitle">Agent 提供的图片</h2><button class="icon" data-i="x" data-close aria-label="关闭图片"></button></div>

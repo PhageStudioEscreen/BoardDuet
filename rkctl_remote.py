@@ -589,7 +589,8 @@ def parse_args(local):
         parser.add_argument("--user", help="受限程序使用的独立 Linux 账户")
         parser.add_argument("--scope", choices=["full", "ask", "read", "propose", "version", "files", "screen", "deploy"],
                             help="full 完全接管（默认），ask 每次询问，read 只读，或单项权限")
-        parser.add_argument("--minutes", type=int)
+        parser.add_argument("--minutes", type=int, choices=(1440, 10080, 43200, 525600, 0),
+                            help="程序授权：1440 一天，10080 一周，43200 一个月，525600 一年，0 永久（默认）")
         parser.add_argument("--id", help="接板端的程序申请编号")
         parser.add_argument("--job-id", help="接板端文件申请的任务号")
         parser.add_argument("--station", metavar="ID", action="append",
@@ -717,7 +718,7 @@ def main(local_path=None, *, station_reader=None):
             params = {}
             if opts.op == "request":
                 params = dict(target=opts.station, user=opts.user, scope=opts.scope or "full",
-                              minutes=30 if opts.minutes is None else opts.minutes)
+                              minutes=0 if opts.minutes is None else opts.minutes)
             elif opts.id:
                 params["id"] = opts.id
                 if opts.job_id:

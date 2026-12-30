@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from boardduet.backend import Backend
 from boardduet.core import Fault
-from boardduet.web_auth import MAX_DEVICES, REMEMBER_SECONDS, SESSION_SECONDS, WebAuth
+from boardduet.web_auth import MAX_DEVICES, DEFAULT_REMEMBER, SESSION_SECONDS, WebAuth
 from tests.fixtures import listener
 from tests.test_workstation import request
 
@@ -31,7 +31,7 @@ class WebSessions(unittest.TestCase):
 
     def test_fixed_deadline_restart_and_password_reset(self):
         self.assertFalse(self.auth.device_path.exists())
-        self.assertEqual(REMEMBER_SECONDS, 15 * 86400)
+        self.assertEqual((DEFAULT_REMEMBER * 60), 7 * 86400)
         start = 1900000000
         with patch("boardduet.web_auth.time.time", return_value=start):
             selector, cookie = self.auth.remember(self.token, self.address)
@@ -40,7 +40,7 @@ class WebSessions(unittest.TestCase):
                 self.assertNotIn(secret, record)
             if os.name != "nt":
                 self.assertEqual(self.auth.device_path.stat().st_mode & 0o777, 0o600)
-        with patch("boardduet.web_auth.time.time", return_value=start + REMEMBER_SECONDS - 1):
+        with patch("boardduet.web_auth.time.time", return_value=start + (DEFAULT_REMEMBER * 60) - 1):
             restored = WebAuth(self.root)
             self.assertFalse(restored.valid(self.token))
             resumed = restored.resume(self.address, selector, cookie)
@@ -53,7 +53,7 @@ class WebSessions(unittest.TestCase):
             self.enroll(fresh)
             with self.assertRaises(Fault):
                 WebAuth(self.root).resume(self.address, selector, cookie)
-        with patch("boardduet.web_auth.time.time", return_value=start + REMEMBER_SECONDS):
+        with patch("boardduet.web_auth.time.time", return_value=start + (DEFAULT_REMEMBER * 60)):
             self.assertFalse(restored.valid(resumed))
             with self.assertRaises(Fault):
                 restored.resume(self.address, selector, cookie)
@@ -81,6 +81,26 @@ class WebSessions(unittest.TestCase):
         with self.assertRaises(Fault):
             restart.resume(self.address, *grant)
         self.assertTrue(restart.valid(restart.resume(self.address, *second)))
+
+    def test_browser_terms_are_fixed_and_permanent_is_revocable(self):
+        start = 1900000000
+        for days in (1, 7, 30, 365, 0):
+            with patch("boardduet.web_auth.time.time", return_value=start):
+                grant = self.auth.remember(self.token, self.address, days * 1440)
+                restart = WebAuth(self.root)
+            with patch("boardduet.web_auth.time.time", return_value=start + (days or 3650) * 86400):
+                if days:
+                    with self.assertRaises(Fault):
+                        restart.resume(self.address, *grant)
+                else:
+                    resumed = restart.resume(self.address, *grant)
+                    self.assertTrue(restart.permanent(resumed))
+                    self.assertTrue(restart.logout(resumed))
+                    with self.assertRaises(Fault):
+                        restart.resume(self.address, *grant)
+        for bad in (True, -1, "0", 30, 120, 21600):
+            with self.assertRaises(Fault):
+                self.auth.remember(self.token, self.address, bad)
 
     def test_device_limit_and_damaged_file(self):
         with patch("boardduet.web_auth.MAX_DEVICES", min(MAX_DEVICES, 2)):
@@ -122,7 +142,7 @@ class WebSessions(unittest.TestCase):
             headers, reply = post(dict(password=self.password, remember=True))
             self.assertTrue(reply["ok"])
             cookie = headers["Set-Cookie"].split(";")[0]
-            self.assertIn("Max-Age=1296000", headers["Set-Cookie"])
+            self.assertIn("Max-Age=604800", headers["Set-Cookie"])
             resume = dict(resume=True, device=headers["X-RK-Device"])
             for options in (dict(source="https://untrusted.invalid"), dict(ui=False),
                             dict(service=guest, source="http://127.0.0.1:18765")):

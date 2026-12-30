@@ -1,5 +1,6 @@
 """Run the bundled reader against synthetic DRM ioctls; also works under ARM user-mode QEMU."""
 import builtins
+import errno
 from ctypes import c_uint32, c_uint64
 import fcntl
 import io
@@ -21,10 +22,25 @@ def simulate(scenario):
     if scenario == "scaled":
         props[b"CRTC_W"] = 200
     waited = False
+    opened = dropped = False
+    handles = set()
 
-    def ioctl(device, command, buf):
-        nonlocal waited
-        assert device == fd
+    def ioctl(device, command, buf=None):
+        nonlocal waited, dropped
+        assert os.path.samestat(os.fstat(device), os.fstat(fd))
+        if command == 0x641f:
+            assert not dropped
+            dropped = True
+            if scenario != "implicit":
+                raise OSError(errno.EINVAL, "already a non-master")
+            return
+        assert dropped
+        if command == 0x40086409:
+            handle, pad = struct.unpack("<II", buf)
+            assert not pad
+            handles.remove(handle)
+            waited = False
+            return
         nr = command & 255
         if nr == 13:
             assert command == 0x4010640d and struct.unpack("<QQ", buf) == (3, 1)
@@ -56,6 +72,9 @@ def simulate(scenario):
             struct.pack_into("<32s", buf, 24, list(props)[key-1])
         elif nr == 0xce:
             assert struct.unpack_from("<I", buf)[0] == 55
+            assert not handles
+            if scenario != "denied":
+                handles.add(19)
             struct.pack_into("<II4sII", buf, 4, 240, 536, b"XR24", 2, 0 if scenario == "denied" else 19)
             struct.pack_into("<I", buf, 36, 1024)
             if scenario == "tiled":
@@ -77,11 +96,22 @@ def simulate(scenario):
         return io.BytesIO(b"PhageStudio EScreen 1.91\0" if scenario != "model" else b"other")
 
     def card(path, flags):
+        nonlocal waited, opened
+        assert not opened
+        opened = True
+        waited = False
         assert path == "/dev/dri/card0" and flags == os.O_RDONLY | os.O_CLOEXEC
-        return fd
+        return os.dup(fd)
 
     fcntl.ioctl, builtins.open, os.open = ioctl, model, card
-    exec(code, {"__name__": "__main__"})
+    try:
+        exec(code, {"__name__": "__main__"})
+    finally:
+        assert not handles
+        if scenario == "model":
+            assert not opened
+        else:
+            assert opened and dropped
 
 
 if __name__ == "__main__":

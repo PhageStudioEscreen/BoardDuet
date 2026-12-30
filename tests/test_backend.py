@@ -136,7 +136,7 @@ class Integration(unittest.TestCase):
         data.write_bytes(b"abc")
         info = {"build": "build1", "images": {"boot": {"file": "boot.img", "size": 3, "sha256": digest(data)}}}
         (build / "manifest.json").write_text(json.dumps(info))
-        self.b.configure(dict(agent_propose=True, minutes=10))
+        self.b.configure(dict(agent_propose=True, minutes=1440))
         self.plan(remote=True, build="build1")
         data.write_bytes(b"bcd")
         with self.assertRaisesRegex(Fault, "摘要"):
@@ -289,6 +289,59 @@ class Integration(unittest.TestCase):
         self.assertEqual(result["adb"], [])
         self.assertFalse(self.fake.writes)
 
+    def test_detected_identity_requires_one_online_binding(self):
+        self.fake.model = "PhageStudio EScreen 1.91\x00\r\n"
+        with patch.object(self.b, "run", wraps=self.fake) as calls:
+            for line in ("", "ADB1 offline", "ADB1 unauthorized", "OTHER device", "ADB1 device\nADB1 device"):
+                self.fake.adb = line
+                self.assertNotIn("identity", self.call("devices.list", adb_only=True))
+            self.assertFalse(any("shell" in c.args[0] for c in calls.call_args_list))
+        self.fake.adb = "ADB1 device model:Other_Device"
+        self.assertEqual(self.call("devices.list")["identity"], {"adb":"ADB1", "model":"PhageStudio EScreen 1.91"})
+        self.fake.model = "invalid\noutput"
+        self.assertEqual(self.b.target("adb", update_adb=True), "ADB1")
+        self.assertEqual(self.b.devices["identity"]["model"], "Other Device")
+        self.fake.adb = "ADB1 offline"
+        with self.assertRaises(Fault):
+            self.b.target("adb", update_adb=True)
+        self.assertNotIn("identity", self.b.devices)
+        self.fake.adb = "ADB1 device"
+        self.fake.model = "Test panel"
+        self.assertEqual(self.call("devices.list")["identity"]["model"], "Test panel")
+        self.b.configure(dict(adb="OTHER"))
+        self.assertNotIn("identity", self.call("doctor")["devices"])
+
+    def test_agent_terms_permanent_revocation_and_expiry(self):
+        for minutes in (True, None, -1, 1, 30, 120, 480, 1441, "1440"):
+            with self.assertRaises(Fault):
+                self.b.configure(dict(agent_mode="full", minutes=minutes))
+        with self.assertRaises(Fault):
+            self.b.configure(dict(minutes=0))
+        for days in (1, 7, 30, 365):
+            cfg = self.b.configure(dict(agent_mode="full", minutes=days * 1440))
+            self.assertAlmostEqual(cfg["expires"], time.time() + days * 86400, delta=2)
+            self.assertTrue(self.b.status()["control"])
+            with patch("time.time", return_value=cfg["expires"]):
+                self.assertFalse(self.b.status()["control"] or self.b.can_stage())
+        cfg = self.b.configure(dict(agent_mode="full", minutes=0))
+        self.assertIsNone(cfg["expires"])
+        self.b.journal.db.close()
+        self.b = Backend(self.root, self.fake)
+        with patch("time.time", return_value=time.time() + 10*365*86400):
+            self.assertTrue(self.b.status()["control"] and self.b.can_stage())
+        self.b.configure(dict(agent_mode="read", minutes=0))
+        self.assertEqual(self.b.cfg["expires"], 0)
+        self.assertFalse(self.b.status()["control"] or self.b.can_stage())
+        self.b.configure(dict(agent_propose=True, minutes=0))
+        self.assertTrue(self.b.can_stage())
+        plan = self.proposal("permanent-test")
+        self.assertAlmostEqual(self.b.pending[plan["plan"]]["expires"], time.time()+900, delta=3)
+        self.b.configure(dict(adb="OTHER"))
+        self.assertFalse(self.b.can_stage() or self.b.pending)
+        self.b.configure(dict(agent_mode="ask", minutes=0))
+        self.b.clear_access()
+        self.assertFalse(self.b.can_stage() or self.b.status()["agent_ask"])
+
     def test_first_run_binding_requires_fresh_and_unique_confirmation(self):
         self.b.cfg.update(adb="", agent_propose=True, expires=time.time()+60)
         params = dict(target="ADB1", confirm="ADB1")
@@ -345,8 +398,8 @@ class Integration(unittest.TestCase):
             self.assertEqual(error.exception.code, code)
         self.fake.ld = FakeTools().ld
         with self.assertRaises(Fault):
-            self.b.configure({"agent_parts": ["uboot"], "minutes": 5})
-        self.b.configure(dict(agent_propose=True, minutes=10))
+            self.b.configure({"agent_parts": ["uboot"], "minutes": 1440})
+        self.b.configure(dict(agent_propose=True, minutes=1440))
         sha = self.b.storage.commit(self._temp(b"loader"))["artifact_id"]
         plan = self.plan("rockusb", ["loader"], remote=True, images={"loader": sha})
         self.assertEqual(plan["risks"], ["loader"])
@@ -415,7 +468,7 @@ class Integration(unittest.TestCase):
 
     def test_permission_and_corrupt_snapshot(self):
         sha = self.b.storage.commit(self._temp(b"b"))["artifact_id"]
-        self.b.configure(dict(agent_propose=True, minutes=10))
+        self.b.configure(dict(agent_propose=True, minutes=1440))
         p = self.plan(remote=True, images={"boot": sha})
         with self.assertRaisesRegex(Fault, "Web"):
             self.submit(p, remote=True)
@@ -456,7 +509,7 @@ class Integration(unittest.TestCase):
         self.finish()
         self.assertIsNotNone(process.poll())
         self.assertIsNone(self.b.console)
-        self.b.configure({"agent_control": True, "minutes": 1})
+        self.b.configure({"agent_control": True, "minutes": 1440})
         self.call("adb.console.open", True, target="ADB1")
         self.b.configure({"agent_control": False})
         self.assertIsNone(self.b.console)
@@ -574,7 +627,7 @@ class Integration(unittest.TestCase):
         self.assertFalse(self.fake.writes)
 
     def test_remote_approval_preserves_request_id(self):
-        self.b.configure(dict(agent_propose=True, minutes=10))
+        self.b.configure(dict(agent_propose=True, minutes=1440))
         sha = self.b.storage.commit(self._temp(b"boot"))["artifact_id"]
         plan = self.plan(remote=True, images={"boot": sha})
         with self.assertRaises(Fault):
@@ -602,8 +655,8 @@ class Integration(unittest.TestCase):
                 self.call(action, remote=True, size=12)
         for extra in (dict(agent_control=True), dict(agent_parts=["boot"]), dict(agent_control="false")):
             with self.assertRaises(Fault):
-                self.b.configure(dict(agent_propose=True, minutes=5, **extra))
-        self.b.configure(dict(agent_propose=True, minutes=5))
+                self.b.configure(dict(agent_propose=True, minutes=1440, **extra))
+        self.b.configure(dict(agent_propose=True, minutes=1440))
         info = self.call("doctor", remote=True)
         self.assertTrue(info["agent_propose"])
         self.assertFalse(info["control"] or info["agent_parts"])
@@ -626,7 +679,7 @@ class Integration(unittest.TestCase):
         self.assertFalse(self.fake.writes)
 
     def test_request_is_bound_to_plan_and_submitter(self):
-        self.b.configure(dict(agent_propose=True, minutes=2))
+        self.b.configure(dict(agent_propose=True, minutes=1440))
         p = self.proposal("unique")
         other = self.proposal("other")
         self.assertEqual(self.call("flash.request", remote=True, **p)["state"], "pending")
@@ -655,10 +708,10 @@ class Integration(unittest.TestCase):
         self.assertFalse(self.fake.writes)
 
     def test_expired_and_interrupted_proposals_never_resume(self):
-        self.b.configure(dict(agent_propose=True, minutes=1))
+        self.b.configure(dict(agent_propose=True, minutes=1440))
         p = self.proposal("timeout")
         self.call("artifact.browser", remote=True, size=42)
-        with patch("time.time", return_value=time.time() + 62):
+        with patch("time.time", return_value=time.time() + 86401):
             self.assertEqual(self.call("job.find", remote=True, **p)["state"], "expired")
             self.assertFalse(self.b.storage.uploads)
             with self.assertRaises(Fault):
@@ -670,7 +723,7 @@ class Integration(unittest.TestCase):
         self.assertFalse(self.b.pending or self.b.journal.recent() or self.fake.writes)
 
     def test_explicit_request_never_auto_runs_even_with_allowlist(self):
-        self.b.configure(dict(agent_parts=["boot"], minutes=5))
+        self.b.configure(dict(agent_parts=["boot"], minutes=1440))
         p = self.proposal("manual", purpose="仅供接板人查看")
         with self.assertRaisesRegex(Fault, "Web"):
             self.call("flash.run", remote=True, **p)
@@ -685,7 +738,7 @@ class Integration(unittest.TestCase):
         self.assertEqual(len(self.fake.writes), 1)
 
     def test_approval_and_withdrawal_have_a_single_winner(self):
-        self.b.configure(dict(agent_propose=True, minutes=5))
+        self.b.configure(dict(agent_propose=True, minutes=1440))
         p = self.proposal("simultaneous")
         start = threading.Barrier(2)
 
@@ -709,7 +762,7 @@ class Integration(unittest.TestCase):
         self.assertFalse(self.b.pending)
 
     def test_rebinding_drops_proposal_access_and_invalidates_receipt(self):
-        self.b.configure(dict(agent_propose=True, minutes=5))
+        self.b.configure(dict(agent_propose=True, minutes=1440))
         p = self.proposal("rebind")
         self.b.configure(dict(adb="OTHER"))
         self.assertFalse(self.b.cfg["agent_propose"] or self.b.cfg["expires"])
@@ -770,7 +823,7 @@ class Integration(unittest.TestCase):
     def test_cli_proposal_round_trip(self):
         profile = self.root / "client.json"
         pairing.pair(self.root, profile, 18766)
-        self.b.configure(dict(agent_propose=True, minutes=5))
+        self.b.configure(dict(agent_propose=True, minutes=1440))
         with Listener(self.b, 0, remote=True) as server:
             threading.Thread(target=server.serve_forever, daemon=True).start()
             try:

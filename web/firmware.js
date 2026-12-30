@@ -270,7 +270,7 @@ const firmwarePanel=(()=>{
     $("previewTitle").textContent=plan.requested_id?"核对远程更新方案":requestOnly?"提交方案给接板人":"确认烧录计划";
     const area=$("summary");
     area.replaceChildren(el("h3",boardLabel(plan.board)+" · "+plan.mode+" · "+plan.target));
-    if(plan.profile)area.append(el("p","预期机型："+(plan.profile==="PGS escreen 191"?modelName:plan.profile)+"，请核对实物。"));
+    if(plan.profile)area.append(el("p","预期机型："+plan.profile+"，请核对实物。"));
     if(station)area.prepend(el("strong","接板端："+$("station").selectedOptions[0].textContent));
     if(plan.remote||plan.purpose){
       const note=el("div","","proposalNote");
@@ -346,7 +346,7 @@ const firmwarePanel=(()=>{
   decision("run",async()=>{
     const plan=activePlan.plan_id;
     const params={plan,request_id:activePlan.requested_id||"web-"+plan};
-    if(requestOnly&&!state.approvals)throw new Error("接板端不支持新版审批，请先更新接板端工作台。");
+    if(requestOnly&&!state.approvals)throw new Error("接板电脑不支持提交审批，请检查工作台版本。");
     // A dropped reply is not proof of failure. Persist only the lookup keys,
     // never the confirmation or an instruction to retry a write.
     rememberSubmission(params);

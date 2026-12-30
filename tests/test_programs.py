@@ -19,8 +19,8 @@ from tests.fixtures import SSHFixture, listener
 from tests.test_station_cli import cli
 
 
-def request(board, scope="read"):
-    return dict(board=board, user="builder", uid=20001, scope=scope, minutes=10)
+def request(board, scope="read", *, uid=20001):
+    return dict(board=board, user="builder" if uid == 20001 else "other", uid=uid, scope=scope, minutes=1440)
 
 
 def enroll(service):
@@ -38,8 +38,8 @@ class Grants(unittest.TestCase):
                           agent_control=True, expires=time.time()+3600, agent_parts=["boot"])
         self.grants = self.b.programs
 
-    def issue(self, scope="read", *, approve=True, parent=None):
-        grant = self.grants.open(request("test", scope), "compiler", parent)
+    def issue(self, scope="read", *, approve=True, parent=None, uid=20001):
+        grant = self.grants.open(request("test", scope, uid=uid), "compiler", parent)
         key = grant["info"]["id"]
         if approve:
             self.manage(key, "approve")
@@ -76,6 +76,49 @@ class Grants(unittest.TestCase):
         with self.assertRaises(Fault):
             self.call(auth, "doctor", parent=parent)
         self.assertFalse(self.grants.grants)
+
+    def test_program_terms_and_permanent_child_deadlines(self):
+        for minutes in (True, False, -1, None, "1440", 1.5, 1, 30, 60, 61, 120, 480, 525601):
+            with self.subTest(minutes=minutes), self.assertRaises(Fault):
+                self.grants.open(dict(request("test"), minutes=minutes), "compiler")
+        for days in (1, 7, 30, 365):
+            before = time.time()
+            info = self.grants.open(dict(request("test"), minutes=days*1440), "compiler")["info"]
+            self.assertAlmostEqual(info["expires"], before+days*86400, delta=2)
+            self.manage(info["id"], "revoke")
+        self.assertFalse(self.grants.saved.path.exists())
+        args = request("test", "ask")
+        del args["minutes"]
+        issued = self.grants.open(args, "compiler")
+        auth = dict(id=issued["info"]["id"], ticket=issued["ticket"])
+        self.assertFalse(self.grants.saved.path.exists())
+        self.manage(auth["id"], "approve")
+        now = time.time()
+        with patch("time.time", return_value=now+20*365*86400):
+            self.assertIsNone(self.call(auth, "doctor")["program"]["expires"])
+        grant = self.grants.grants[auth["id"]]
+        device = FakeDeployment()
+        with patch("boardduet.deployment.exchange", side_effect=device):
+            self.call(auth, "deploy.submit", request_id="deploy", pick=device.pick)
+        self.call(auth, "transfer.request", request_id="file", direction="pull", path="/tmp/boardduet/a", limit=32)
+        self.call(auth, "screen.request", request_id="shot")
+        review = self.grants.review_command("adb.version", {}, "user", grant)
+        self.assertAlmostEqual(review.row["expires"], now+40, delta=2)
+        for kind, seconds in (("screen", 120), ("deployment", 300), ("file", 300)):
+            self.assertAlmostEqual(grant[kind].row["expires"], now+seconds, delta=2)
+        self.manage(auth["id"], "revoke")
+        self.assertTrue(review.event.is_set())
+        self.assertFalse(self.grants.saved.path.exists())
+        self.assertFalse(device.applied or self.tools.writes)
+
+    def test_permanent_proposal_does_not_extend_flash_deadline(self):
+        issued = self.grants.open(dict(request("test", "propose"), minutes=0), "compiler")
+        auth = dict(id=issued["info"]["id"], ticket=issued["ticket"])
+        self.manage(auth["id"], "approve")
+        plan = self.prepare(auth)
+        self.assertAlmostEqual(self.b.pending[plan["plan"]]["expires"], time.time()+900, delta=3)
+        self.manage(auth["id"], "revoke")
+        self.assertFalse(self.b.pending)
 
     def test_no_inherited_control_impersonation_or_preapproval_history(self):
         self.b.journal.add("serial", "old secret")
@@ -137,13 +180,15 @@ class Grants(unittest.TestCase):
         self.call(auth, "artifact.chunk", upload=upload, data="aW1n", offset=0)
         self.assertEqual(self.call(auth, "artifact.finish", upload=upload)["artifact_id"], sha)
         params = dict(mode="rockusb", parts=["boot"], images={"boot": sha})
-        for other, session in [(auth, "other"), (self.issue("propose"), "cli")]:
+        separate = self.issue("propose", uid=20002)
+        for other, session in [(auth, "other"), (separate, "cli")]:
             with self.assertRaises(Fault):
                 self.call(other, "flash.plan", session=session, **params)
             with self.assertRaises(Fault):
                 self.call(other, "artifact.read", session=session, artifact_id=sha, offset=0)
         with self.assertRaises(Fault):
             self.call(auth, "flash.plan", build="server", **params)
+        self.manage(separate["id"], "revoke")
         plan = self.call(auth, "flash.plan", **params)
         request_id = plan["plan_id"] + "-one"
         submit = dict(plan=plan["plan_id"], request_id=request_id)
@@ -229,6 +274,7 @@ class Grants(unittest.TestCase):
             auth = self.issue("ask")
             with patch("boardduet.access.REVIEW_SECONDS", .05), self.assertRaisesRegex(Fault, "超时"):
                 self.call(auth, "adb.version")
+            self.manage(auth["id"], "revoke")
             for abort in ("revoke", "rebind"):
                 auth = self.issue("ask")
                 task = pool.submit(self.call, auth, "adb.version")
@@ -245,7 +291,7 @@ class Grants(unittest.TestCase):
             adb.assert_not_called()
 
     def test_independent_agent_ask_is_not_an_interactive_lease(self):
-        self.b.configure(dict(agent_mode="ask", board="test", minutes=5))
+        self.b.configure(dict(agent_mode="ask", board="test", minutes=1440))
         self.assertTrue(self.b.status(remote=True)["agent_ask"])
         with self.assertRaises(Fault):
             self.b.dispatch("adb.console.open", dict(board="test", target="ADB1"), remote=True)
@@ -267,7 +313,7 @@ class Grants(unittest.TestCase):
                 future.result(2)
             with self.assertRaises(Fault):
                 self.b.dispatch("serial.send", command, remote=True)
-            self.b.configure(dict(agent_mode="full", minutes=10))
+            self.b.configure(dict(agent_mode="full", minutes=1440))
             self.b.dispatch("serial.send", command, remote=True)
             self.assertEqual(serial.call_count, 2)
             self.assertFalse(self.grants.command_summary())
@@ -435,6 +481,8 @@ class Broker(unittest.TestCase):
         result = cli(self.b.state, "program", "request", "--station", "local", "--board", "test",
                      "--user", "builder")["result"]
         self.assertEqual(result["scope"], "full")
+        self.assertEqual(result["minutes"], 0)
+        self.assertIsNone(result["expires"])
         program = ProgramClient(result["handle"], "test")
         with self.assertRaises(ReplyError) as error:
             program.call("adb.version")

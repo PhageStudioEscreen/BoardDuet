@@ -1,9 +1,12 @@
 """Optional Playwright smoke test. No real SSH account, serial port or board required."""
 import asyncio
+import base64
+import contextlib
 import json
 import os
 import secrets
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -55,7 +58,7 @@ class Browser(SSHFixture):
                 await self.open_workstation(page, service)
                 self.assertFalse(await page.is_visible("#programAlert"))
                 issued = self.b.programs.open(dict(board=self.b.cfg["board"], user="builder", uid=20001,
-                                                   scope="version", minutes=15), "test-compiler")
+                                                   scope="version", minutes=1440), "test-compiler")
                 await page.click("#programAlert")
                 rows = page.locator("#programRows")
                 self.assertIn("uname -r", await rows.inner_text())
@@ -77,6 +80,15 @@ class Browser(SSHFixture):
                     atomic_json(self.b.state / "local.json", dict(port=service.server_port, token=service.secret))
                     await page.click("#programApply summary")
                     self.assertEqual(await page.input_value("#programScope"), "full")
+                    terms = page.locator('#programTerm input[type="radio"]')
+                    self.assertEqual(await terms.evaluate_all("items=>items.map(el=>el.value)"),
+                                     ["1440", "10080", "43200", "525600", "0"])
+                    self.assertTrue(await terms.last.is_checked())
+                    for index, days in enumerate((1, 7, 30, 365)):
+                        await terms.nth(index).check()
+                        self.assertEqual(await page.locator("#programTerm input:checked").count(), 1)
+                        self.assertIn(f"{days} 天", await page.inner_text("#programTermHint"))
+                    self.assertTrue(await page.locator("#programTerm").evaluate("el=>el.scrollWidth<=el.clientWidth"))
                     self.assertEqual(await page.input_value("#programTarget"), "")
                     await page.select_option("#programTarget", "local")
                     await page.fill("#programUser", "builder")
@@ -85,6 +97,8 @@ class Browser(SSHFixture):
                         await page.wait_for_selector("#programResult")
                     info = self.b.programs.summary()[0]
                     self.assertEqual(info["status"], "pending")
+                    self.assertEqual(info["minutes"], 525600)
+                    self.assertIn("一年", await rows.inner_text())
                     self.assertIn(info["id"], await page.inner_text("#programArgs"))
                     self.assertNotIn(service.secret, await page.content())
                     self.assertTrue(await page.locator("#programDialog").evaluate("el => el.scrollWidth <= el.clientWidth"))
@@ -127,6 +141,8 @@ class Browser(SSHFixture):
                 await page.click("#programSubmit")
                 rows = page.locator("#programRows")
                 await rows.get_by_text("允许完全接管", exact=True).wait_for()
+                self.assertIn("永久", await rows.inner_text())
+                self.assertNotIn("1970", await rows.inner_text())
                 await rows.get_by_text("改为每次询问并批准", exact=True).click()
                 await rows.get_by_text("切换为完全接管", exact=True).wait_for()
                 grant, = self.b.programs.summary()
@@ -237,6 +253,412 @@ class Browser(SSHFixture):
                 self.assertFalse(errors)
             await browser.close()
 
+    async def test_live_handover_keeps_canvas_and_replaces_only_with_fresh_pixels(self):
+        from boardduet.mirror import IDLE, WAITING
+        self.b.run = FakeTools()
+        self.b.cfg.update(adb="ADB1")
+        opened, actions, errors = [], [], []
+        first = (960, 3, b"\0\0\xff\0"*(240*536))
+        second = (480, 5, b"\xe0\x07"*(240*536))
+        current = first
+
+        @contextlib.contextmanager
+        def mirror(tool, target):
+            opened.append(target)
+            def read(action):
+                if action not in (None, IDLE):
+                    actions.append(action)
+                time.sleep(.04)
+                return current
+            yield read
+
+        async with async_playwright() as pw:
+            browser = await getattr(pw, os.getenv("RK_BROWSER", "chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            with listener(self.b) as service:
+                service.mirror_source = mirror
+                page = await browser.new_page(viewport={"width": 1200, "height": 800})
+                page.set_default_timeout(8000)
+                page.on("pageerror", lambda exc: errors.append(str(exc)))
+                await self.open_workstation(page, service)
+                await page.wait_for_selector("#mirror.receiving")
+                await page.click("#mirrorExpand")
+                await page.click("#mirrorFrame")
+                await page.wait_for_selector("#mirror.controlling")
+                canvas = page.locator("#mirrorFrame")
+                async def pixel():
+                    return await canvas.evaluate("c=>Array.from(c.getContext('2d').getImageData(0,0,1,1).data)")
+                self.assertEqual(await pixel(), [255,0,0,255])
+                current = (0, WAITING, b"")
+                await page.wait_for_selector("#mirrorDialog[open] #mirror.waiting")
+                self.assertEqual(await pixel(), [255,0,0,255])
+                self.assertTrue(await page.is_disabled("#mirrorSave"))
+                self.assertFalse(await page.is_visible("#mirror.controlling"))
+                await page.keyboard.press("Enter")
+                await page.wait_for_timeout(2100)
+                # WebKit reports transparent black for a cleared canvas.
+                self.assertEqual((await pixel())[:3], [0,0,0])
+                current = second
+                await page.wait_for_selector("#mirrorDialog[open] #mirror.receiving")
+                self.assertEqual(await pixel(), [0,255,0,255])
+                self.assertTrue(await page.is_enabled("#mirrorSave"))
+                self.assertFalse(await page.is_visible("#mirror.controlling"))
+                self.assertEqual(opened, ["ADB1"])
+                await page.evaluate("""() => {
+                    Object.defineProperty(document, 'hidden', {configurable:true, value:true});
+                    document.dispatchEvent(new Event('visibilitychange'));
+                }""")
+                await page.wait_for_timeout(250)
+                self.assertFalse(self.b.mirror_lock.locked())
+                self.assertTrue(await page.is_visible("#mirrorDialog[open]"))
+                await page.evaluate("""() => {
+                    delete document.hidden;
+                    document.dispatchEvent(new Event('visibilitychange'));
+                }""")
+                await page.wait_for_selector("#mirrorDialog[open] #mirror.receiving")
+                self.assertEqual(opened, ["ADB1", "ADB1"])
+                self.assertFalse(actions or errors, (actions, errors))
+            await browser.close()
+
+    async def test_model_tracks_only_the_connected_board(self):
+        self.b.run = fake = FakeTools()
+        self.b.cfg.update(adb="ADB1")
+        fake.model = "PhageStudio EScreen 1.91\0"
+        async with async_playwright() as pw:
+            browser = await getattr(pw, os.getenv("RK_BROWSER", "chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            with listener(self.b) as service:
+                page = await browser.new_page()
+                page.set_default_timeout(8000)
+                await self.open_workstation(page, service, professional=True)
+                await page.wait_for_selector('#board:has-text("ESCREEN")')
+                self.assertEqual(await page.inner_text("#board"), "ESCREEN 1.91‘")
+                self.assertEqual(await page.text_content("#modelName"), "PhageStudio EScreen 1.91")
+                for state, expected in (("offline", "未连接设备"), ("unauthorized", "未连接设备"),
+                                        ("device", "Test Panel 2.1")):
+                    fake.adb = "ADB1 " + state
+                    fake.model = "Test Panel 2.1"
+                    await page.evaluate("detect(true)")
+                    self.assertEqual(await page.inner_text("#board"), expected)
+                    self.assertEqual(await page.title(), "BoardDuet · " + expected)
+                self.assertEqual(self.b.cfg["board"], "escreen-191")
+            await browser.close()
+
+    async def test_live_jpeg_presets_without_reconnecting(self):
+        from boardduet.mirror import JPEG, UNCHANGED, IDLE
+        self.b.run = FakeTools()
+        self.b.cfg.update(adb="ADB1")
+        opened, changes, errors = [], [], []
+
+        @contextlib.contextmanager
+        def source(tool, target):
+            opened.append(target)
+            quality = 65
+
+            def read(action):
+                nonlocal quality
+                time.sleep(.04)
+                if action == IDLE:
+                    return quality, JPEG | UNCHANGED | 1, b""
+                if action is not None:
+                    self.assertTrue(action.startswith(b"- 0 0 "))
+                    quality = int(action.split()[3])
+                    changes.append((quality, int(action.split()[4])))
+                    return quality, JPEG | 1, frames[quality]
+                return quality, JPEG | 1, frames[quality], {"name":"测试应用", "version":"0.7.0", "author":"Alice"}
+            yield read
+
+        async with async_playwright() as pw:
+            browser = await getattr(pw, os.getenv("RK_BROWSER", "chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            with listener(self.b) as service:
+                service.mirror_source = source
+                page = await browser.new_page(viewport={"width": 1280, "height": 800})
+                page.set_default_timeout(8000)
+                page.on("pageerror", lambda exc: errors.append(str(exc)))
+                # A distinct color tag per preset proves that the new image was
+                # decoded rather than merely changing the button's appearance.
+                frames = {}
+                for q, color in ((85, "red"), (95, "lime"), (65, "blue")):
+                    data = await page.evaluate("""([q, color]) => {
+                        const c = document.createElement('canvas');
+                        c.width=536; c.height=240;
+                        const ctx=c.getContext('2d');
+                        ctx.fillStyle=color; ctx.fillRect(0,0,100,40);
+                        return c.toDataURL('image/jpeg', q/100).split(',')[1];
+                    }""", [q, color])
+                    frames[q] = base64.b64decode(data)
+                await self.open_workstation(page, service)
+                await page.wait_for_selector("#mirror.receiving")
+                check = """channel => document.querySelector('#mirrorFrame').getContext('2d')
+                             .getImageData(10,10,1,1).data[channel]>240"""
+                await page.wait_for_function(check, arg=2)
+                self.assertEqual(await page.inner_text("#mirrorApp"), "测试应用")
+                self.assertIn("0.7.0", await page.inner_text("#mirrorVersion"))
+                self.assertIn("Alice", await page.inner_text("#mirrorAuthor"))
+                self.assertTrue(await page.is_hidden("#mirrorQuality"))
+                await page.click("#mirrorSettings")
+                self.assertTrue(await page.get_by_role("radio", name="流畅").is_checked())
+                self.assertTrue(await page.get_by_role("radio", name="30", exact=True).is_checked())
+                await page.get_by_role("radio", name="原画").check()
+                await page.wait_for_function(check, arg=1)
+                for label, fps in (("自动", 0), ("45", 45), ("60", 60)):
+                    await page.get_by_role("radio", name=label, exact=True).check()
+                    for _ in range(20):
+                        if changes and changes[-1] == (95, fps):
+                            break
+                        await page.wait_for_timeout(40)
+                    self.assertEqual(changes[-1], (95, fps))
+                await page.click("#mirrorDefaults")
+                await page.wait_for_function(check, arg=2)
+                self.assertEqual(changes[-1], (65, 30))
+                await page.keyboard.press("Escape")
+                await page.click("#mirrorExpand")
+                await page.click("#mirrorSettings")
+                await page.get_by_role("radio", name="高清").check()
+                await page.wait_for_function(check, arg=0)
+                await page.get_by_role("radio", name="45", exact=True).check()
+                await page.get_by_role("button", name="完成", exact=True).click()
+                await page.click("#mirrorExpand")
+                await page.wait_for_selector("#deviceHome #mirrorSettings")
+                layout = """el => {
+                    const {top,left}=el.getBoundingClientRect();
+                    return [...el.children].map(item=>{
+                        const r=item.getBoundingClientRect();
+                        return [r.x-left,r.y-top,r.width,r.height];
+                    });
+                }"""
+                footer = page.locator(".mirrorFoot")
+                for width in (1440, 1024, 800, 390, 320):
+                    await page.set_viewport_size({"width":width, "height":900})
+                    self.assertEqual(await page.evaluate("document.body.scrollWidth"), width)
+                    self.assertTrue(await page.is_visible("#mirrorSettings"))
+                    before = await footer.evaluate(layout)
+                    await page.click("#mirrorFrame")
+                    await page.wait_for_selector("#mirror.controlling")
+                    self.assertEqual(before, await footer.evaluate(layout))
+                    self.assertTrue(await footer.evaluate(
+                        "el=>el.scrollWidth<=el.clientWidth && el.scrollHeight<=el.clientHeight"))
+                    await page.locator("#mirrorFrame").blur()
+                self.assertEqual(opened, ["ADB1"])
+                await page.click("#mirrorPause")
+                await page.wait_for_timeout(200)
+                await page.click("#mirrorPause")
+                await page.wait_for_function(check, arg=0)
+                self.assertEqual(changes[-1], (85, 45))
+                self.assertFalse(errors, errors)
+            await browser.close()
+
+    async def test_live_home_local_frames_inputs_and_pause(self):
+        self.b.run = FakeTools()
+        self.b.cfg.update(adb="ADB1")
+        actions, errors = [], []
+        payload = bytearray(1024*536)
+        for x,y,color in ((0,0,b"\0\0\xff\0"), (535,0,b"\0\xff\0\0"),
+                          (535,239,b"\xff\0\0\0"), (0,239,b"\xff\xff\xff\0")):
+            pos = x*1024+(239-y)*4
+            payload[pos:pos+4] = color
+        @contextlib.contextmanager
+        def mirror(tool,target):
+            def read(command):
+                if command and command!=b"- 0 0\n":
+                    actions.append(command)
+                time.sleep(.04)
+                return 1024, 3, payload
+            yield read
+
+        async with async_playwright() as pw:
+            engine = getattr(pw, os.getenv("RK_BROWSER","chromium"))
+            browser = await engine.launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            with listener(self.b) as service:
+                service.mirror_source = mirror
+                page = await browser.new_page(viewport={"width":1280,"height":860})
+                page.on("pageerror",lambda e: errors.append(str(e)))
+                page.set_default_timeout(8000)
+                await self.open_workstation(page,service)
+                await page.wait_for_selector("#mirror.receiving")
+                self.assertFalse(await page.is_visible("#keyboardArt"))
+                pixels = await page.locator("#mirrorFrame").evaluate("""c=>[[0,0],[535,0],[535,239],[0,239]]
+                    .map(([x,y])=>Array.from(c.getContext('2d').getImageData(x,y,1,1).data))""")
+                self.assertEqual(pixels,[[255,0,0,255],[0,255,0,255],[0,0,255,255],[255,255,255,255]])
+                async with page.expect_download() as download:
+                    await page.click("#mirrorSave")
+                saved = (await (await download.value).path()).read_bytes()
+                self.assertEqual(saved[16:24],b"\x00\x00\x02\x18\x00\x00\x00\xf0")
+                self.assertEqual(await page.locator("#mirrorRate, #mirrorProfile").count(), 0)
+                for width in (1440,1024,800,768,390,320):
+                    await page.set_viewport_size({"width":width,"height":900})
+                    self.assertEqual(await page.evaluate("document.body.scrollWidth"),width)
+                    box = await page.locator("#mirrorFrame").bounding_box()
+                    self.assertAlmostEqual(box["width"]/box["height"],536/240,delta=.02)
+                await page.set_viewport_size({"width":1280,"height":860})
+                await page.keyboard.press("Enter")
+                await page.wait_for_timeout(100)
+                self.assertFalse(actions)
+                await page.click("#mirrorExpand")
+                await page.wait_for_selector("#mirrorDialog[open] #mirrorFrame")
+                await page.click("#mirrorFrame")
+                await page.keyboard.press("ArrowRight")
+                await page.keyboard.press("a")
+                await page.keyboard.press("Control+c")
+                await page.wait_for_timeout(200)
+                self.assertEqual(actions,[b"ArrowRight 0 0\n"])
+                box = await page.locator("#mirrorFrame").bounding_box()
+                await page.mouse.move(box["x"]+50,box["y"]+50)
+                await page.mouse.move(box["x"]+100,box["y"]+80)
+                await page.mouse.click(box["x"]+100,box["y"]+80)
+                await page.wait_for_timeout(200)
+                self.assertEqual(actions, [b"ArrowRight 0 0\n"])
+                await page.click("#mirrorExpand")
+                await page.wait_for_selector("#deviceHome #mirrorFrame")
+                frame = page.locator("#mirrorFrame")
+                before = await frame.evaluate("c=>c.toDataURL()")
+                await page.click("#mirrorPause")
+                await page.wait_for_timeout(250)
+                self.assertFalse(self.b.mirror_lock.locked())
+                self.assertEqual(before, await frame.evaluate("c=>c.toDataURL()"))
+                self.assertTrue(await page.is_hidden("#mirrorMessage"))
+                self.assertTrue(await page.is_enabled("#mirrorSave"))
+                await page.click("#mirrorFrame")
+                await page.keyboard.press("Enter")
+                async with page.expect_download() as paused:
+                    await page.click("#mirrorSave")
+                self.assertEqual(saved, (await (await paused.value).path()).read_bytes())
+                await page.click("#mirrorPause")
+                await page.wait_for_selector("#mirror.receiving")
+                self.assertEqual(actions, [b"ArrowRight 0 0\n"])
+                await page.click("#proTab")
+                await page.wait_for_timeout(250)
+                self.assertFalse(self.b.mirror_lock.locked())
+                self.assertFalse(errors)
+            await browser.close()
+
+    @unittest.skipUnless(sys.platform == "linux" and os.getenv("ESCREEN_TEST_CLI"), "set ESCREEN_TEST_CLI for the PC simulator")
+    async def test_novnc_real_simulator_without_hardware_or_grant(self):
+        root = Path(os.environ["ESCREEN_TEST_CLI"]).resolve(strict=True).parents[1]
+        self.b.run = FakeTools()
+        async with async_playwright() as pw:
+            browser = await getattr(pw, os.getenv("RK_BROWSER", "chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            with listener(self.b) as service:
+                page = await browser.new_page(viewport={"width": 1280, "height": 800})
+                page.set_default_timeout(12000)
+                await self.open_workstation(page, service)
+                await page.click("#tutorial")
+                await page.click("#guideSim")
+                await page.locator("#simFolder").evaluate(
+                    "(el,path)=>{el.value=path;el.dispatchEvent(new Event('input'))}", str(root))
+                await page.wait_for_selector("#simStart:enabled")
+                await page.select_option("#simApp", "focus")
+                await page.click("#simStart")
+                await page.wait_for_selector("#simSave:visible", timeout=620000)
+                canvas = page.locator("#simCanvas canvas")
+                # A connected VNC canvas may still be animating the app logo.
+                # Wait for Focus's mint start button, then check only the clock.
+                await page.wait_for_function("""() => {
+                    const c = document.querySelector('#simCanvas canvas');
+                    if (!c || c.width !== 536) return false;
+                    const [, green, blue] = c.getContext('2d').getImageData(342, 134, 1, 1).data;
+                    return green > 215 && blue > 170;
+                }""")
+                clock = """c => Array.from(c.getContext('2d').getImageData(50, 86, 68, 48).data)
+                    .filter((_, i) => i % 4 === 0).map(r => r > 160 ? 1 : 0).join('')"""
+                before = await canvas.evaluate(clock)
+                await page.click('#simKeys [data-key="65363"]')
+                await page.wait_for_function(
+                    f"""before => {{
+                        const now = ({clock})(document.querySelector('#simCanvas canvas'));
+                        return [...now].filter((v, i) => v !== before[i]).length > 100;
+                    }}""", arg=before)
+                async with page.expect_download() as download:
+                    await page.click("#simSave")
+                saved = (await (await download.value).path()).read_bytes()
+                self.assertEqual(saved[16:24], b"\x00\x00\x02\x18\x00\x00\x00\xf0")
+                await page.click("#simStop")
+                for _ in range(60):
+                    if not service.sim_lock.locked():
+                        break
+                    await page.wait_for_timeout(100)
+                self.assertFalse(service.sim_lock.locked())
+                self.assertFalse(self.b.programs.summary() or self.b.run.writes)
+                await page.click("#simDialog [data-close]")
+            await browser.close()
+
+    async def test_precise_control_unchanged_frame_and_popup(self):
+        self.b.run = FakeTools()
+        self.b.cfg.update(adb="ADB1")
+        actions, errors = [], []
+        @contextlib.contextmanager
+        def mirror(tool, target):
+            def read(command):
+                if command and command != b"- 0 0\n":
+                    actions.append(command.split())
+                time.sleep(.045)
+                return (960, 19, b"\xff"*(960*536)) if command is None else (960, 51, b"")
+            yield read
+        async with async_playwright() as pw:
+            browser = await getattr(pw, os.getenv("RK_BROWSER", "chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            with listener(self.b) as service:
+                service.mirror_source = mirror
+                page = await browser.new_page(viewport={"width": 1350, "height": 850})
+                page.set_default_timeout(9000)
+                page.on("pageerror", lambda error: errors.append(str(error)))
+                await self.open_workstation(page, service)
+                await page.wait_for_selector("#mirror.receiving.precise")
+                self.assertEqual(await page.locator("#mirrorFull,#mirrorControl").count(), 0)
+                box = await page.locator("#mirrorFrame").bounding_box()
+                await page.mouse.click(box["x"]+5, box["y"]+6, button="right")
+                await page.mouse.move(box["x"]+30, box["y"]+20)
+                await page.wait_for_timeout(130)
+                self.assertFalse(actions)
+                self.assertFalse(await page.is_visible("#mirror.controlling"))
+                def positions():
+                    return page.evaluate("""() => {
+                        const base=document.querySelector('#mirror').getBoundingClientRect();
+                        return ['.mirrorGlass','#mirrorFrame','#mirrorApp','#mirrorHelp'].map(selector=>{
+                            const r=document.querySelector(selector).getBoundingClientRect();
+                            return [r.x-base.x,r.y-base.y,r.width,r.height];
+                        });
+                    }""")
+                before = await positions()
+                await page.mouse.move(box["x"]+2, box["y"]+2)
+                await page.mouse.down()
+                await page.wait_for_selector("#mirror.controlling")
+                self.assertEqual(await positions(), before)
+                self.assertIn("linear-gradient", await page.locator(".mirrorGlass").evaluate(
+                    "e=>getComputedStyle(e).backgroundImage"))
+                await page.wait_for_timeout(300)
+                await page.mouse.move(box["x"]+box["width"]+15, box["y"]+box["height"]+20)
+                await page.wait_for_timeout(130)
+                await page.mouse.up()
+                await page.wait_for_timeout(160)
+                self.assertEqual(actions[0][0], b"Down")
+                self.assertTrue(any(a[0] == b"Hold" for a in actions))
+                self.assertIn([b"Move", b"535", b"239"], actions)
+                self.assertEqual(actions[-1], [b"Up", b"535", b"239"])
+                count = len(actions)
+                await page.mouse.move(box["x"]+20, box["y"]+10)
+                await page.mouse.wheel(0, 30)
+                await page.wait_for_timeout(120)
+                self.assertEqual(len(actions), count)
+                await page.keyboard.press("ArrowRight")
+                await page.wait_for_timeout(120)
+                self.assertEqual(actions[-1], [b"ArrowRight", b"0", b"0"])
+                await page.mouse.move(box["x"]+10, box["y"]+15)
+                await page.mouse.down()
+                await page.wait_for_timeout(120)
+                await page.evaluate("document.activeElement.blur()")
+                await page.mouse.up()
+                await page.wait_for_timeout(210)
+                self.assertEqual(actions[-1][0], b"Cancel")
+                self.assertEqual(await page.locator("#mirrorRate, #mirrorProfile").count(), 0)
+                async with page.expect_popup() as popup:
+                    await page.click("#mirrorPop")
+                detached = await popup.value
+                await detached.wait_for_selector("#mirrorFrame")
+                self.assertNotIn("?", detached.url)
+                await detached.click("#mirrorPop")
+                await page.wait_for_selector("#deviceHome #mirrorFrame")
+                self.assertFalse(await page.is_visible("#mirror.controlling"))
+                self.assertFalse(errors)
+            await browser.close()
+
     async def test_home_goals_shortcuts_and_view_preference(self):
         self.b.run = fake = FakeTools()
         self.b.cfg.update(adb="ADB1", source=str(self.home))
@@ -262,6 +684,15 @@ class Browser(SSHFixture):
                     self.assertEqual(await page.input_value("#handoffGoal"), goal)
                     self.assertNotIn("ADB1", await page.input_value("#handoffText"))
                     await page.keyboard.press("Escape")
+                await page.click("#journey button:nth-child(4)")
+                self.assertIn("已安装", await page.inner_text("#guideList"))
+                await page.click("#guideNext")
+                await page.click("#simOpen")
+                self.assertIn("在开发电脑上预览应用", await page.inner_text("#simSetup"))
+                await page.click("#simPick")
+                await page.wait_for_selector("#chooseFolder:enabled")
+                await page.keyboard.press("Escape")
+                await page.keyboard.press("Escape")
                 for width in (1440, 1280, 1024, 900, 768, 701, 620, 390, 320):
                     await page.set_viewport_size({"width": width, "height": 780})
                     self.assertEqual(await page.evaluate("document.body.scrollWidth"), width)
@@ -276,8 +707,9 @@ class Browser(SSHFixture):
                 self.assertFalse(set(actions) & {"devices.list", "adb.console.open", "serial.open", "flash.scan",
                                                  "firmware.scan", "station.connect", "link.pair", "config.set"})
                 await page.click("#stepAction")
-                await page.wait_for_selector('#stepTitle:has-text("已检测到")')
+                await page.wait_for_selector('#journey button:nth-child(2)[aria-current="step"]')
                 self.assertIn("上次检测", await page.inner_text("#scanStamp"))
+                await page.click("#shortcutsHeading")
                 await page.click("#quickLogs")
                 await page.wait_for_selector("#query:focus")
                 await page.click("#toggleLogs")
@@ -298,6 +730,7 @@ class Browser(SSHFixture):
                 await page.click("#serialTab")
                 await page.click("#homeTab")
                 self.b.journal.add("serial", "CAPTURED_AT_HOME")
+                await page.click("#shortcutsHeading")
                 await page.click("#quickTerminal")
                 await page.locator("#serialTerminal").get_by_text("CAPTURED_AT_HOME", exact=False).first.wait_for()
                 await page.click("#homeTab")
@@ -308,7 +741,7 @@ class Browser(SSHFixture):
 
     def submit_proposal(self, request):
         self.b.cfg["rockusb"] = "123"
-        self.b.configure(dict(agent_propose=True, minutes=5))
+        self.b.configure(dict(agent_propose=True, minutes=1440))
         path = self.b.storage.temp()
         path.write_bytes(b"kernel")
         sha = self.b.storage.commit(path)["artifact_id"]
@@ -333,6 +766,7 @@ class Browser(SSHFixture):
                 self.assertFalse(await page.is_visible("#homeGoals"))
                 await page.click("#inboxMode")
                 await page.click('[data-goal="develop"]')
+                await page.click("#handoffDetails summary")
                 await page.fill("#handoffText", "保留中的需求")
                 self.b.notices.publish("qa", dict(text="第二条提示"))
                 await page.wait_for_selector("#inboxMode.unread", state="attached")
@@ -390,15 +824,25 @@ class Browser(SSHFixture):
                 await page.click("#tutorial")
                 for _ in range(2):
                     await page.click("#guideNext")
-                self.assertIn("直接输入", await page.inner_text("#guideHeading"))
+                self.assertIn("开发电脑", await page.inner_text("#guideHeading"))
                 self.assertIsNone(self.b.console)
                 await page.click("#guideTry")
+                self.assertIn("VS Code 内置 Copilot", await page.inner_text("#guideList"))
+                await page.click("#guideNext")
+                await page.click("#useExample")
+                self.assertIn("专注时钟", await page.input_value("#handoffText"))
+                await page.fill("#requestText", "调成 40 分钟并显示秒数")
+                self.assertIn("40 分钟", await page.input_value("#handoffText"))
+                self.assertNotIn("25 分钟", await page.input_value("#handoffText"))
+                await page.keyboard.press("Escape")
+                await page.click("#adbTab")
                 await page.keyboard.type("cd /demo")
                 await page.keyboard.press("Enter")
                 await page.locator("#adbTerminal").get_by_text("cd /demo", exact=False).first.wait_for()
                 shell = self.b.console
                 await page.click("#homeTab")
                 self.assertFalse(await page.is_visible("#adbTerminal"))
+                await page.click("#shortcutsHeading")
                 await page.click("#quickTerminal")
                 self.assertIs(self.b.console, shell)
                 await page.keyboard.type("pwd")
@@ -430,7 +874,7 @@ class Browser(SSHFixture):
                 page.on("pageerror", lambda exc: errors.append(str(exc)))
                 page.on("request", lambda r: outbound.append(r.url) if "via.phagestudio.cn" in r.url else None)
                 await self.open_workstation(page, service)
-                self.assertEqual(await page.title(), "BoardDuet · ESCREEN 1.91‘")
+                self.assertEqual(await page.title(), "BoardDuet · 未连接设备")
                 self.assertIn("连接键盘", await page.inner_text("#stepHint"))
                 await page.click("#helpVia")
                 self.assertEqual(await page.get_attribute("#viaDriver", "href"), "https://via.phagestudio.cn/")
@@ -552,6 +996,7 @@ class Browser(SSHFixture):
                     self.assertNotIn(str(self.home), text)
                     texts.add(text)
                 self.assertEqual(len(texts), 5)
+                await page.click("#handoffDetails summary")
                 await page.fill("#handoffText", "手动修改的内容")
                 await page.select_option("#handoffGoal", "connect")
                 await page.select_option("#handoffGoal", "revise")
@@ -699,6 +1144,7 @@ class Browser(SSHFixture):
                 self.assertEqual(self.ops.count("update-client"), 1)
                 self.assertEqual(self.ops.count("install"), 0)
                 await page.keyboard.press("Escape")
+                await page.click("#shortcutsHeading")
                 await page.click("#quickFirmware")
                 await page.click("#changeSource")
                 await page.wait_for_selector("#chooseFolder:enabled")
@@ -835,7 +1281,7 @@ class Browser(SSHFixture):
         async with async_playwright() as pw:
             engine = getattr(pw, os.getenv("RK_BROWSER", "chromium"))
             browser = await engine.launch(executable_path=os.getenv("RK_BROWSER_PATH"))
-            for system, hint in (("darwin", "macOS 无需额外 ADB 驱动"), ("linux", "plugdev"),
+            for system, hint in (("darwin", "解锁 Mac"), ("linux", "plugdev"),
                                  ("win32", "DriverInstall.exe")):
                 with self.subTest(system=system), listener(self.b) as service, patch.object(
                         self.b, "status", side_effect=lambda remote: dict(status(remote), system=system)):
@@ -924,7 +1370,12 @@ class Browser(SSHFixture):
                 await self.check_setup_dialog(page)
                 await page.fill("#passcode", password)
                 await page.fill("#confirmPassword", password)
+                self.assertTrue(await page.is_hidden("#rememberTerm"))
                 await page.check("#rememberDevice")
+                self.assertTrue(await page.is_visible("#rememberTerm"))
+                self.assertEqual(await page.locator("#rememberMinutes option").evaluate_all("rows=>rows.map(o=>o.value)"),
+                                 ["1440", "10080", "43200", "525600", "0"])
+                await page.select_option("#rememberMinutes", "0")
                 await page.click("#loginSubmit")
                 await page.wait_for_selector("body:not(.locked) #board")
                 saved = await page.context.storage_state()
@@ -1227,6 +1678,9 @@ class Browser(SSHFixture):
                 self.assertEqual((await (await download.value).path()).read_bytes(), client_program())
                 page.once("dialog", lambda d: asyncio.create_task(d.accept()))
                 await page.click("#toggleProgramChannel")
+                await rows.get_by_text("已记住 · 当前未接入", exact=True).wait_for()
+                self.assertFalse(await rows.get_by_text("复制给 AI", exact=True).count())
+                await rows.get_by_text("撤销授权", exact=True).click()
                 await rows.get_by_text("暂无程序申请", exact=False).wait_for()
             self.assertEqual(self.link.phase, "online")
             self.assertFalse(self.link.saved["share"] or agent.paired.exists() or self.b.programs.grants)
@@ -1433,7 +1887,7 @@ class Browser(SSHFixture):
                 self.assertEqual(reader.call_count, 2)
                 extra = await asyncio.to_thread(self.link.request_connected, dict(
                     connection=self.link.status()["program_link"]["connection"], board=self.b.cfg["board"],
-                    user="builder", minutes=10, scope="read"))
+                    user="builder", minutes=1440, scope="read"))
                 self.b.programs.manage("program.approve", dict(id=extra["id"], board=self.b.cfg["board"]))
                 await usb.click("#programDialog [data-close]")
                 await usb.click("#pgsOpen")
@@ -1548,6 +2002,7 @@ class Browser(SSHFixture):
                 await page.click("#joinServer")
                 await page.wait_for_selector("#programDialog[open] #programUser")
                 self.assertTrue(await page.locator("#programUser").evaluate("el=>el.readOnly"))
+                self.assertTrue(await page.is_checked('#programTerm input[value="0"]'))
                 self.assertFalse(await page.is_visible("#toggleProgramChannel"))
                 self.assertEqual(await page.input_value("#station"), "")
                 await page.select_option("#programScope", "ask")
@@ -1581,7 +2036,20 @@ class Browser(SSHFixture):
                 await page.click("#leaveServer")
                 await self.wait("idle")
                 self.assertFalse(self.b.programs.grants or self.b.run.writes or errors, errors)
-                self.assertEqual(self.ops, ["direct"])
+                self.assertEqual(len(self.b.programs.offline()), 1)
+                await page.wait_for_selector("#serverHost:visible")
+                await page.fill("#serverPassword", self.cfg["password"])
+                await page.click("#joinServer")
+                await rows.get_by_text("已恢复授权", exact=False).wait_for()
+                self.assertFalse(await rows.get_by_text("批准申请", exact=True).count())
+                await rows.get_by_text("复制给 Copilot", exact=True).click()
+                new_entry = await page.evaluate("globalThis.copied")
+                self.assertIn("run.py device status", new_entry)
+                self.assertNotEqual(copied, new_entry)
+                await rows.get_by_text("撤销授权", exact=True).click()
+                await rows.get_by_text("暂无程序申请", exact=False).wait_for()
+                self.assertFalse(self.b.programs.offline() or errors, errors)
+                self.assertEqual(self.ops, ["direct", "direct"])
             await browser.close()
 
     async def test_default_connection_selects_server(self):
@@ -1626,7 +2094,7 @@ class Browser(SSHFixture):
             await page.keyboard.press("Escape")
             await page.click("#remote")
             await page.click("#leaveServer")
-            await page.locator("#board").get_by_text("ESCREEN 1.91‘", exact=True).wait_for()
+            await page.locator("#board").get_by_text("未连接设备", exact=True).wait_for()
             self.assertEqual(self.b.cfg["board"], "escreen-191")
             await self.wait("idle")
             await browser.close()
@@ -1880,9 +2348,13 @@ class Browser(SSHFixture):
                 self.assertTrue(await remote.is_disabled("#connect"))
                 await local.click("#grants summary")
                 self.assertEqual(await local.input_value("#agentMode"), "full")
+                self.assertEqual(await local.locator("#minutes option").evaluate_all("rows=>rows.map(o=>o.value)"),
+                                 ["1440", "10080", "43200", "525600", "0"])
+                await local.select_option("#minutes", "0")
                 await local.select_option("#agentMode", "ask")
                 await local.click("#grantForm .primary")
                 await local.wait_for_selector('#grantTitle:has-text("每次询问")')
+                await local.wait_for_selector('#expires:has-text("永久")')
                 await remote.wait_for_selector('#emptyText:has-text("单次操作")')
                 await remote.click("#tools")
                 await remote.select_option("#operation", "kernel")

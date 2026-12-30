@@ -5,7 +5,7 @@ import threading
 import time
 import uuid
 
-from boardduet import adb_files
+from boardduet import access, adb_files
 from boardduet.core import Fault, digest, require
 from boardduet.storage import CHUNK, identifier
 
@@ -50,7 +50,7 @@ def request_file(b, grant, owner, p):
     require(not old or old.row["state"] not in PENDING, "TRANSFER_BUSY", "请先处理该授权下的文件申请")
     job = dict(spec, request_id=request, job_id=uuid.uuid4().hex, kind="transfer",
                user=grant["info"]["user"], uid=grant["info"]["uid"],
-               started=time.time(), expires=min(time.time()+300, grant["info"]["expires"]))
+               started=time.time(), expires=access.limit_expiry(grant["info"], time.time()+300))
     transfer = FileTransfer(b, job)
     transfer.move("approved" if grant["info"]["scope"] == "full" else "pending")
     grant["file"] = transfer

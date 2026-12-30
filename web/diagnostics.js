@@ -48,7 +48,7 @@ const diagnostics=(()=>{
       result("start","待检测","先连接键盘",hubHint);
     if(matches.length===1&&matches[0].state==="device"){
       return result("ready","在线","已检测到绑定的设备",rows.length>1?
-        "同时检测到其他设备。工作台只使用已保存的 ADB 编号。":"已匹配保存的 ADB 编号。无需打开终端或配置 AI 即可继续。");
+        "同时检测到其他设备。工作台只使用已保存的 ADB 编号。":"设备已连接，可以预览屏幕或打开调试工具。");
     }
     if(matches.length>1||rows.length>1&&!matches.length){
       return result("multiple","多台设备","检测到 "+rows.length+" 台 ADB 设备",bound?
@@ -61,7 +61,7 @@ const diagnostics=(()=>{
     const row=matches[0]||rows[0];
     if(row){
       if(row.state==="unauthorized")return result("unauthorized","待授权","屏幕尚未允许 USB 调试",
-        "请在屏幕上确认这台电脑的 USB 调试请求，然后重新检测。不需要开放 Agent 权限。");
+        "请在屏幕上允许 USB 调试，然后重新检测。");
       if(row.state==="offline")return result("offline","离线","已发现设备，但还没准备好",
         "等屏幕启动完成后重新检测。若仍离线，请检查键盘数据线和屏幕的 USB 调试设置。");
       if(row.state!=="device")return result("special",statusNames[row.state]||"未就绪","设备不在正常调试状态",
@@ -135,13 +135,19 @@ const diagnostics=(()=>{
     boot:"请帮我分别核对写入、启动、运行版本与功能是否符合预期。不要把写入完成当作启动成功。",
     revise:"目前看到的效果：【填写】。我希望改成：【填写】。请基于原来的修改继续，先展示变化和验证结果，不要直接安装。"
   };
+  function selectedGrant(){
+    if(station||!directory?.program_link?.direct)return null;
+    const grants=state.programs.filter(g=>g.direct&&g.board===state.board&&g.status==="active"&&grantInTime(g));
+    const selected=compilerPanel.selected?.();
+    return grants.find(g=>g.id===selected)||(!selected&&grants.length===1?grants[0]:null);
+  }
   function summary(job,problem){
     const check=connection(), online=state.link?.phase==="online", v=job?.verification;
     const direct=!station&&directory?.program_link?.direct;
-    const grants=direct?state.programs.filter(g=>g.direct&&g.status==="active"&&g.expires*1000>Date.now()):[];
+    const grant=selectedGrant();
     const lines=[
       "我正在用 BoardDuet，请用简单中文说明，一次给我一个能做的步骤。",
-      "预期机型："+modelName+"（RK3506 / eMMC），不是实物识别结果。",
+      "设备型号："+(connectedModel()==="PhageStudio EScreen 1.91"?state.profile.model:"待核对")+"。",
       "USB 调试："+check.badge+"；串口："+(state.serial.open?"已连接":"未连接")+"；下载设备："+check.mode+"。",
       station?"当前操作远程站点的设备。本机 Agent 通道不代表已获远端设备权限。":
         direct?"使用 BoardDuet 直连编译机，设备操作由接键盘的电脑授权。":
@@ -149,9 +155,9 @@ const diagnostics=(()=>{
     ];
     if(job!==null)lines.push("烧录任务："+(job?jobLabels[job.state]||"状态未知":"无记录")+"；启动验证："+(v?.ok===true?"通过":v?.ok===false?"未通过":"未验证")+"。");
     if(problem)lines.push(problem.title+"。"+problem.impact+problem.next);
-    if(direct)lines.push(grants.length===1&&compilerPanel.instructions?compilerPanel.instructions(grants[0]):
-      "请先核对本机程序授权，使用我从对应账户复制的本次入口，不要猜测设备或换用原配对。");
-    else if(!station&&programAccess.activity())lines.push("已批准受限程序。请使用此次申请的 --program 和 --board 参数执行 doctor --json，核对授权后可用 notify 发送进度或预览图。不要切换到原配对。");
+    if(direct)lines.push(grant&&compilerPanel.instructions?compilerPanel.instructions(grant):
+      "请先核对程序授权，只使用我复制的入口和指定设备。");
+    else if(!station&&programAccess.activity())lines.push("已批准受限程序。请使用此次申请的 --program 和 --board 参数执行 doctor --json，核对授权后可用 notify 发送进度或预览图。请保持当前连接。");
     else if(!station&&online&&state.link.client?.notify)lines.push("若在已配对的编译机上，先用 rkctl-remote doctor --json 只读核对，核实板卡别名后可用 notify 发送进度或预览图。");
     lines.push("不要索要或输出凭据，不要自动配对、重启、执行写入或重试烧录。");
     return lines.join("\n");
@@ -159,28 +165,67 @@ const diagnostics=(()=>{
   function handoff(topic,job=state.jobs.find(j=>j.board===state.board),problem=outcome(job)){
     if(guest)return;
     const goal=$("handoffGoal"), input=$("handoffText"), drafts=new Map();
-    const facts=summary(job,problem);
+    const request=$("requestText"), details=$("handoffDetails"), copy=$("copyHandoff"), status=$("copyStatus");
+    const facts=summary(job,problem), grant=selectedGrant();
     let current=topic||(problem?"failure":connection().kind!=="ready"?"connect":"develop");
     goal.value=current;
-    function fill(){
-      input.value=drafts.get(current)??(goals[current]+"\n\n"+facts);
-      $("copyStatus").textContent="";
+    $("handoffScope").textContent=grant?
+      "将附上本次授权的临时命令和设备状态。只发到你信任的工程，断线后需重新复制。":
+      "只附上诊断摘要，不会自动连接、授权，也不包含密码或原始日志。";
+    function compose(){
+      const text=request.value.trim();
+      const intro=current==="develop"&&text?"我想实现："+text+"。请先做模拟预览并说明怎么验收，不要直接安装。":
+        current==="revise"&&text?"请继续修改："+text+"。请先展示变化和验证结果，不要直接安装。":goals[current];
+      input.value=intro+"\n\n"+facts;
+      status.textContent="";
+      copy.disabled=["develop","revise"].includes(current)&&!text;
     }
-    goal.onchange=()=>{drafts.set(current,input.value);current=goal.value;fill();};
-    $("handoffDialog").onclose=()=>{input.value="";goal.onchange=null;};
+    function fill(){
+      const draft=drafts.get(current), edit=["develop","revise"].includes(current);
+      $("requestLabel").hidden=!edit;
+      $("useExample").hidden=current!=="develop";
+      request.placeholder=current==="revise"?"现在是什么样？你希望改成什么样？":"例如：做一个 25 分钟的专注时钟，按确认键开始或暂停。";
+      request.value=draft?.request||"";
+      request.disabled=$("useExample").disabled=!!draft?.custom;
+      compose();
+      if(draft?.custom){input.value=draft.custom;copy.disabled=false;}
+      details.open=!!draft?.custom||!edit;
+    }
+    goal.onchange=()=>{
+      drafts.set(current,{request:request.value,custom:request.disabled?input.value:null});
+      current=goal.value;fill();
+    };
+    request.oninput=compose;
+    $("useExample").onclick=()=>{
+      request.value="用工程的 focus 示例做一个 25 分钟的专注时钟，按确认键开始、暂停，用左右键调节时长";
+      compose();request.focus();
+    };
+    input.oninput=()=>{
+      request.disabled=$("useExample").disabled=true;
+      status.textContent="已切换到手动编辑，复制时以完整说明为准。";
+      copy.disabled=!input.value.trim();
+    };
+    copy.onclick=async()=>{
+      const now=selectedGrant();
+      if(grant&&(now?.id!==grant.id||now.scope!==grant.scope||!$("online").classList.contains("on"))){
+        status.textContent="本次连接或权限已变化。请关闭后重新准备说明。";return;
+      }
+      try{
+        await navigator.clipboard.writeText(input.value);
+        status.textContent="已复制。下一步：在 VS Code 的 Copilot 聊天框粘贴并发送。";
+      }catch{
+        details.open=true;input.select();
+        status.textContent="已选中文字，请手动复制。";
+      }
+    };
+    $("handoffDialog").onclose=()=>{
+      request.value=input.value="";goal.onchange=input.oninput=request.oninput=copy.onclick=$("useExample").onclick=null;
+    };
     fill();
     $("handoffDialog").showModal();
+    if(!$("requestLabel").hidden)request.focus();
   }
   $("handoff").onclick=()=>handoff();
-  $("copyHandoff").onclick=async()=>{
-    try{
-      await navigator.clipboard.writeText($("handoffText").value);
-      $("copyStatus").textContent=directory?.program_link?.direct?"已复制，请粘贴到 VS Code 内置 Copilot。":"已复制，请粘贴到你正在使用的 AI 工具。";
-    }catch{
-      $("handoffText").select();
-      $("copyStatus").textContent="已选中文字，请手动复制。";
-    }
-  };
   function problemCard(problem,job){
     const box=el("div","","problemCard");
     box.append(el("strong",problem.title),el("p",problem.impact),el("p",problem.next));

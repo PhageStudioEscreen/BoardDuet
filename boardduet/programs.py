@@ -1,4 +1,4 @@
-"""Board-side authority for short-lived program access, separate from both CLI roles."""
+"""Board-side authority. Persistent decisions never contain live program credentials."""
 import re
 import secrets
 import sys
@@ -6,6 +6,7 @@ import time
 
 from boardduet.core import DEFAULT_PARTITIONS, ESCREEN_191, Fault, ordered, require
 from boardduet import access, adb_files, deployment, pgs, screen, transfers
+from boardduet.program_memory import ApprovalStore, local_issuer, valid_account
 
 MAX_GRANTS = 16
 BINDING = ("board", "port", "hwid", "adb", "fastboot", "rockusb", "platform_tools", "rockchip_tools")
@@ -16,6 +17,7 @@ PROPOSALS = (*UPLOADS, "flash.plan", "flash.request", "flash.withdraw", *JOBS)
 FIELDS = {
     "doctor": (), "devices.list": (), "serial.tail": ("after", "raw", "lines"),
     "notify": ("title", "text", "image"),
+    "build.progress": ("app", "job", "state"),
     "artifact.begin": ("size", "sha256"), "artifact.chunk": ("upload", "data", "offset"),
     "artifact.finish": ("upload",), "artifact.abort": ("upload",),
     "flash.plan": ("mode", "parts", "images", "names", "purpose", "reboot"),
@@ -35,6 +37,7 @@ class ProgramGrants:
     def __init__(self, backend):
         self.board = backend
         self.grants = {}
+        self.saved = ApprovalStore(backend, self.binding())
         self.commands = {}
         self.worker = None
 
@@ -51,28 +54,61 @@ class ProgramGrants:
     def binding(self):
         return tuple(self.board.cfg[k] for k in BINDING)
 
-    def open(self, p, source, parent=None, *, direct=False):
+    def restorable(self, issuer):
+        with self.board.gate:
+            self.prune()
+            live = {g.get("approval") for g in self.grants.values()}
+            return [r.copy() for key, r in self.saved.rows.items() if r["issuer"] == issuer and key not in live]
+
+    def offline(self):
+        live = {g.get("approval") for g in list(self.grants.values()) if g["info"]["status"] == "active"}
+        return [dict({k: v for k, v in r.items() if k != "issuer"}, status="saved", remembered=True)
+                for key, r in self.saved.rows.items() if key not in live]
+
+    def forget_source(self, source):
+        with self.board.gate:
+            self.saved.remove(self.binding(), {key for key, r in self.saved.rows.items()
+                                               if r["source"] == source and r["issuer"] != local_issuer(source)})
+            self.prune()
+
+    def open(self, p, source, parent=None, *, direct=False, restore=None):
         # Only the trusted Linux broker receives the ticket. Neither the local
         # administrator's grant list nor the program's handle contains it.
+        p = {"minutes": 0, **p}
         require(set(p) == {"board", "user", "uid", "scope", "minutes"}
-                and isinstance(p["user"], str) and re.fullmatch(r"[\w.-]{1,64}", p["user"])
-                and type(p["uid"]) is int and 0 < p["uid"] < 2**32-1 and p["uid"] != 65534
-                and p["scope"] in access.SCOPES
-                and type(p["minutes"]) is int and 1 <= p["minutes"] <= 60,
-                "BAD_GRANT", "请核对程序账户、授权范围和有效期（1–60 分钟）")
+                and valid_account(p["user"], p["uid"]) and p["scope"] in access.SCOPES,
+                "BAD_GRANT", "请核对程序账户和授权范围")
+        minutes = access.grant_minutes(p["minutes"])
         with self.board.gate:
             self.prune()
             require(not self.board.stopping and self.live(parent), "STATION_OFFLINE", "接板端连接已断开")
             require(p["board"] == self.board.cfg["board"], "WRONG_BOARD", "请核对接板端绑定")
             require(len(self.grants) < MAX_GRANTS, "TOO_MANY", "请先撤销不用的程序授权")
-            duration = p["minutes"] * 60
-            info = dict(p, source=source, id=secrets.token_hex(16), status="pending", expires=time.time()+duration)
+            # Never match a peer by its display name or by an ID supplied in
+            # a program request. Only our verified transport can set issuer.
+            issuer = local_issuer(source) if parent is None else parent.get("issuer")
+            saved = self.saved.match(issuer, p) if issuer else None
+            require(restore is None or saved and saved["id"] == restore, "GRANT_EXPIRED", "原批准已失效或账户已改变")
+            require(not saved or not any(g.get("approval") == saved["id"] for g in self.grants.values()),
+                    "ALREADY_GRANTED", "已有相同授权，请使用现有入口")
+            now = time.time()
+            expires = saved["expires"] if saved else (now + minutes*60 if minutes else None)
+            require(expires is None or expires > now, "GRANT_EXPIRED", "授权已到期")
+            until = time.monotonic() + (expires-now) if expires is not None else None
+            info = dict(p, source=source, id=secrets.token_hex(16), status="pending", expires=expires,
+                        remembered=bool(issuer), restored=bool(saved))
             if direct:
                 info.update(direct=True, status="connecting")
+            elif saved:
+                info["status"] = "active"
             ticket = secrets.token_hex(32)
-            self.grants[info["id"]] = dict(info=info, requested_scope=info["scope"], ticket=ticket, parent=parent, binding=self.binding(),
-                                           until=time.monotonic()+duration, uploads=set())
-            self.board.journal.add("system", f"程序申请 · {info['id']} · {info['scope']} · 等待接板人确认")
+            grant = dict(info=info, requested_scope=info["scope"], ticket=ticket, parent=parent,
+                         issuer=issuer, binding=self.binding(), until=until, uploads=set())
+            if saved:
+                grant.update(approval=saved["id"], cursor=self.board.journal.cursor())
+            self.grants[info["id"]] = grant
+            status = "沿用已核对的批准" if saved else "等待接板人确认"
+            self.board.journal.add("system", f"程序申请 · {info['id']} · {info['scope']} · {status}")
             return dict(info=info.copy(), ticket=ticket)
 
     @staticmethod
@@ -80,15 +116,28 @@ class ProgramGrants:
         return parent is None or parent["until"] > time.monotonic()
 
     def prune(self):
+        expired = self.saved.expired()
         for grant in list(self.grants.values()):
-            if not self.live(grant["parent"]) or grant["binding"] != self.binding():
+            if (not self.live(grant["parent"]) or grant["binding"] != self.binding()
+                    or "approval" in grant and grant["approval"] not in self.saved.rows):
                 self.drop(grant)
-            elif grant["until"] <= time.monotonic() or grant["info"]["expires"] <= time.time():
+            elif (grant["until"] is not None and grant["until"] <= time.monotonic()
+                  or grant["info"]["expires"] is not None and grant["info"]["expires"] <= time.time()):
+                if "approval" in grant:
+                    expired.add(grant["approval"])
                 self.drop(grant, "expired")
             else:
                 for kind in ("file", "screen", "deployment"):
                     if grant.get(kind):
                         grant[kind].prune()
+        if expired:
+            try:
+                self.saved.remove(self.binding(), expired)
+            except OSError:
+                # Read-only/full state storage must not take down the service
+                # or make expired approvals usable. Startup checks time again.
+                self.saved.rows = {k: v for k, v in self.saved.rows.items() if k not in expired}
+                self.board.journal.add("error", "过期的程序授权已停用，未能更新本机授权文件。")
         for review in self.commands.values():
             if not review.live():
                 review.event.set()
@@ -129,7 +178,8 @@ class ProgramGrants:
     def summary(self):
         # Like pending_reviews, this display-only snapshot must not block the
         # management UI on a long device operation. Decisions recheck under gate.
-        return [dict(g["info"], **{k: g[k].row.copy() for k in ("file", "screen", "deployment") if g.get(k)})
+        return [dict(g["info"], approval_id=g.get("approval"),
+                     **{k: g[k].row.copy() for k in ("file", "screen", "deployment") if g.get(k)})
                 for g in list(self.grants.values()) if g["info"]["status"] != "connecting"]
 
     def handoff(self, request, result, parent=None, *, target="local"):
@@ -146,7 +196,7 @@ class ProgramGrants:
                     "BAD_PEER", "返回的程序申请不匹配，请在接板端核对")
             info.update(handle=result["handle"], target=target)
             if info["status"] == "connecting":
-                info["status"] = "pending"
+                info["status"] = "active" if "approval" in grant else "pending"
             return info.copy()
 
     def confirm_screen(self, p, result):
@@ -175,7 +225,7 @@ class ProgramGrants:
         with self.board.gate:
             self.prune()
             if action == "program.list":
-                return self.summary()
+                return self.summary() + self.offline()
             if action in ("program.approve_command", "program.reject_command"):
                 require(set(p) == {"board", "id"} and p["board"] == self.board.cfg["board"]
                         and p["id"] in self.commands, "STALE_REQUEST", "未找到本机设备操作")
@@ -190,6 +240,8 @@ class ProgramGrants:
                         and not any(grant.get(k) and grant[k].row["state"] in states for k, states in
                                     (("file", transfers.PENDING), ("screen", screen.ACTIVE), ("deployment", deployment.ACTIVE))),
                         "DEVICE_BUSY", "请先处理该授权下的进行中操作，或撤销授权")
+                if "approval" in grant:
+                    self.saved.save(self.binding(), grant["issuer"], dict(grant["info"], scope=p["mode"]), grant["approval"])
                 grant["info"]["scope"] = p["mode"]
                 self.board.journal.add("system", f"接板人切换授权 · {p['id']} · {p['mode']}")
                 return grant["info"].copy()
@@ -214,17 +266,29 @@ class ProgramGrants:
                 return grant["file"].decide(action == "program.approve_file", p)
             require(action in ("program.approve", "program.approve_ask", "program.revoke") and set(p) == {"id", "board"},
                     "DENIED", "只能在接板端批准或撤销指定申请")
+            if action == "program.revoke" and p["id"] in self.saved.rows:
+                row = self.saved.rows[p["id"]]
+                require(p["board"] == row["board"], "WRONG_BOARD", "请核对接板端绑定")
+                self.saved.remove(self.binding(), {p["id"]})
+                self.prune()
+                return dict(id=p["id"], board=p["board"], status="revoked")
             grant = self.grants.get(p["id"])
             require(grant, "GRANT_EXPIRED", "申请已失效，请重新申请")
             info = grant["info"]
             require(p["board"] == info["board"], "WRONG_BOARD", "请核对接板端绑定")
             if action == "program.revoke":
+                if "approval" in grant:
+                    self.saved.remove(self.binding(), {grant["approval"]})
                 self.drop(grant)
                 return dict(info, status="revoked")
             require(info["status"] == "pending", "ALREADY_GRANTED", "已经处理过该申请")
+            scope = info["scope"]
             if action == "program.approve_ask":
                 require(info["scope"] == "full", "DENIED", "只有完全接管申请可以改为每次询问")
-                info["scope"] = "ask"
+                scope = "ask"
+            if grant["issuer"]:
+                grant["approval"] = self.saved.save(self.binding(), grant["issuer"], dict(info, scope=scope))
+            info["scope"] = scope
             grant["cursor"] = self.board.journal.cursor()
             info["status"] = "active"
             self.board.journal.add("system", f"接板人批准程序 · {info['id']} · {info['scope']}")
@@ -282,6 +346,8 @@ class ProgramGrants:
         require(set(p) <= {"board", *FIELDS[action]}, "BAD_INPUT", "此操作不接受额外参数")
         if action == "doctor":
             capabilities = list(OBSERVE)
+            if info.get("direct"):
+                capabilities.append("build.progress")
             if scope in ("screen", "deploy"):
                 capabilities.remove("serial.tail")
             if access.supports(scope, "deploy"):
@@ -316,6 +382,23 @@ class ProgramGrants:
             return screen.invoke(b, grant, owner, action, p, preview)
         if access.supports(scope, "deploy") and action in deployment.FIELDS:
             return deployment.invoke(b, grant, owner, action, p, preview)
+        if action == "build.progress":
+            # A compiler can report only its own build, never a device receipt.
+            require(info.get("direct") and owner.endswith("/pgs"), "DENIED", "仅用于直连工程编译")
+            app, key, phase = p.get("app"), p.get("job"), p.get("state")
+            require(isinstance(app, str) and re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]{0,99}", app)
+                    and isinstance(key, str) and re.fullmatch(r"[a-f0-9]{32}", key)
+                    and phase in ("running", "failed", "packaged"), "BAD_INPUT", "无效的编译进度")
+            last = info.get("build")
+            if phase == "running":
+                require(not last or last["state"] != "running" or last["started"] < time.time()-1800,
+                        "DEVICE_BUSY", "请等待本次编译完成")
+                info["build"] = dict(app=app, job=key, state=phase, started=time.time())
+            else:
+                require(last and last["job"] == key and last["app"] == app and last["state"] == "running",
+                        "STALE_REQUEST", "编译任务已变化")
+                info["build"] = dict(last, state=phase)
+            return dict(state=phase)
         if action == "notify":
             result = b.notices.publish(owner.rsplit("/", 1)[1], p, program=info["id"])
             info["notified"] = result["ts"]
@@ -338,6 +421,10 @@ class ProgramGrants:
         if scope == "version" and action == "adb.version":
             require(not info.get("used"), "ALREADY_USED", "本次版本查询已使用，请重新申请")
             # Even a lost response or timeout must not allow replay.
+            if "approval" in grant:
+                self.saved.remove(self.binding(), {grant["approval"]})
+                del grant["approval"]
+                info["remembered"] = False
             info["used"] = True
             b.journal.add("adb", f"{owner} · 单次查询内核版本")
             return b.adb("shell", dict(board=info["board"], args=["uname", "-r"], timeout=10), owner)
@@ -374,7 +461,7 @@ class ProgramGrants:
                     "DENIED", "只能使用本授权、本会话已上传并校验的镜像")
             with b.exclusive(info["board"]):
                 plan = b.plan(p, remote=True)
-                plan.update(operator=owner, expires=min(info["expires"], plan["expires"]))
+                plan.update(operator=owner, expires=access.limit_expiry(info, plan["expires"]))
                 if info["id"] not in self.grants:
                     b.drop_plan(plan, "expired")
                     raise Fault("GRANT_EXPIRED", "暂存期间授权已失效")

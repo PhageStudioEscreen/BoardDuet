@@ -37,7 +37,7 @@ class DirectFixture(SSHFixture):
 
     async def grant(self, scope="read", approve=True, **changes):
         data = dict(board="desk", connection=self.connection,
-                    user=self.link.status()["program_link"]["user"], scope=scope, minutes=5)
+                    user=self.link.status()["program_link"]["user"], scope=scope, minutes=1440)
         row = await asyncio.to_thread(self.link.request_connected, dict(data, **changes))
         self.assertNotIn("ticket", row)
         if approve:
@@ -151,10 +151,60 @@ class SingleDesktop(DirectFixture):
             self.assertTrue(link and link["connection"] != self.connection)
             with self.assertRaises(Fault):
                 self.manage("approve_command", review)
-            self.assertFalse(self.b.programs.grants)
+            self.assertNotIn(row["id"], self.b.programs.grants)
+            self.assertFalse(self.b.programs.command_summary())
             adb.assert_not_called()
         with self.assertRaises(Fault):
             await self.web("list")
+
+    async def test_remembered_mode_reconnect_uses_new_credentials_and_no_pending_work(self):
+        row = await self.grant("full", minutes=0, approve=False)
+        self.assertIsNone(row["expires"])
+        self.assertFalse(self.b.programs.saved.rows)
+        self.manage("approve_ask", row)
+        original = self.b.programs.grants[row["id"]]
+        raw = self.b.programs.saved.path.read_text()
+        self.assertNotIn(row["id"], raw)
+        self.assertNotIn(original["ticket"], raw)
+        old = ProgramClient(row["handle"], "desk")
+        await asyncio.to_thread(old.call, "screen.request", request_id="pending")
+        self.ssh.conn.abort()
+        await self.wait("retrying")
+        await self.wait_clean(row)
+        await self.wait("online")
+        fresh, = self.b.programs.summary()
+        self.assertTrue(fresh["restored"])
+        self.assertEqual(fresh["status"], "active")
+        self.assertEqual(fresh["scope"], "ask")
+        self.assertNotIn("screen", fresh)
+        self.assertNotEqual(fresh["handle"], row["handle"])
+        self.assertNotEqual(fresh["target"], row["target"])
+        self.assertNotEqual(self.b.programs.grants[fresh["id"]]["ticket"], original["ticket"])
+        with self.assertRaises(ReplyError):
+            await asyncio.to_thread(old.call, "doctor")
+        current = ProgramClient(fresh["handle"], "desk")
+        self.assertFalse((await asyncio.to_thread(current.call, "doctor"))["result"]["control"])
+        self.manage("revoke", fresh)
+        await self.wait_clean(fresh)
+        self.assertFalse(self.b.programs.saved.rows or self.b.run.writes)
+
+    async def test_disconnect_revoke_offline_and_forget(self):
+        row = await self.grant("read", minutes=1440)
+        self.link.dispatch("station.disconnect", {})
+        await self.wait("idle")
+        await self.wait_clean(row)
+        remembered, = self.b.programs.offline()
+        self.assertNotIn("handle", remembered)
+        self.assertNotIn("issuer", remembered)
+        self.manage("revoke", remembered)
+        self.link.dispatch("station.connect", dict(self.cfg, direct=True))
+        await self.wait("online")
+        self.assertFalse(self.b.programs.grants)
+        self.connection = self.link.status()["program_link"]["connection"]
+        await self.grant("read", minutes=1440)
+        self.link.dispatch("station.forget", {})
+        await self.wait("idle")
+        self.assertFalse(self.b.programs.saved.rows)
 
     async def test_parallel_sessions_are_isolated_and_expire(self):
         first, second = await asyncio.gather(self.grant("read"), self.grant("full"))
@@ -197,7 +247,9 @@ class SingleDesktop(DirectFixture):
         await self.wait("online")
         with self.assertRaises(Fault):
             await self.web("list")
-        self.assertFalse(self.link.status()["devices"] or self.b.programs.grants)
+        self.assertFalse(self.link.status()["devices"])
+        self.assertNotIn(live["id"], self.b.programs.grants)
+        self.assertTrue(all(g["info"]["restored"] for g in self.b.programs.grants.values()))
 
     async def test_web_status_screenshot_and_deployment(self):
         folder = self.home/"existing project"
@@ -234,6 +286,32 @@ class SingleDesktop(DirectFixture):
             self.assertEqual(len(deployment.applied), 1)
         self.manage("revoke", row)
         await self.wait_clean(row)
+
+    async def test_build_progress_is_scoped_and_cannot_claim_device_success(self):
+        row = await self.grant("read")
+        client = ProgramClient(row["handle"], row["board"], "pgs")
+        folder = program_socket(row["handle"]).parent
+        (self.home/"tools").mkdir(exist_ok=True)
+        (self.home/"tools/escreen").write_text("""import sys
+assert sys.argv[1:] == ['dev-package',sys.argv[2],'--out','output','--json']
+sys.exit(0 if sys.argv[2]=='focus' else 1)
+""")
+        for app, expected in (("focus", "packaged"), ("broken", "failed")):
+            child = await asyncio.create_subprocess_exec(
+                sys.executable, "-I", "-B", str(folder/"run.py"), "build", app, "--out", "output",
+                cwd=self.home, stdout=-1, stderr=-1)
+            out, err = await asyncio.wait_for(child.communicate(), 10)
+            self.assertEqual(child.returncode, int(app == "broken"), (out, err))
+            grant, = self.b.programs.summary()
+            self.assertEqual(grant["build"]["state"], expected)
+            self.assertEqual(grant["build"]["app"], app)
+            self.assertNotIn("deployment", grant)
+        for change in (dict(state="installed"), dict(app="../focus", state="running"), dict(state="packaged")):
+            with self.assertRaises(ReplyError):
+                await asyncio.to_thread(client.call, "build.progress", **dict({"app": "focus", "job": "a"*32}, **change))
+        self.manage("revoke", row)
+        await self.wait_clean(row)
+        self.assertFalse(self.b.programs.summary() or self.b.run.writes)
 
     async def test_single_entry_for_hardware_and_rebind(self):
         row = await self.grant("ask")

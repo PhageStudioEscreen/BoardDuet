@@ -38,7 +38,7 @@ def program_uid(user):
 
 
 class ProgramBridge:
-    """One short-lived, sequential Unix socket per grant. No network listener or saved secret."""
+    """One session-bound Unix socket per grant. No network listener or saved secret."""
 
     def __init__(self, state):
         self.state = state
@@ -53,7 +53,7 @@ class ProgramBridge:
         uid = program_uid(p["user"])
         private_state(self.state)
         params = dict(user=p["user"], uid=uid, board=p["board"],
-                      minutes=p.get("minutes", 30), scope=p.get("scope", access.DEFAULT))
+                      minutes=access.grant_minutes(p.get("minutes", 0)), scope=p.get("scope", access.DEFAULT))
         with self.lock:
             require(not self.closing.is_set() and len(self.sockets) < MAX_GRANTS,
                     "TOO_MANY", "程序入口已关闭或已达到上限")
@@ -102,10 +102,12 @@ class ProgramBridge:
             raise
 
     def serve(self, server, params, send, auth, web):
-        until = time.monotonic() + params["minutes"] * 60
+        # The physical workstation owns the absolute expiry (and may have
+        # restored only the remainder of a term). Do not compare remote clocks.
+        until = time.monotonic() + params["minutes"] * 60 if params["minutes"] else None
         check = time.monotonic() + 3
         try:
-            while not self.closing.is_set() and time.monotonic() < until:
+            while not self.closing.is_set() and (until is None or time.monotonic() < until):
                 if time.monotonic() >= check:
                     # Reclaim idle sockets after a rejection, rebind or broken tunnel.
                     try:

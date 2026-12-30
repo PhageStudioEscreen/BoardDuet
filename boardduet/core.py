@@ -250,7 +250,12 @@ def parse_devices(text, fastboot=False):
         fields = line.split()
         if len(fields) >= 2 and fields[1] in (("fastboot",) if fastboot else
                                               ("device", "offline", "unauthorized", "recovery", "sideload")):
-            rows.append({"id": fields[0], "state": fields[1]})
+            row = {"id": fields[0], "state": fields[1]}
+            if not fastboot and fields[1] == "device":
+                model = next((s[6:] for s in fields[2:] if s.startswith("model:")), "")
+                if model and len(model) <= 80 and model.isprintable():
+                    row["model"] = model.replace("_", " ")
+            rows.append(row)
     return rows
 
 

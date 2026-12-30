@@ -132,6 +132,7 @@ class FakeTools:
         self.ld = "List of rockusb connected(1)\nDevNo=1 LocationID=123 Mode=Loader\n"
         self.sizes = "(bootloader) partition-size:boot: 0x100000\npartition-size:uboot: 1234"
         self.adb = "List of devices attached\nADB1\tdevice usb:1-2\n"
+        self.model = ""
         self.wait = None
         self.started = threading.Event()
 
@@ -149,6 +150,8 @@ class FakeTools:
             return self.adb if Path(args[0]).stem == "adb" else self.fb
         if "getvar" in args:
             return self.sizes
+        if args[1] == "-s" and args[3:] == ["shell", "cat", "/proc/device-tree/model"]:
+            return self.model
         if args[1:4] == ["-s", "ADB1", "shell"]:
             return "6.1.test\n"
         if "pull" in args:

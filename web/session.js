@@ -3,6 +3,8 @@
 // This script loads last, after the workstation and its panels are registered.
 const webSession=(()=>{
   const deviceKey="boardduet-device", remember=$("rememberDevice");
+  const rememberMinutes=$("rememberMinutes");
+  remember.onchange=()=>{$("rememberTerm").hidden=guest||!remember.checked;};
   let setupRequired=false, workspaceStarted=false, device="";
   const tabKey=()=>guest?"rk-guest":"rk-local";
   function storedDevice(){
@@ -26,11 +28,12 @@ const webSession=(()=>{
     }
   }
   function loginBusy(busy){
-    passcode.readOnly=confirmation.readOnly=remember.disabled=$("loginSubmit").disabled=busy;
+    passcode.readOnly=confirmation.readOnly=remember.disabled=rememberMinutes.disabled=$("loginSubmit").disabled=busy;
     $("loginSubmit").textContent=busy?(setupRequired?"设置中…":"登录中…"):
       (guest?"进入工作台":setupRequired?"确认":"登录");
   }
   function login(message=""){
+    window.screenMirror?.stop();
     collaboration.reset();
     sessionStorage.removeItem(tabKey());
     code="";
@@ -39,6 +42,7 @@ const webSession=(()=>{
     $("toast").hidden=true;
     loginForm.reset();
     $("rememberLabel").hidden=guest;
+    remember.onchange();
     if(!guest){
       $("loginIntro").hidden=true;
       $("loginTitle").textContent=setupRequired?"设置工作台密码":"登录 BoardDuet";
@@ -121,7 +125,8 @@ const webSession=(()=>{
         await api("doctor");
       }else{
         code=await authenticate({password:passcode.value,setup:setupRequired,
-          confirm:setupRequired?confirmation.value:undefined,remember:remember.checked});
+          confirm:setupRequired?confirmation.value:undefined,remember:remember.checked,
+          rememberMinutes:remember.checked?Number(rememberMinutes.value):undefined});
       }
       sessionStorage.setItem(tabKey(),code);
     }catch(err){

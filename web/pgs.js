@@ -147,8 +147,8 @@ export default (()=>{
     FRAME_SIZE:"画面数据不完整，已丢弃。",
     CLI_MISSING:"项目目录中没有 tools/escreen，请在正确的 EScreen 工程根目录重新接入。",
     CLI_INCOMPATIBLE:"PGS CLI 版本不兼容，请更新编译端 EScreen 工程。",
-    CLIENT_INCOMPATIBLE:"请更新独立账户的单文件客户端，不需要重新配对。",
-    CLIENT_MISSING:"编译账户缺少单文件客户端。请在本机程序授权中下载新版。",
+    CLIENT_INCOMPATIBLE:"请更新编译账户使用的客户端。",
+    CLIENT_MISSING:"请在「本机程序授权」下载客户端，交给编译账户运行。",
     WORKSTATION_INCOMPATIBLE:"请更新并重启两端工作台，再重新申请。",
     NOT_BOUND:"接板端尚未绑定 ADB，请先在接键盘的电脑上检测并绑定。",
     ADB_OFFLINE:"设备离线。请检查键盘 USB 数据线及 VIA 的 USB HUB 开关。",
@@ -175,7 +175,7 @@ export default (()=>{
   };
   let catalog=[], current="", wanted={}, revision=0, reading=false, checking=false;
   let last=null, failure="", next=0, view=null;
-  let attaching=false, autoCheck=null;
+  let attaching=false, autoCheck=null, selectedApproval=null;
   const shots=screenPanel(dialog,render,errors);
   const link=()=>directory?.program_link;
   const sftpOnly=()=>state.firmware_sources?.some(s=>s.phase==="online"&&s.id!=="station");
@@ -206,6 +206,7 @@ export default (()=>{
   }
   function change(input){
     const keys=[compiler,target,grant,project], pos=keys.indexOf(input);
+    if(input!==project)selectedApproval=null;
     for(const item of keys.slice(pos))delete wanted[item.id];
     if(input.value)wanted[input.id]=input.value;
     discard();
@@ -226,6 +227,16 @@ export default (()=>{
     }
     const mode=connected?link().mode:"";
     const available=!!source&&(!connected||(link().pgs&&["shared","program"].includes(mode)));
+    // A verified approval can identify its new SSH entry. Project handles,
+    // previous checks and approvals for individual actions are never reused.
+    if(connected&&selectedApproval){
+      const replacement=catalog.flatMap(t=>t.grants).find(g=>g.restored&&g.status==="active"&&g.approval_id===selectedApproval);
+      if(replacement&&wanted[grant.id]!==replacement.id){
+        wanted[target.id]=replacement.target;
+        wanted[grant.id]=replacement.id;
+        delete wanted[project.id];
+      }
+    }
     const board=choices(target,catalog.map(t=>{
       const kind=t.id==="local"?"本机":t.id.startsWith("program-")?"受限":t.id.startsWith("shared-")?"共享":"服务器";
       const short=(connected||t.id==="local"?"本机键盘":t.name)+" · "+boardLabel(t.board);
@@ -238,6 +249,7 @@ export default (()=>{
       return {...g,short,label:short+" · "+g.id.slice(-8)};
     }),
       "尚未授权","原授权已结束");
+    if(account)selectedApproval=connected?account.approval_id:null;
     const runner=choices(project,(account?.projects||[]).map(p=>({...p,label:p.name})),
       "项目未接入","原项目已退出");
     const id=JSON.stringify([key,board?.id,board?.board,account?.id,account?.status,account?.scope,runner?.id]);
@@ -265,9 +277,9 @@ export default (()=>{
     if(!$("online").classList.contains("on"))return ["工作台已断开","恢复连接后，请重新核对设备和授权。"];
     if(!source&&compiler.options.length>1&&!wanted[compiler.id])return ["请选择编译端","选择 EScreen 项目和 PGS CLI 所在的 Linux 电脑。"];
     if(!source)return [wanted[compiler.id]?"编译端已断开":sftpOnly()?"只有文件连接":"未连接编译端",
-      sftpOnly()?"SFTP 只能读取固件。请直连 Linux 编译机，或继续使用独立硬件工具。":"请通过 SSH 直连 Linux 编译机，或连接已有工作台。只用终端或烧录时不需要编译端。"];
+      sftpOnly()?"当前 SFTP 连接只能读取固件。开发应用请直连 Linux 编译机。":"选择工程所在的电脑，通过 SSH 连接。"];
     if(connected&&(!link()?.pgs||mode==="unsupported"))return ["工作台版本不兼容",errors.UPGRADE_REQUIRED];
-    if(connected&&mode==="off")return ["未开启受限通道","已有 SSH 连接。请在本机程序授权中开启受限通道，无需勾选高权限共享。"];
+    if(connected&&mode==="off")return ["未开启受限通道","请在「本机程序授权」中开启受限通道。"];
     if(failure)return ["无法读取编译端",errors[failure]||"请刷新连接，重新核对编译电脑。"];
     if(!board)return [wanted[target.id]?"接板端已断开":reading?"正在读取项目…":"请选择接板电脑","选择实际接键盘的电脑，不要只凭板卡别名判断。"];
     if(!account)return [wanted[grant.id]?"授权已失效":board.grants.length?"请选择程序授权":"尚未授权",
@@ -277,10 +289,10 @@ export default (()=>{
     if(account.status!=="active")return ["授权版本不兼容",errors.UPGRADE_REQUIRED];
     if(!runner)return [wanted[project.id]?"原项目已退出":account.projects.length?"请选择项目":"项目尚未接入",
       account.projects.length?"请核对项目名称，重新选择后再检查。":account.direct?
-        "选择已有工程，或者直接复制命令给 VS Code 内置 Copilot。无需在编译机启动工作台。":
+        "选择 VS Code 中打开的工程，或复制接入命令给 Copilot。":
         "点击「复制接入说明给 AI」，让编译账户从可信的 EScreen 工程根目录接入项目。"];
-    if(checking)return ["正在检查…","正在核对 CLI、交叉编译环境和已绑定的设备，不消耗单次版本授权。"];
-    if(!last)return ["项目已接入，待检查","项目进程在线不代表键盘在线。点击「检查设备状态」进行只读检测。"];
+    if(checking)return ["正在检查…","正在检查开发工具和已绑定的设备。"];
+    if(!last)return ["项目已接入，待检查","点击「检查设备状态」，确认工程可以访问键盘。"];
     if(last.code!=="OK")return ["检查未通过",errors[last.code]||"无法确认所选项目、设备或授权，请核对后重新检查。"];
     if(combinedScope(account.scope))return ["设备在线 · "+scopes[account.scope],account.scope==="full"?
       "该账户可以直接控制设备。截图、文件及单应用操作无需再次确认。":"同一账户可使用截图、文件和部署。敏感操作逐次确认。"];
@@ -309,7 +321,7 @@ export default (()=>{
     $("pgsHomeTarget").textContent=device?(connected||board.id==="local"?"本机键盘":board.name)+" · "+device:
       board?.short||(connected?"本机键盘":"待选择");
     $("pgsHomeGrant").textContent=account?.short||"未授权";
-    $("pgsOpenLabel").textContent=checking?"正在检查…":!last?"配置与检查":!good?"检查未通过":
+    $("pgsOpenLabel").textContent=checking?"正在检查…":!last?"开发设置":!good?"检查未通过":
       last.sdk==="OK"?"检查通过":last.sdk==="SDK_MISSING"?"缺少 SDK":"环境待配置";
     $("pgsRoute").dataset.tone=$("pgsReport").dataset.tone=good&&last.sdk==="OK"?"ok":last?"warn":"";
     $("pgsSummary").textContent=title;
@@ -335,6 +347,9 @@ export default (()=>{
     }
     $("pgsStation").hidden=$("pgsHealth").hidden=false;
     $("pgsStationLabel").textContent="编译与设备 · "+title;
+    $("pgsOpen").title=[...$("routeInfo").querySelectorAll("strong")].map(el=>el.textContent).join(" / ");
+    if(homeView.active)homeView.advance(diagnostics.connection());
+    guide.refresh();
   }
   function open(){
     $("stations").close();$("healthDialog").close();
@@ -348,6 +363,7 @@ export default (()=>{
   }
   $("pgsOpen").onclick=$("pgsStation").onclick=$("pgsHealth").onclick=open;
   function openDirect(item){
+    selectedApproval=item.approval_id;
     wanted={[compiler.id]:"connected",[target.id]:item.target,[grant.id]:item.id};
     current="";open();
   }
@@ -375,7 +391,8 @@ export default (()=>{
       return "请在 VS Code 当前可信的 EScreen 工程根目录开发，确认远程终端使用 Linux 账户 "+g.user+"。本次 BoardDuet 临时入口已绑定 "+g.board+"。\n"+
         "先核对授权和设备：\n"+entry+" hardware doctor --json\n"+entry+" device status --json\n"+
         "device 后接 PGS CLI 设备子命令；hardware 后接 BoardDuet 硬件命令（串口、ADB、notify 等）。无需再填站点或授权参数。\n"+
-        "构建沿用工程的 tools/escreen。暂存不代表安装；只看方案用 device deploy-plan，完全接管时提交部署会直接执行。\n"+
+        "若我要求打包，请在支持 dev-package 的工程中使用本次入口（将 APP 和 NEW_DIRECTORY 替换为应用 ID 和新的输出目录）：\n"+entry+" build APP --out NEW_DIRECTORY\n"+
+        "首次打包会在开发电脑保存该应用专用的开发密钥，不会信任新来源或写入键盘。先向我展示模拟结果。暂存不代表安装；只看方案用 device deploy-plan，完全接管时提交部署会直接执行。\n"+
         "仅执行我指定的任务。状态以 doctor 为准，授权过期或断线就停止，不回退到原配对或本机 ADB。写入结果不明只查原请求。";
     }
     return "如需从网页检查设备，请以已获授权的独立 Linux 账户 "+g.user+" 在可信 EScreen 工程根目录运行并保持：\n"+
@@ -388,7 +405,7 @@ export default (()=>{
   $("pgsCopy").onclick=async()=>{
     const g=view.account, version=revision;
     if(!g||g.status!=="active"||!/^\d{1,10}:[a-f0-9]{32}$/.test(g.handle)||!/^[-_a-zA-Z0-9]{1,64}$/.test(g.board))return;
-    const text=g.direct?instructions(g):"请接入 BoardDuet 网页。先确认 rkctl-remote capabilities --json 中 web=1；若不支持，请用授权窗口下载的新版单文件脚本 python3 rkctl-remote.py 替代，不覆盖原配对。\n"+instructions(g);
+    const text=g.direct?instructions(g):"请接入 BoardDuet 网页。先运行 rkctl-remote capabilities --json 核对 web=1。\n"+instructions(g);
     try{await navigator.clipboard.writeText(text);notify(g.direct?"已复制，请粘贴到 VS Code 内置 Copilot。":"已复制，请粘贴到编译账户使用的 AI 工具");}
     catch{
       if(revision!==version||!dialog.open)return;
@@ -406,5 +423,31 @@ export default (()=>{
       if(view.id===id&&revision===version)last={code:err.code||"OFFLINE",time:Date.now()};
     }finally{checking=false;render();}
   };
-  return {render,summary,instructions,offline,openDirect};
+  // Reuse the exact route chosen in the inspection panel. Never pick the
+  // first account or project when the user has several to choose from.
+  function recommendation(){
+    const setup=(title,hint,label="查看开发设置",action=open)=>({stage:1,title,hint,label,action});
+    const [title,hint]=describe();
+    const {source,board,account,runner,connected}=view;
+    if(!source&&compiler.options.length===1&&!wanted[compiler.id]){
+      return setup("连接开发电脑","通过 SSH 连接存放 EScreen 工程的 Linux 电脑。","连接编译机",()=>$("remote").click());
+    }
+    if(!source||failure||!board&&view.mode!=="off")return setup(title,hint);
+    if(view.mode==="off"||!account&&!board.grants.length){
+      return setup("允许开发电脑使用键盘","核对电脑和账户，再选择权限。完全接管可直接操作设备；想逐次确认，请选「每次询问」。","设置访问权限",()=>programAccess.open(view));
+    }
+    if(!account||account.status!=="active")return setup(title,hint);
+    if(!runner&&connected&&account.direct&&!account.projects.length){
+      return setup("选择你的 EScreen 工程","选择 VS Code 正在使用的工程文件夹，再检查开发工具和键盘。","选择工程",()=>{
+        open();$("pickProject").focus();$("pickProject").scrollIntoView({block:"center"});
+      });
+    }
+    if(!runner||checking||!last||last.code!=="OK")return setup(title,hint,runner&&!checking?"检查开发环境":"查看开发设置",()=>{
+      open();if(runner&&!checking&&view.runner?.id===runner.id)$("pgsCheck").click();
+    });
+    if(last.sdk!=="OK")return setup("开发工具还没准备好","键盘已连接。请把检查结果交给 Copilot，补齐编译环境。","查看检查结果");
+    return {stage:2,title:"可以开始做应用了",hint:"写下你想看到的效果，把需求和连接说明一起粘贴到 VS Code 内置的 Copilot。先看预览，再决定是否安装。",
+      label:"写下需求",action:()=>diagnostics.handoff("develop")};
+  }
+  return {render,summary,instructions,offline,openDirect,next:()=>view&&recommendation(),selected:()=>view?.account?.id};
 })();

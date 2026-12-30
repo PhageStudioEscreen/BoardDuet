@@ -27,6 +27,31 @@ client = str(root/'rkctl-remote.py')
 os.environ['PGS_RKCTL_REMOTE'] = client
 args = sys.argv[1:]
 flags = ['--program='+handle, '--board='+board, '--session=pgs']
+if args[:1] == ['build']:
+    import re, runpy, secrets, subprocess
+    if len(args) != 4 or not re.fullmatch("[a-zA-Z_][a-zA-Z_0-9]{0,99}", args[1]) or args[2] != '--out':
+        sys.exit('Use: build APP --out NEW_DIRECTORY')
+    tool = Path.cwd()/'tools/escreen'
+    if not tool.is_file() or tool.is_symlink():
+        sys.exit('Run in a trusted EScreen checkout')
+    client_type = runpy.run_path(client)['ProgramClient']
+    broker = client_type(handle, board, 'pgs')
+    job = secrets.token_hex(16)
+    def report(state):
+        broker.call('build.progress', app=args[1], job=job, state=state)
+    try:
+        report('running')
+    except Exception:
+        sys.exit('Cannot start build: verify BoardDuet session and permissions')
+    rc = 1
+    try:
+        rc = subprocess.call([sys.executable, '-I', '-B', str(tool), 'dev-package', *args[1:], '--json'])
+    finally:
+        try:
+            report('failed' if rc else 'packaged')
+        except Exception:
+            print('Build status not delivered. Check the original output; do not retry automatically.', file=sys.stderr)
+    sys.exit(rc)
 if args[:1] == ['device']:
     tool = Path.cwd()/'tools/escreen'
     if not tool.is_file() or tool.is_symlink():
@@ -35,7 +60,7 @@ if args[:1] == ['device']:
 elif args[:1] == ['hardware']:
     cmd = [client, *flags, *args[1:]]
 else:
-    sys.exit('Use: device status --json | hardware doctor --json')
+    sys.exit('Use: device status --json | hardware doctor --json | build APP --out NEW_DIRECTORY')
 os.execv(sys.executable, [sys.executable, '-I', '-B', *cmd])
 """
 

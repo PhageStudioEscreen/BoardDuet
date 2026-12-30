@@ -110,29 +110,19 @@ const collaboration=(()=>{
     let title=check.title, hint=check.hint, label, symbol="plug", action;
     $("helpVia").hidden=check.kind==="ready"&&!homeView.active;
     $("helpVia").textContent=check.kind==="ready"?"查看连接指南":"如何打开 USB HUB？";
-    const uncertain=firmwarePanel.unresolved||state.jobs.find(job=>job.board===state.board)?.state==="unknown";
-    if(homeView.active&&(state.active||uncertain)){
-      title=state.active?"正在更新设备":"先核实上次更新";
-      hint="请保持连接和供电。核对原任务的执行情况，不要重启或重复提交。";
-      label="查看任务记录";action=()=>firmwarePanel.showJobs();
-      $("helpVia").hidden=true;
-    }else if(["error","partial","download"].includes(check.kind)){
+    if(homeView.active)return homeView.advance(check);
+    if(["error","partial","download"].includes(check.kind)){
       label="查看检测结果";action=()=>guide.open(1);
     }else if(["candidate","multiple","mismatch"].includes(check.kind)){
       label="核对设备";action=()=>guide.open(1);
     }else if(check.kind!=="ready"){
-      if(homeView.active&&check.kind==="start"&&!cfg.adb)hint="用 USB 数据线连接键盘，屏幕无需单独接线。\n在 VIA 的「通用配置」打开 USB HUB，然后检测设备。";
       if(!homeView.active&&check.kind==="start"&&(station||directory?.devices.length))hint+=" 请在左上角选择连接键盘的电脑。";
       label=check.kind==="start"?"检测设备":"重新检测";action=()=>$("detect").click();
-    }else if(homeView.active){
-      title="已检测到绑定的屏幕";
-      hint="设备编号与绑定记录一致。可以把需求交给 AI，或查看更新任务。";
-      label="重新检测";action=()=>$("detect").click();
     }else{
       symbol="message";
       const program=programAccess.activity(), needsUpdate=!program&&online()&&!state.link.client?.notify;
       title=needsUpdate?"连接成功，请检查 Agent 客户端":online()||program?"等待 Agent 的第一条提示":"在你常用的 AI 工具中继续";
-      hint=needsUpdate?"先检查图文功能。如果需要更新，只替换编译机上的客户端程序，不用重新配对。":
+      hint=needsUpdate?"请先检查编译电脑上的客户端是否支持图文提示。":
         online()||program?"让编译服务器上的 Agent 发来进度、操作示意或界面预览。这里不会自动运行图片或文字中的指令。":
         "可以先复制当前情况给 AI。要在此接收图文提示，请连接编译服务器上的 Agent。";
       label=needsUpdate?"检查客户端":"查看给 AI 的说明";
@@ -196,9 +186,9 @@ const collaboration=(()=>{
     if($("healthDialog").open)showHealth();
     if(tab!=="assist")return;
     const host=link?.saved.host, program=programAccess.activity(), available=!!directory?.program_link;
-    $("agentStatus").textContent=homeView.active?"AI 协作":program||(
+    $("agentStatus").textContent=homeView.active?"Copilot 协作":program||(
       online()?"Agent 通道已连接 · "+host:host?"Agent 通道 · "+phases[link.phase]:"连接编译服务器上的 Agent");
-    $("agentState").hidden=!homeView.active;
+    $("agentState").hidden=!homeView.active||!program&&!online()&&!host;
     const accepting=directory?.program_link?.mode==="program";
     $("agentState").textContent=program||(online()?"本机 Agent 已连接":accepting?"受限通道已开启":host?"本机 Agent · "+phases[link.phase]:"未连接 Agent");
     $("agentState").classList.toggle("on",online()||!!program);
@@ -208,12 +198,12 @@ const collaboration=(()=>{
       clientLabel(link)+" · "+access+(state.agent_parts.length?" · 自动烧录 "+state.agent_parts.join(", "):""):
       directory?.program_link?.direct?"已直连编译机。请为 SSH 登录账户申请权限，再将命令交给 VS Code 内置 Copilot。":
       accepting?"通道已开启，请为独立程序账户申请权限。批准后才可读取本机设备。":
-      directory?.program_link?.mode==="unsupported"?"请升级 Linux 工作台以复用连接，或使用原独立配对。":
-      available?"可在连接管理中复用已有 SSH，不需要重新配对。":
-      homeView.active?"不用配对也能复制需求。连接 Agent 后可接收图文提示。":
-      firmwarePanel.online()?"已有 SSH 可读取固件；只有接收 AI 图文提示才需要接入 Agent。":"在原来的 AI 工具中提需求，在这里接收图文提示。";
+      directory?.program_link?.mode==="unsupported"?"当前连接不支持程序通道，请检查连接方式。":
+      available?"在连接管理中选择已有的 SSH 连接。":
+      homeView.active?"写下需求，复制到 VS Code 的 Copilot 聊天框。":
+      firmwarePanel.online()?"已有 SSH 可读取固件；只有接收 AI 图文提示才需要接入 Agent。":"在 VS Code 中提出需求，在这里查看图文提示。";
     $("assistConnect").disabled=!link&&!available&&!program;
-    $("assistConnect").textContent=program?"程序授权":link?.client?.can_update?"查看更新":station?"本机 Agent":online()||link?.busy||available?"连接管理":"连接 Agent";
+    $("assistConnect").textContent=program?"管理权限":link?.client?.can_update?"查看更新":station?"本机 Agent":online()||link?.busy||available?"连接管理":homeView.active?"协作设置":"连接 Agent";
     $("approvalHint").hidden=homeView.active||!state.pending.length;
     $("approvalText").textContent="系统审批 · "+state.pending.length+" 个烧录请求待确认";
     nextStep();

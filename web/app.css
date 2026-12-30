@@ -233,6 +233,16 @@ details[open]>summary{margin-bottom:12px}
 #programChannel .state{flex:none}
 #programRows code,#programResult code{font:12px/1.5 var(--mono);color:#526873}
 #programForm :is(select,input){max-width:100%;min-width:0}
+#programTerm{min-width:0;border:0;margin:0;padding:0}
+#programTerm legend{font-size:13px;font-weight:550;padding:0;margin-bottom:7px}
+#programTerm>div{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:7px}
+#programTerm label{flex-direction:row;align-items:center;justify-content:center;gap:6px;min-height:38px;font-weight:500;color:#4c6371;background:#fff;border:1px solid var(--edge);border-radius:8px;cursor:pointer;white-space:nowrap}
+#programTerm label:has(:checked){background:#eaf9f4;color:#006657;border-color:#74c7b7;font-weight:650}
+#programTerm input[type=radio]{width:14px;height:14px;accent-color:var(--green);margin:0;padding:0;cursor:pointer}
+#programTermHint{margin-top:7px;font-size:12px;color:#506977}
+#programRows .grantTerm{color:#176457;font-weight:600}
+#programRows .savedGrant{background:#f4f6f7}
+@media(max-width:520px){#programTerm>div{grid-template-columns:repeat(3,minmax(0,1fr))}}
 #programResult{overflow-wrap:anywhere;grid-template-columns:minmax(0,1fr)}
 #programRows .row{justify-content:flex-end;margin-top:5px}
 .programFile{display:grid;gap:7px;grid-template-columns:minmax(0,1fr);border:1px solid var(--edge);background:white;border-radius:8px;padding:12px;margin-top:6px}
@@ -321,7 +331,10 @@ input[type=file]{padding:5px;font-size:12px}
 
 /* Self-paced first-run guide, also accessible after devices are bound. */
 #guide{width:min(620px,94vw)}
-#guideSteps{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+#guideList{margin:0;padding:14px 16px 14px 34px;line-height:1.7;background:#f3f7f8;border-radius:10px}
+#guideList li+li{margin-top:9px}
+#guideList li::marker{color:#087868;font-weight:bold}
+#guideSteps{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px}
 #guideSteps button{border:0;border-radius:5px;background:#f0f4f6;color:#596e79;font-size:12px;padding:0}
 #guideSteps [aria-current=step]{background:#def5ef;color:#066b60;font-weight:650}
 #guideSite{font-size:12px;color:#546c76;justify-content:space-between}
@@ -365,7 +378,7 @@ input[type=file]{padding:5px;font-size:12px}
 #planProblem details p{max-height:140px;overflow:auto}
 @media(max-width:500px){
  #guideSteps{gap:4px}
- #guideSteps button{font-size:11px}
+ #guideSteps button{font-size:11px;white-space:normal;height:auto;min-height:35px}
  #guide .actions{gap:4px}
  #guide .actions button{padding-inline:6px;font-size:12px}
  #guideFacts div{padding:6px;font-size:12px}
@@ -532,7 +545,9 @@ input[type=file]{padding:5px;font-size:12px}
 #noticeViewer{width:fit-content;max-width:94vw;min-width:min(320px,94vw)}
 #largeNotice{overflow:auto;max-height:calc(90vh - 65px);background:#f4f7f8}
 #largeNotice img{display:block;max-width:100%;max-height:calc(90vh - 65px);object-fit:contain;margin:auto}
-#handoffText,#programText{display:block;width:100%;resize:vertical;border:1px solid var(--edge);border-radius:8px;padding:12px;font:inherit;line-height:1.7;color:var(--ink)}
+#handoffDetails summary{cursor:pointer;color:#506976}
+#handoffText{margin-top:10px}
+#requestText,#handoffText,#programText{display:block;width:100%;resize:vertical;border:1px solid var(--edge);border-radius:8px;padding:12px;font:inherit;line-height:1.7;color:var(--ink)}
 #copyStatus:empty{display:none}
 @media(max-width:1160px){
  .hasAssist .dark{gap:7px;padding-inline:12px}

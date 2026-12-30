@@ -68,6 +68,27 @@ os.execv("/bin/sh", ["sh", "-c", command])
         self.assertEqual(self.exchange(), (len(FakeFiles.data), SHA))
         self.assertEqual(self.path.read_bytes(), FakeFiles.data)
 
+    @patch.object(adb_files, "_WINDOWS", True)
+    def test_windows_text_mode_round_trip_every_byte_and_padding(self):
+        self.script("""import os, shlex, subprocess, sys
+device = os.path.dirname(os.path.abspath(__file__))+"/device"
+command = sys.argv[7].replace("dir=/tmp/boardduet;", "dir="+shlex.quote(device)+";")
+data = sys.stdin.buffer.read().split(bytes([26]), 1)[0]
+proc = subprocess.run(["/bin/sh", "-c", command], input=data, stdout=-1)
+sys.stdout.buffer.write(proc.stdout.replace(b'\\n', b'\\r\\n'))
+sys.exit(proc.returncode)
+""")
+        for extra in range(3):
+            data = bytes(range(256))*385 + b"X"*extra
+            digest = hashlib.sha256(data).hexdigest()
+            self.path.write_bytes(data)
+            self.assertEqual(self.exchange(direction="push", limit=len(data), size=len(data), sha256=digest),
+                             (len(data), digest))
+            self.path.unlink()
+            self.assertEqual(self.exchange(limit=len(data)), (len(data), digest))
+            self.assertEqual(self.path.read_bytes(), data)
+            (self.dir/"frame.bin").unlink()
+
     def test_reject_device_links_directory_size_and_non_private_folder(self):
         self.dir.mkdir(mode=0o700)
         source = self.dir / "frame.bin"
@@ -117,8 +138,8 @@ class FileAuthority(unittest.TestCase):
         self.b.cfg.update(adb="ADB1", board="test", agent_control=True, expires=time.time()+3600)
         self.auth = self.issue("files")
 
-    def issue(self, scope):
-        reply = self.b.programs.open(request("test", scope), "compiler")
+    def issue(self, scope, uid=20001):
+        reply = self.b.programs.open(request("test", scope, uid=uid), "compiler")
         key = reply["info"]["id"]
         self.b.programs.manage("program.approve", dict(id=key, board="test"))
         return dict(id=key, ticket=reply["ticket"])
@@ -192,7 +213,7 @@ class FileAuthority(unittest.TestCase):
             self.call("adb.pull", path="/tmp/boardduet/other", **key)
         self.call("adb.pull", **key)
         self.wait()
-        other = self.issue("files")
+        other = self.issue("files", uid=20002)
         for args in [dict(session="other"), dict(auth=other)]:
             for action, params in [("transfer.read", dict(key, offset=0)), ("job.get", dict(job=key["job"])),
                                    ("job.find", dict(request_id="r1")), ("events", dict(job=key["job"]))]:

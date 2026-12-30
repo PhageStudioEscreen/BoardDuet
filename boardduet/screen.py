@@ -7,6 +7,7 @@ import subprocess
 import threading
 import time
 
+from boardduet.access import limit_expiry
 from boardduet.adb_files import binary_shell
 from boardduet.core import ROOT, Fault, require
 
@@ -29,7 +30,7 @@ def read_frame(tool, target, cancelled):
         proc.stdin.write(source)
         proc.stdin.close()
         line = proc.stdout.readline(128)
-        match = re.fullmatch(rb"BD-FRAME1 240 536 ([0-9]{3,4}) (XR24|RG16) 1 ([0-9a-f]{64})\n", line)
+        match = re.fullmatch(rb"BD-FRAME1 240 536 ([0-9]{3,4}) (XR24|RG16) 1 ([0-9a-f]{64})\r?\n", line)
         if not line:
             raise Fault(*ERRORS.get(proc.wait(), ("FRAME_UNAVAILABLE", "请检查设备 Python 3 和 DRM 支持")))
         require(match, "FRAME_MODE", "设备没有返回受支持的单层显示帧")
@@ -37,7 +38,11 @@ def read_frame(tool, target, cancelled):
         step = 4 if fmt == "XR24" else 2
         require(240*step <= stride <= 1280 and stride % step == 0, "FRAME_STRIDE", "显示帧行跨度不正确")
         size = stride * 536
-        data = proc.stdout.read(size + 1)
+        # Some Windows adb builds translate LF even with a non-PTY shell.
+        translated = line.endswith(b"\r\n")
+        data = proc.stdout.read(size*(2 if translated else 1) + 1)
+        if translated:
+            data = data.replace(b"\r\n", b"\n")
         require(len(data) == size and proc.wait() == 0, "FRAME_SIZE", "设备返回的帧长度或退出状态异常")
         require(hashlib.sha256(data).hexdigest() == sha, "FRAME_HASH", "显示帧摘要不一致")
         return dict(width=240, height=536, planes=1, stride=stride, format=fmt, bytes=size, sha256=sha,
@@ -55,7 +60,7 @@ class Request:
         self.until = time.monotonic() + 120
         info = grant["info"]
         self.row = dict(id=secrets.token_hex(16), target=board.cfg["adb"], state="pending",
-                        expires=min(time.time()+120, info["expires"]),
+                        expires=limit_expiry(info, time.time()+120),
                         recipient=preview["recipient"] if preview else "agent",
                         project=preview["name"] if preview else "", request_id="" if preview else key)
         self.move("approved" if info["scope"] == "full" else "pending")

@@ -1,11 +1,14 @@
 """Fixed stdin program for the 1.91 board. No caller arguments, modesets or files."""
 from array import array
+from contextlib import contextmanager
+import errno
 import fcntl
 import hashlib
 import mmap
 import os
 import struct
 import sys
+import time
 
 # Linux DRM UAPI (little-endian ARM EABI). Use the kernel's padded structure
 # lengths, not the host Python interpreter's default struct alignment.
@@ -13,6 +16,7 @@ GET_RESOURCES, GET_CRTC, GET_PROPERTY = 0xA0, 0xA1, 0xAA
 GET_PLANES, GET_PLANE, GET_PROPERTIES = 0xB5, 0xB6, 0xB9
 GET_FB2, MAP_DUMB, WAIT_VBLANK = 0xCE, 0xB3, 0x3A
 GET_SEQUENCE = 0x3B
+DROP_MASTER, GEM_CLOSE = 0x641f, 0x40086409
 PLANE, CRTC = 0xeeeeeeee, 0xcccccccc
 UNAVAILABLE, PERMISSION, MODE, LAYERS, BUSY = range(31, 36)
 
@@ -70,7 +74,7 @@ def active(fd):
     return enabled[0]
 
 
-def layout(fd, plane, crtc, fb):
+def layout(fd, handles, plane, crtc, fb):
     mode = query(fd, GET_CRTC, 104, "QII", 0, 0, crtc)
     valid, width, height = struct.unpack_from("<I4xH8xH", mode, 32)
     if not valid or properties(fd, crtc, CRTC).get(b"ACTIVE") != 1:
@@ -84,6 +88,9 @@ def layout(fd, plane, crtc, fb):
             or props.get(b"rotation", 1) != 1 or props.get(b"alpha", 65535) != 65535):
         raise SystemExit(MODE)
     info = query(fd, GET_FB2, 104, "I", fb)
+    # GETFB2 creates fresh GEM handles even for the same framebuffer. Capture
+    # every distinct handle before validation, including on rejected layouts.
+    handles.update(h for h in struct.unpack_from("<4I", info, 20) if h)
     w, h, fmt, flags = struct.unpack_from("<II4sI", info, 4)
     handle, pitch = struct.unpack_from("<I12xI", info, 20)
     step = {b"XR24": 4, b"RG16": 2}.get(fmt)
@@ -96,24 +103,30 @@ def layout(fd, plane, crtc, fb):
     return fmt, pitch, w * step, pitch * h, offset
 
 
-def read_frame(fd):
-    # Enable atomic property queries on this fd (includes universal planes).
-    fcntl.ioctl(fd, 0x4010640d, struct.pack("<QQ", 3, 1))
+def read_frame(fd, handles):
     current = active(fd)
-    pipe = ids(fd, False).index(current[1])
+    try:
+        pipe = ids(fd, False).index(current[1])
+    except ValueError:
+        raise SystemExit(BUSY)  # CRTC disappeared during handover
     if pipe > 31:
         raise SystemExit(MODE)
-    fmt, pitch, visible, size, offset = layout(fd, *current)
+    fmt, pitch, visible, size, offset = layout(fd, handles, *current)
     # A nonblocking atomic commit may be queued. Require the same plane/FB
     # across a vblank, then check again after the read, never read fb0.
     vblank = query(fd, WAIT_VBLANK, 16 if struct.calcsize("P") == 4 else 24, "II", 1 | pipe << 1, 1)
     sequence, = struct.unpack_from("<I", vblank, 4)
     if active(fd) != current:
         raise SystemExit(BUSY)
-    data = bytearray(size)
     with mmap.mmap(fd, size, flags=mmap.MAP_SHARED, prot=mmap.PROT_READ, offset=offset) as src:
-        for pos in range(0, size, pitch):
-            data[pos:pos+visible] = src[pos:pos+visible]  # never export unshown row padding
+        if pitch == visible:
+            # One contiguous copy fits within a vblank on the RK3506. Hundreds
+            # of Python slices can miss that deadline even on a static screen.
+            data = src[:]
+        else:
+            data = bytearray(size)
+            for pos in range(0, size, pitch):
+                data[pos:pos+visible] = src[pos:pos+visible]  # never export unshown row padding
     if active(fd) != current:
         raise SystemExit(BUSY)
     # Matching IDs alone cannot rule out A -> B -> A reuse while copying.
@@ -123,15 +136,72 @@ def read_frame(fd):
     return fmt, pitch, data
 
 
-def main():
+def check_model():
     with open("/proc/device-tree/model", "rb") as model:
         if model.read(128).rstrip(b"\0") != b"PhageStudio EScreen 1.91":
             raise SystemExit(MODE)
+
+
+@contextmanager
+def reader():
+    check_model()
+    # Opening a primary DRM node, even O_RDONLY, can implicitly make the
+    # opener master. Surrender only our own implicit ownership immediately.
+    # Keep this non-master FD across app switches instead of racing each app
+    # to open the card. Never request master or change the display mode.
     fd = os.open("/dev/dri/card0", os.O_RDONLY | os.O_CLOEXEC)
     try:
-        fmt, pitch, data = read_frame(fd)
+        try:
+            fcntl.ioctl(fd, DROP_MASTER)
+        except OSError as exc:
+            if exc.errno != errno.EINVAL:  # EINVAL: this FD was not master
+                raise
+        fcntl.ioctl(fd, 0x4010640d, struct.pack("<QQ", 3, 1))
+        yield fd
     finally:
-        os.close(fd)  # releases our GETFB2 handles, never destroy the application's buffers
+        os.close(fd)
+
+
+def capture(fd):
+    for attempt in range(8):
+        handles = set()
+        try:
+            return read_frame(fd, handles)
+        except SystemExit as exc:
+            if exc.code != BUSY or attempt == 7:
+                raise
+        except OSError as exc:
+            # A disappearing FB or disabled CRTC can interrupt GET_FB2,
+            # WAIT_VBLANK or the map. Never return a partial frame.
+            if exc.errno not in (errno.ENOENT, errno.EBUSY, errno.EAGAIN, errno.EINVAL, errno.ENODEV):
+                raise
+            raise SystemExit(BUSY)
+        finally:
+            for handle in handles:
+                fcntl.ioctl(fd, GEM_CLOSE, struct.pack("<II", handle, 0))
+
+
+def next_frame(fd, *, preview=False):
+    # The live viewer can acknowledge a gap. For an authorized one-shot,
+    # wait briefly within this same request for the first verifiable frame.
+    # Starting Settings on the 1.91 can leave the CRTC dark for >1 s.
+    deadline = time.monotonic() + 2.5 if not preview else None
+    while True:
+        try:
+            return capture(fd)
+        except SystemExit as exc:
+            if exc.code not in (UNAVAILABLE, BUSY):
+                raise
+            if preview:
+                return None
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(.06)
+
+
+def main():
+    with reader() as fd:
+        fmt, pitch, data = next_frame(fd)
     header = b"BD-FRAME1 240 536 %d %s 1 %s\n" % (pitch, fmt, hashlib.sha256(data).hexdigest().encode())
     sys.stdout.buffer.write(header)
     sys.stdout.buffer.write(data)
