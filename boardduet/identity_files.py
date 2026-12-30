@@ -39,6 +39,8 @@ TOOLSETS = {
     "2d0fcbc": "a7e932fa9303a7eb0cecb644e804366246565c486ecb89acb9f01febf2d496f9",
     "81b98eb": "db67ba278d541b07c1851fe6642d2b959706dca1ae8b89c20e268a304b8026d6",
 }
+PUBLISH_TOOL = "tools/pgs_publish.py"
+PUBLISH_SHA = "e913f5f15b6a45dfb40c65dbcb4dfb20f4b2c204d79a435d61341b4c0dde3a7d"
 READ = """
 import base64, json, sys
 from pathlib import Path
@@ -54,10 +56,11 @@ print(json.dumps(files))
 """
 
 
-def verified_tools(container, task):
+def verified_tools(container, task, *, publish=False):
+    wanted = FILES + ([PUBLISH_TOOL] if publish else [])
     result = container.execute(["exec","-i",task,
                                 "python3","-I","-B","-c",READ],
-                               input=json.dumps(FILES).encode(),check=False)
+                               input=json.dumps(wanted).encode(),check=False)
     digest = hashlib.sha256()
     files = {}
     try:
@@ -66,6 +69,11 @@ def verified_tools(container, task):
             content = base64.b64decode(data[name],validate=True)
             digest.update(name.encode()+b"\0"+hashlib.sha256(content).digest())
             files[name] = content
+        if publish:
+            helper = base64.b64decode(data[PUBLISH_TOOL],validate=True)
+            require(hashlib.sha256(helper).hexdigest()==PUBLISH_SHA,"SIGNER_CHANGED",
+                    "请更新工程中的个人发布工具，未交付私钥。")
+            files[PUBLISH_TOOL] = helper
     except (KeyError,ValueError,TypeError):
         files.clear()
     require(not result.returncode and files and digest.hexdigest() in TOOLSETS.values(),
@@ -77,6 +85,10 @@ def payload(files, key):
     data = io.BytesIO()
     with tarfile.open(fileobj=data,mode="w") as out:
         entries = {"pgs/"+path:files[path] for path in FILES}
+        if PUBLISH_TOOL in files:
+            entries["pgs/"+PUBLISH_TOOL] = files[PUBLISH_TOOL]
+            if "previous.json" in files:
+                entries["pgs/previous.json"] = files["previous.json"]
         entries[".config/escreen/development/developer-v1.key"] = private_bytes(key)
         for name,content in entries.items():
             entry=tarfile.TarInfo(name)

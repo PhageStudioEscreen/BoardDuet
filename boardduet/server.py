@@ -26,6 +26,7 @@ from boardduet.pairing import client_program, profile
 from boardduet.stations import Stations
 from boardduet.updates import VERSION, check_update
 from boardduet.development import Development
+from boardduet.publisher import Publisher
 from boardduet.connectivity import NetworkLatency
 from boardduet.web_assets import WEB_FILES
 from boardduet.access import grant_minutes
@@ -84,6 +85,7 @@ class Listener(ThreadingHTTPServer):
         self.stations = None if remote else Stations(backend, self.auth)
         self.developer_identity = DeveloperIdentity(self) if self.private_ui else None
         self.development = Development(self) if self.private_ui else None
+        self.publisher = Publisher(self) if self.private_ui else None
         self.tls = None
         self.lan_tls = None
         if listen == "0.0.0.0":
@@ -494,6 +496,11 @@ class Handler(BaseHTTPRequestHandler):
                         and self.server.developer_identity and isinstance(p,dict),
                         "DENIED", "只能在接板电脑的本机管理页面操作开发者身份")
                 result = self.server.developer_identity.request(p,self.web_token(),session)
+            elif action == "ui.publish":
+                require(manager and not station and not self.lan and not self.server.auth.setup
+                        and self.server.publisher and isinstance(p,dict),
+                        "DENIED", "只能在接板电脑的本机管理页面发布应用")
+                result = self.server.publisher.request(p,self.web_token(),session)
             elif action == "ui.development":
                 require(manager and not station and not self.lan and not self.server.auth.setup,
                         "DENIED", "只能在本机登录后设置开发环境")

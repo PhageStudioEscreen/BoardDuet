@@ -12,7 +12,7 @@
 <script src="/identity.js" defer></script>
 <script src="/collaboration.js" defer></script><script src="/workstation.js" defer></script><script src="/firmware.js" defer></script>
 <script src="/home.js" defer></script><script src="/mirror.js" defer></script>
-<script src="/preview-audio.js" defer></script><script src="/simulator.js" defer></script><script src="/contribute.js" defer></script><script src="/dev-checks.js" defer></script><script src="/windows-host.js" defer></script><script src="/dev-trial.js" defer></script><script src="/dev-preparation.js" defer></script><script src="/development.js" defer></script><script src="/session.js" defer></script>
+<script src="/preview-audio.js" defer></script><script src="/simulator.js" defer></script><script src="/contribute.js" defer></script><script src="/publisher.js" defer></script><script src="/dev-checks.js" defer></script><script src="/windows-host.js" defer></script><script src="/dev-trial.js" defer></script><script src="/dev-preparation.js" defer></script><script src="/development.js" defer></script><script src="/session.js" defer></script>
 </head>
 <body class="locked">
 <header><div class="wrap bar">
@@ -73,6 +73,7 @@
       <button type="button" id="treeEdit" data-i="edit" aria-haspopup="dialog">编辑应用信息</button>
       <button type="button" id="treeSim" data-i="monitor">在模拟器中启动</button>
       <button type="button" id="treeDevice" data-i="chip"><span>在实机上启动</span></button>
+      <button type="button" id="treePublish" aria-haspopup="dialog" hidden>发布与分享</button>
       <button type="button" id="treePackage" hidden>编译并打包</button>
       <button type="button" id="treeBuild" class="primary" data-i="download" disabled><span>编译并安装</span></button>
       <button type="button" id="treeRestore" class="restore" data-i="restore" aria-haspopup="dialog" hidden>恢复正式版</button>
@@ -381,6 +382,22 @@
 <dialog id="records" aria-labelledby="recordsTitle">
   <div class="title"><h2 id="recordsTitle" data-i="list">任务记录</h2><button class="icon" data-i="x" data-close aria-label="关闭任务记录"></button></div>
   <p id="recordsScope"></p>
+</dialog>
+<dialog id="publishDialog" class="setupPrompt" aria-labelledby="publishTitle">
+  <div class="title"><h2 id="publishTitle">发布与分享</h2><button class="icon" data-close data-i="x" aria-label="关闭发布"></button></div>
+  <div class="body stack">
+    <strong id="publishApp"></strong>
+    <div id="publishChoices">
+      <label><input type="radio" name="publishMode" value="github" checked><span>个人软件源<small>通过 GitHub 公开分发，用户可在键盘上订阅更新。</small></span></label>
+      <label><input type="radio" name="publishMode" value="offline"><span>离线安装包<small>仅在开发电脑导出文件，不需要登录 GitHub CLI。</small></span></label>
+    </div>
+    <p id="publishMessage" class="policyNote" role="status"></p>
+    <dl id="publishFacts" hidden></dl>
+    <p class="error" id="publishError" role="alert" hidden></p>
+    <details id="publishMore" hidden><summary>核对发布文件与摘要</summary><pre></pre></details>
+  </div>
+  <div class="actions"><button id="publishClose" data-close autofocus>取消</button><span class="spacer"></span>
+    <button id="publishNext" class="primary">准备发布</button></div>
 </dialog>
 <dialog id="contribute" aria-labelledby="contributeTitle">
   <div class="title"><h2 id="contributeTitle">贡献到主线</h2><button data-close class="icon" data-i="x" aria-label="关闭贡献引导"></button></div>

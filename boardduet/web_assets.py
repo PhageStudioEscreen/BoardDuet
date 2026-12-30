@@ -19,6 +19,7 @@ WEB_FILES = {
     "/app-compare.js": "text/javascript",
     "/official-apps.js": "text/javascript",
     "/device-apps.js": "text/javascript",
+    "/publisher.js": "text/javascript",
     "/contribute.js": "text/javascript",
     "/dev-preparation.js": "text/javascript",
     "/dev-checks.js": "text/javascript",

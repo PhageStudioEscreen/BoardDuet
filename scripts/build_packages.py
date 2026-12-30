@@ -23,7 +23,7 @@ boardduet/dev_tools.py boardduet/dev_container.py boardduet/dev_volume.py boardd
 environment/Dockerfile environment/sources.json
 environment/.dockerignore environment/firmware/compose.yaml
 boardduet/windows_host.py boardduet/connectivity.py boardduet/development.py boardduet/dev_host.py boardduet/editor.py boardduet/ssh_identity.py
-boardduet/direct.py boardduet/ssh_session.py boardduet/github_login.py boardduet/signing.py boardduet/developer_identity.py boardduet/identity_files.py boardduet/workspace.py boardduet/device_apps.py boardduet/official_apps.py
+boardduet/direct.py boardduet/ssh_session.py boardduet/github_login.py boardduet/signing.py boardduet/developer_identity.py boardduet/identity_files.py boardduet/workspace.py boardduet/device_apps.py boardduet/official_apps.py boardduet/publisher.py boardduet/publish_host.py
 boardduet/mirror.py boardduet/mirror_device.py boardduet/simulator.py boardduet/sim_session.py
 boardduet/agent_link.py boardduet/pairing.py boardduet/stations.py boardduet/web_assets.py boardduet/web_auth.py
 boardduet/updates.py boardduet/updater.py boardduet/adb_console.py boardduet/firmware.py boardduet/notices.py VERSION

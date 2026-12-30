@@ -231,7 +231,7 @@ class Container:
             pass
         raise Fault("BAD_MANIFEST", "请检查应用清单和所选目录的读写权限。")
 
-    def package(self, checkout, app, identity):
+    def package(self, checkout, app, identity, *, publication=None):
         from boardduet import identity_files
         from boardduet.developer_identity import fingerprint
         # One short-lived container per package. Anonymous output is removed
@@ -243,10 +243,16 @@ class Container:
         task = started.stdout.decode("ascii").strip()
         require(re.fullmatch("[a-f0-9]{64}",task),"DOCKER_FAILED","无法确认编译任务容器。")
         try:
-            files = identity_files.verified_tools(self,task)
+            if publication is None:
+                files = identity_files.verified_tools(self,task)
+            else:
+                files = identity_files.verified_tools(self,task,publish=True)
+                if publication["previous"]:
+                    files["previous.json"] = publication["previous"]
             cmd = ('test "$(id -u)" = 10001 && test ! -r /sign && '
                    'source ./env.sh >/dev/null && pgs install/strip DESTDIR=/output/root')
-            built = self.execute(["exec","-e","BUILD_DIR=/output/build","-e","PGS_BUILD_SETTINGSD=OFF",
+            flags = ["-e","CFLAGS=-ffile-prefix-map=/work/escreen=."] if publication is not None else []
+            built = self.execute(["exec",*flags,"-e","BUILD_DIR=/output/build","-e","PGS_BUILD_SETTINGSD=OFF",
                                   "-e","PGS_JOBS=2","-e","PGS_APPS="+app,task,"bash","-ec",cmd],
                                  timeout=1800,check=False)
             require(not built.returncode, "BUILD_FAILED", "ARM 编译失败，请检查工程、SDK 和 Docker 可用内存。")
@@ -260,10 +266,15 @@ class Container:
             packages.mkdir(mode=0o700,exist_ok=True)
             with tempfile.TemporaryFile(dir=packages) as stream:
                 key = identity.signing_key()
-                reply = self.execute([*signer,"-i",task,"sh","-ec",SIGN,"sign",app],
+                command = [SIGN, "sign", app] if publication is None else [
+                    PUBLISH, "publish", app, publication["version"], publication["repo"] or ""]
+                reply = self.execute([*signer,"-i",task,"sh","-ec",*command],
                                      input=identity_files.payload(files,key),stdout=stream,timeout=180,check=False)
                 require(not reply.returncode,"PACKAGE_FAILED","签名打包失败，请核对应用和开发签名。")
                 stream.seek(0)
+                if publication is not None:
+                    from boardduet.publisher import export_release
+                    return export_release(stream,packages,app,fingerprint(key),publication)
                 return export_package(stream,packages,app,fingerprint(key))
         finally:
             self.execute(["rm","--force","--volumes",task],check=False)
@@ -372,6 +383,19 @@ test -s .config/escreen/development/developer-v1.key
 mkdir -p "pgs/apps/$1/base"
 cp "/output/root/usr/lib/pgs/apps/$1/info.json" "pgs/apps/$1/base/info.json"
 python3 -I -B pgs/tools/escreen dev-package "$1" --root /output/root --dev-version --out /sign/release --json >/sign/receipt.json
+cd /sign/release
+tar -cf - -C /sign receipt.json -C /sign/release -- *
+"""
+
+# Same isolated signer as dev-package, but never transforms a -dev manifest.
+PUBLISH = """umask 077
+mkdir -p "$HOME/.config/escreen/development"
+trap 'rm -f "$HOME/.config/escreen/development/developer-v1.key"' EXIT
+tar -xf -
+set -- --app "$1" --expect-version "$2" --repo "$3"
+if [ -z "$6" ]; then set -- "$1" "$2" "$3" "$4"; fi
+if [ -f pgs/previous.json ]; then set -- "$@" --previous pgs/previous.json; fi
+python3 -I -B pgs/tools/pgs_publish.py --root /output/root --out /sign/release "$@" >/sign/receipt.json
 cd /sign/release
 tar -cf - -C /sign receipt.json -C /sign/release -- *
 """

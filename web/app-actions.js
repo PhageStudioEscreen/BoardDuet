@@ -26,6 +26,15 @@ const appActions=(()=>{
       params:{app:id,grant:route.grant,project:route.project,connection:route.connection,policy:g?.scope}};
     current.development=route.development;
     if(route.development)current.params={op:"info",id:route.development,connection:route.connection,app:id};
+    const publish=$("treePublish");
+    const profile=window.developmentGuide?.current();
+    const runner=compilerPanel.setup?.().view?.runner;
+    const matched=profile&&(route.development===profile.id||
+      (route.grant&&route.connection===profile.connection&&runner?.id===route.project&&
+       (runner.development===profile.id||profile.entry&&runner.entry===profile.entry)));
+    publish.hidden=!matched||id==="menu";
+    publish.disabled=locked;
+    publish.onclick=()=>personalPublisher.open(profile,id,title);
     $("treePackage").hidden=!route.development||id==="menu";
     $("treePackage").disabled=locked;
     edit.disabled=locked||(!access&&!route.development);

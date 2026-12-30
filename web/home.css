@@ -576,3 +576,18 @@ main>#appRail{display:none}
 #officialSignature{font-size:13px;color:#43636a}
 #officialSignature summary{cursor:pointer}
 #officialSignature code{display:block;white-space:normal;overflow-wrap:anywhere;margin-top:8px}
+
+#treeDetails #treePublish{color:#087469;background:#edfaf6;border-color:#a5d7cc}
+#publishDialog{width:min(510px,94vw)}
+#publishApp,#publishError{overflow-wrap:anywhere}
+#publishChoices{display:grid;gap:10px}
+#publishChoices label{display:flex;align-items:flex-start;gap:10px;padding:13px;border:1px solid #d8e8e5;border-radius:11px;cursor:pointer}
+#publishChoices label:has(:checked){border-color:var(--green);background:#f1faf8}
+#publishChoices input{accent-color:var(--green);margin-top:4px;flex:none}
+#publishChoices span{font-weight:600}
+#publishChoices small{display:block;margin-top:4px;color:#536b74;font-weight:400;line-height:1.5}
+#publishFacts{display:grid;grid-template-columns:auto minmax(0,1fr);margin:0;gap:10px 14px;font-size:13px}
+#publishFacts dt,#publishMore summary{color:#526974}
+#publishFacts dd,#publishMore pre{overflow-wrap:anywhere;white-space:pre-wrap;margin:0;user-select:text}
+#publishMore summary{cursor:pointer;font-size:13px}
+#publishMore pre{font-size:12px;margin-top:8px}
