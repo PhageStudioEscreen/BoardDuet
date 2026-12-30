@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "repository": "https://github.com/PhageStudioEscreen/escreen.git",
+  "branch": "master",
+  "submodules": {
+    "lvgl": "https://github.com/PhageStudioEscreen/lvgl.git",
+    "modules/cherryrb": "https://github.com/cherry-embedded/CherryRB.git"
+  },
+  "image": "ghcr.io/phagestudioescreen/escreen-ubuntu:1.0.0@sha256:8f82ceb95daefdd40c17efb381132fd6c06182ea58d340fb3b2c46afb7cd4afd",
+  "sdk": {
+    "target": "rk3506",
+    "version": 1,
+    "sha256": "b719a013bb5a72e026817234663f47e0527ae5eb7d4dc205589a945999f03c22",
+    "size": 92971739
+  }
+}

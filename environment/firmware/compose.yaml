@@ -1,0 +1,16 @@
+name: boardduet-firmware
+services:
+  ubuntu:
+    platform: linux/amd64
+    image: ${BOARDDUET_IMAGE:-boardduet/escreen-ubuntu:local}
+    pull_policy: never
+    build: ..
+    working_dir: /home/builder/rk3506
+    init: true
+    command: ["sleep", "infinity"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - home:/home/builder
+volumes:
+  home: {}
