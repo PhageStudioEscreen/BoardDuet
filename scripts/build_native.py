@@ -18,6 +18,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 from boardduet.core import TOOL_DIRS, USB_SUPPORT
 from boardduet.updates import VERSION, asset_names, version_tuple
+from boardduet.web_assets import WEB_FILES
 from rkctl_remote import Client
 from scripts.build_packages import COMMON, ROOT, install_linux_resources, is_tool_binary, tool_files
 
@@ -71,7 +72,7 @@ def smoke_test(executable, version):
                 role = json.load(response)
             if not role["setup"] or role["version"] != version:
                 raise RuntimeError(f"Incorrect first-run state: {role}")
-            for path in ("/", "/boardduet.svg", "/app.js", "/workstation.js", "/vendor/xterm.mjs"):
+            for path in WEB_FILES:
                 with opener.open(address + path, timeout=8) as response:
                     if not response.read():
                         raise RuntimeError(f"Empty resource: {path}")

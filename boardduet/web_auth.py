@@ -1,5 +1,7 @@
 """First-run enrollment and password authentication for the management UI."""
+import hashlib
 import hmac
+import json
 import os
 import re
 import secrets
@@ -11,27 +13,53 @@ import time
 from cryptography.exceptions import InvalidKey
 from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 
-from boardduet.core import Fault, require
+from boardduet.core import Fault, atomic_json, require
+
+SESSION_SECONDS = 12 * 3600
+REMEMBER_SECONDS = 15 * 86400
+MAX_DEVICES = 32
 
 # Accept exactly the PHC profile written below. A corrupt record is never
 # interpreted as "not registered" or allowed to set arbitrary resource limits.
 PHC = re.compile(r"\$argon2id\$v=19\$m=65536,t=3,p=2\$[A-Za-z0-9+/]{22}\$[A-Za-z0-9+/]{43}")
 
 
-def read_hash(path):
+def read_private(path, limit):
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     except FileNotFoundError:
-        require(not path.is_symlink(), "BAD_PASSWORD_FILE", "密码文件不能是符号链接")
+        require(not path.is_symlink(), "BAD_PASSWORD_FILE", "认证文件不能是符号链接")
         return None
     with os.fdopen(fd, "rb") as f:
         info = os.fstat(fd)
         require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not path.is_symlink()
                 and (os.name == "nt" or (info.st_uid == os.getuid() and not info.st_mode & 0o077)),
-                "BAD_PASSWORD_FILE", "密码文件必须为当前用户私有的普通文件")
-        encoded = f.read(256).decode("ascii").removesuffix("\n")
-        require(info.st_size < 256 and PHC.fullmatch(encoded), "BAD_PASSWORD_FILE", "密码哈希文件无效")
-        return encoded
+                "BAD_PASSWORD_FILE", "认证文件必须为当前用户私有的普通文件")
+        require(info.st_size <= limit, "BAD_PASSWORD_FILE", "认证文件过大")
+        return f.read(limit + 1)
+
+
+def read_hash(path):
+    data = read_private(path, 256)
+    if data is None:
+        return None
+    encoded = data.decode("ascii").removesuffix("\n")
+    require(PHC.fullmatch(encoded), "BAD_PASSWORD_FILE", "密码哈希文件无效")
+    return encoded
+
+
+def read_devices(path):
+    # Bad optional state must never enable sign-in or disable password login.
+    try:
+        data = json.loads(read_private(path, 8192) or b"{}")
+        now = time.time()
+        if isinstance(data, dict) and len(data) <= MAX_DEVICES:
+            return {key: end for key, end in data.items()
+                    if re.fullmatch("[a-f0-9]{64}", key) and isinstance(end, (float, int))
+                    and now < end <= now + REMEMBER_SECONDS}
+    except (OSError, ValueError, RecursionError, Fault):
+        pass
+    return {}
 
 
 def create_hash(path, password):
@@ -54,8 +82,11 @@ class WebAuth:
     def __init__(self, state):
         self.path = state / "web-password.hash"
         self.encoded = read_hash(self.path)
-        self.lock = threading.Lock()
+        self.password_lock = threading.Lock()
+        self.session_lock = threading.Lock()
         self.sessions = {}
+        self.device_path = state / "web-devices.json"
+        self.devices = read_devices(self.device_path) if self.encoded else {}
         self.attempts = {}
         # Old random login codes cannot be used as passwords or sessions.
         legacy = state / "web-code.txt"
@@ -73,7 +104,7 @@ class WebAuth:
                 "BAD_PASSWORD", "请输入非空密码，最多 1024 个字符")
         password = value.encode("utf-8")
         # Bound memory usage and serialize competing first-run submissions.
-        with self.lock:
+        with self.password_lock:
             now = time.monotonic()
             since, count = self.attempts.get(address, (now, 0))
             if now - since >= 60:
@@ -96,14 +127,66 @@ class WebAuth:
                     self.attempts[address] = (since, count + 1)
                     raise Fault("BAD_PASSWORD", "密码不正确，请重新输入") from exc
             self.attempts.pop(address, None)
-            token = secrets.token_urlsafe(32)
-            self.sessions = {key: end for key, end in self.sessions.items() if end > now}
-            self.sessions[token] = now + 12 * 3600
-            return token
+        with self.session_lock:
+            return self._issue()
+
+    def _issue(self, device=None):
+        now = time.monotonic()
+        self.sessions = {key: row for key, row in self.sessions.items() if row[0] > now}
+        token = secrets.token_urlsafe(32)
+        self.sessions[token] = (now + SESSION_SECONDS, device)
+        return token
+
+    def _device_key(self, origin, selector, cookie):
+        # Cookies are host-wide, not port-wide. Require a separate origin-local
+        # selector as well as the HttpOnly cookie. Neither works on its own.
+        if (not self.encoded or not isinstance(selector, str) or not re.fullmatch(r"[A-Za-z0-9_-]{24}", selector)
+                or not isinstance(cookie, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", cookie)):
+            return None
+        return hashlib.sha256("\0".join((self.encoded, origin, selector, cookie)).encode()).hexdigest()
+
+    def _save_devices(self, devices):
+        atomic_json(self.device_path, devices)
+        self.devices = devices
+
+    def remember(self, token, origin):
+        selector, cookie = secrets.token_urlsafe(18), secrets.token_urlsafe(32)
+        key = self._device_key(origin, selector, cookie)
+        with self.session_lock:
+            require(key and token in self.sessions, "UNAUTHORIZED", "请重新登录")
+            now = time.time()
+            devices = {k: end for k, end in self.devices.items() if end > now}
+            if len(devices) >= MAX_DEVICES:
+                del devices[min(devices, key=devices.get)]
+            devices[key] = now + REMEMBER_SECONDS
+            self._save_devices(devices)
+            self.sessions[token] = (self.sessions[token][0], key)
+        return selector, cookie
+
+    def resume(self, origin, selector, cookie, current=""):
+        key = self._device_key(origin, selector, cookie)
+        with self.session_lock:
+            require(key and self.devices.get(key, 0) > time.time(), "UNAUTHORIZED", "免登录已失效，请重新登录")
+            end, device = self.sessions.get(current, (0, None))
+            if device == key and end > time.monotonic():
+                return current
+            return self._issue(key)
 
     def valid(self, token):
-        return isinstance(token, str) and self.sessions.get(token, 0) > time.monotonic()
+        if not isinstance(token, str):
+            return False
+        with self.session_lock:
+            end, device = self.sessions.get(token, (0, None))
+            return end > time.monotonic() and (device is None or self.devices.get(device, 0) > time.time())
 
-    def logout(self, token):
-        with self.lock:
+    def logout(self, token, origin="", selector=None, cookie=None):
+        # A different tab may have opted in after this tab signed in normally.
+        presented = self._device_key(origin, selector, cookie)
+        with self.session_lock:
+            _, device = self.sessions.get(token, (0, None))
+            revoke = {key for key in (device, presented) if key in self.devices}
+            if revoke:
+                self._save_devices({k: end for k, end in self.devices.items() if k not in revoke})
+                self.sessions = {k: row for k, row in self.sessions.items() if row[1] not in revoke}
             self.sessions.pop(token, None)
+            return bool(revoke)

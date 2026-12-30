@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main, 'verify/install-*']
-    paths: [install.sh, install.ps1, .github/workflows/install.yml]
+    paths: ['scripts/install/**', .github/workflows/install.yml]
 permissions:
   contents: read
 jobs:
@@ -34,11 +34,11 @@ jobs:
           if sys.platform == "win32":
               exe = Path(os.environ["LOCALAPPDATA"]) / "BoardDuet/BoardDuet.exe"
               cmd = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-                     "& ([scriptblock]::Create((Get-Content -Raw install.ps1))) -Preview -NoStart"]
+                     "& ([scriptblock]::Create((Get-Content -Raw scripts/install/install.ps1))) -Preview -NoStart"]
           else:
               exe = (Path.home() / "Applications/BoardDuet.app/Contents/MacOS/BoardDuet"
                      if sys.platform == "darwin" else Path("/usr/bin/boardduet"))
-              cmd = ["bash", "install.sh", "--preview", "--no-start"]
+              cmd = ["bash", "scripts/install/install.sh", "--preview", "--no-start"]
           # Exercise the exact default too. A preview-only repository must fail
           # closed without even creating the install target.
           stable = [arg.replace(" -Preview ", " ") for arg in cmd if arg != "--preview"]

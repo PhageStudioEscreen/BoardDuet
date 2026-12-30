@@ -2,20 +2,22 @@
 
 [中文](./README.md) · [Agent setup](#build-server-agent-setup) · [Install](#one-line-install-or-upgrade) · [User guide (Chinese)](./docs/user-guide.md) · [Downloads](https://github.com/PhageStudioEscreen/BoardDuet/releases)
 
-BoardDuet lets developers and AI agents share a physical board. Monitor serial output, debug over ADB, and review Rockchip firmware writes in your browser. The current target is **PGS escreen 191 (RK3506, eMMC)**. The 229 is not supported yet.
+BoardDuet lets developers and AI agents share a physical board. Monitor serial output, debug over ADB, and review Rockchip firmware writes in your browser. The current target is **ESCREEN 1.91‘ (RK3506, eMMC)**. The 229 is not supported yet.
+
+> **Development build only**: the existing paired CLI can send text and screenshots without a separate model or API key. With [proposal-only access](./docs/user-guide.md#让-ai-准备由你决定是否更新), it can stage firmware for your review without shell access or automatic flashing. Use matching workbench and client versions.
 
 ## One-line install or upgrade
 
-Run **one** command on the computer connected to the board. Desktop packages include ADB, Fastboot and `upgrade_tool`. No GitHub login, repository checkout or Android SDK is required.
+Run **one** command on the computer connected to the keyboard. Desktop packages include ADB, Fastboot and `upgrade_tool`. No GitHub login, repository checkout or Android SDK is required.
 
-The installer verifies SHA-256 and installs the [latest stable release](https://github.com/PhageStudioEscreen/BoardDuet/releases/latest) by default. **Upgrading from v0.9.0 to [v0.9.1](https://github.com/PhageStudioEscreen/BoardDuet/releases/tag/v0.9.1)?** [Stop the old service](#stop-and-upgrade), then run the command below without a preview flag.
+The installer verifies SHA-256 and selects the [latest stable release](https://github.com/PhageStudioEscreen/BoardDuet/releases/latest) by default. To try the current development code, [run from source](./CONTRIBUTING.md#从源码运行).
 
 ### Windows 11 x64
 
 Run in PowerShell. The installer starts BoardDuet and creates a desktop shortcut.
 
 ```powershell
-irm https://raw.githubusercontent.com/PhageStudioEscreen/BoardDuet/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/PhageStudioEscreen/BoardDuet/main/scripts/install/install.ps1 | iex
 ```
 
 ### macOS or Ubuntu desktop
@@ -23,7 +25,7 @@ irm https://raw.githubusercontent.com/PhageStudioEscreen/BoardDuet/main/install.
 Run in Terminal. macOS automatically selects Apple silicon or Intel and installs to `~/Applications`. Ubuntu x86_64 installs a DEB with an application menu entry.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/PhageStudioEscreen/BoardDuet/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/PhageStudioEscreen/BoardDuet/main/scripts/install/install.sh | bash
 ```
 
 ### Ubuntu server
@@ -31,20 +33,23 @@ curl -fsSL https://raw.githubusercontent.com/PhageStudioEscreen/BoardDuet/main/i
 Run as a regular user on an x86_64 server. The systemd user service listens on localhost and continues running after SSH logout.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/PhageStudioEscreen/BoardDuet/main/install.sh | bash -s -- --server
+curl -fsSL https://raw.githubusercontent.com/PhageStudioEscreen/BoardDuet/main/scripts/install/install.sh | bash -s -- --server
 ```
 
 On your own computer, run `ssh -N -L 18765:127.0.0.1:8765 user@server` with your SSH account and server address. Keep the connection open and visit [http://127.0.0.1:18765](http://127.0.0.1:18765/).
 
 > Ubuntu requires curl and system Python 3. The installer requests sudo when needed and configures USB rules and user groups. Do not run the whole command as root. Sign out and back in after group changes.
 
-Review the [PowerShell](./install.ps1) or [Bash](./install.sh) script before running it. For manual installation, download a [release asset](https://github.com/PhageStudioEscreen/BoardDuet/releases) for your platform, not the source archive.
+Review the [PowerShell](./scripts/install/install.ps1) or [Bash](./scripts/install/install.sh) script before running it. For manual installation, download a [release asset](https://github.com/PhageStudioEscreen/BoardDuet/releases) for your platform, not the source archive.
 
 ## First run
 
 1. **Set a password.** Desktop installs open the [local workbench](http://127.0.0.1:8765/). For a remote server, use the forwarded address above. Never expose the management port to the public internet.
-2. **Bind the board.** Choose **检测设备** (Detect) → **设备设置** (Settings). Bind ADB while the system is running and Rockusb when the same board is in Loader mode. For serial monitoring, select the port and baud rate. Windows drivers are under **设备工具与路径** (Device tools and paths).
-3. **Optional: connect an agent.** Open the advanced SSH panel under **远程连接** (Remote connection) or send the [setup prompt](#build-server-agent-setup) to your build server agent.
+2. **Connect the keyboard by USB.** The screen needs no separate cable. On the computer with the keyboard, open [VIA](https://via.phagestudio.cn/), select the keyboard and enable **USB HUB** under **通用配置** (General settings). [See the switch](./web/via-usb-hub.png).
+3. **Check the device.** Select the computer with the keyboard in BoardDuet. Go to **新手指南 → 检测设备** (Guide → Detect), check the ADB identifier, then choose **确认绑定** (Confirm binding). You do not need upgrade mode for normal use.
+4. **Describe what you want.** On **首页** (Home), choose a new feature, a revision or troubleshooting. Edit the prompt and copy it into your existing AI tool. Pairing is optional. Switch to **专业工具** (Professional tools) for a terminal, firmware or event logs.
+
+![BoardDuet development build: guided keyboard setup, AI handoff and update status](./docs/images/home.png)
 
 ## Build server agent setup
 
@@ -54,7 +59,7 @@ A build-only host needs the restricted CLI, not the desktop app or a second Boar
 
 Use automatic pairing if the USB host can SSH into the build server. If SSH works only in the opposite direction, use a dedicated profile and local forwarding to the Linux USB host. See the [setup guide](./docs/agent-setup.md), [CLI reference](./docs/agent-guide.md) and [Agent Skill](./integrations/skills/boardduet/SKILL.md).
 
-![BoardDuet showing simulated serial output, ADB status and a boot-only selection](./docs/images/workstation.png)
+![BoardDuet showing Agent notices separately from system approvals with simulated devices](./docs/images/agent-notices.png)
 
 ## Stop and upgrade
 
@@ -72,19 +77,19 @@ Closing the browser does not stop the service. Wait for flashing to finish, then
 **Windows 11 x64 · PowerShell**
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/PhageStudioEscreen/BoardDuet/main/install.ps1))) -Preview
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/PhageStudioEscreen/BoardDuet/main/scripts/install/install.ps1))) -Preview
 ```
 
 **macOS / Ubuntu desktop**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/PhageStudioEscreen/BoardDuet/main/install.sh | bash -s -- --preview
+curl -fsSL https://raw.githubusercontent.com/PhageStudioEscreen/BoardDuet/main/scripts/install/install.sh | bash -s -- --preview
 ```
 
 **Ubuntu server**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/PhageStudioEscreen/BoardDuet/main/install.sh | bash -s -- --server --preview
+curl -fsSL https://raw.githubusercontent.com/PhageStudioEscreen/BoardDuet/main/scripts/install/install.sh | bash -s -- --server --preview
 ```
 
 </details>

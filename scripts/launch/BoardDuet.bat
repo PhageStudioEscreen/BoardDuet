@@ -1,8 +1,9 @@
 @echo off
 setlocal
 cd /d "%~dp0"
+if not exist "boardduet\__main__.py" cd /d "%~dp0..\.."
 if not "%~1"=="" (
-  call rkctl.bat serve --open %*
+  call "%~dp0rkctl.bat" serve --open %*
 ) else (
   set "PY=python"
   if exist ".venv\Scripts\python.exe" set "PY=.venv\Scripts\python.exe"

@@ -6,11 +6,13 @@ import json
 import re
 import secrets
 import socket
+import tempfile
 import threading
 import time
+from pathlib import Path
 
 from boardduet.agent_link import SSHConnection, probe, settings
-from boardduet.core import Fault, atomic_json, ordered, require
+from boardduet.core import Fault, atomic_json, digest, ordered, require
 from boardduet.pairing import COMMAND, profile
 from rkctl_remote import Client, ReplyError
 
@@ -52,6 +54,8 @@ def call(peer, action, params, session="web"):
 
 
 class Stations(SSHConnection):
+    source_id = "station"
+
     def __init__(self, backend):
         super().__init__(backend)
         self.file = backend.state / "station.json"
@@ -63,6 +67,8 @@ class Stations(SSHConnection):
             try:
                 cfg = json.loads(self.file.read_text("utf-8"))
                 self.saved = dict(options(cfg), key=cfg["key"], fingerprint=cfg["fingerprint"])
+                if cfg.get("firmware_dir"):
+                    self.saved["firmware_dir"] = cfg["firmware_dir"]
             except (OSError, ValueError, KeyError, TypeError, Fault):
                 self.message = "请重新填写服务器连接"
 
@@ -78,6 +84,7 @@ class Stations(SSHConnection):
             owner = term.state()["owner"]
             if owner.startswith(prefix):
                 term.release(owner)
+            self.backend.close_console(prefix)
             self.backend.storage.forget_remote(prefix)
 
     def prune(self):
@@ -106,15 +113,20 @@ class Stations(SSHConnection):
                         clients=[s["name"] for s in self.sessions.values() if s["role"] == "server" and s.get("ready")],
                         devices=[dict(id=k, name=s["name"], board=s["board"]) for k, s in routes.items()])
 
-    def route(self, target, action, params, session):
+    def peer(self, target):
         with self.lock:
             route = self._routes().get(target)
             require(route, "STATION_OFFLINE", "远程设备已离线，未切换至本机")
-            peer = route["peer"]
+            return route["peer"]
+
+    def route(self, target, action, params, session):
+        peer = self.peer(target)
         if target.startswith("shared-"):
             # A shared board uses the Linux build directory just like a local
             # board. Only the selected immutable snapshots cross the tunnel.
             cfg = self.backend.cfg
+            if action == "flash.browse":
+                return self.backend.dispatch(action, params, session=session)
             if action == "flash.scan":
                 return self.backend.storage.partitions(cfg, params["mode"], params.get("build"),
                                                        params.get("parameter_path"))
@@ -124,10 +136,44 @@ class Stations(SSHConnection):
                 settings = call(peer, action, p, session)
                 if action == "config.set" and source != cfg["source"]:
                     self.backend.configure({"source": source})
-                return dict(settings, source=source, paths=cfg["paths"], fb_paths=cfg["fb_paths"])
+                return dict(settings, source=source)
             if action == "flash.plan" and ("parameter_sha256" in params or params.get("build")):
                 params = self._upload_plan(cfg, peer, params, session)
         return call(peer, action, params, session)
+
+    def relay_plan(self, target, source, p, session):
+        """The SSH source stays here. Only the chosen files and layout go to the device owner."""
+        peer = self.peer(target)
+        parts = ordered(p["mode"], p["parts"])
+        task = dict(board=p["board"], mode=p["mode"], parts=parts)
+        try:
+            task["target"] = call(peer, "snapshot.check", task, session)
+        except Fault as exc:
+            if exc.code in ("DENIED", "BAD_ACTION"):
+                raise Fault("UPGRADE_REQUIRED", "接板端尚不支持一次性快照，请更新接板端工作台") from exc
+            raise
+        client = Client(peer, board=p["board"], session=session)
+        require(self.backend.downloading.acquire(False), "DEVICE_BUSY", "正在获取另一份固件快照")
+        uploads = {}
+        try:
+            with tempfile.TemporaryDirectory(dir=self.backend.snapshots, prefix="relay-") as tmp:
+                folder = Path(tmp)
+                images = source.firmware(p, parts, folder, relay=True)
+                require(self.peer(target) is peer, "STATION_OFFLINE", "接板端已重新连接，请重新预览")
+                with translate_errors():
+                    for key in dict.fromkeys(["parameter", *parts]):
+                        sha = images[key]["artifact_id"] if key in images else digest(folder / key)
+                        uploads[key] = client.stage(folder / key, sha)
+                task.update(uploads=uploads, reboot=p.get("reboot", False), abort=p.get("abort", True))
+                plan = call(peer, "snapshot.plan", task, session)
+                uploads.clear()
+                plan["sftp"] = dict(host=p["server"][0], folder=p["folder"])
+                return plan
+        finally:
+            self.backend.downloading.release()
+            for upload in uploads.values():
+                with contextlib.suppress(Fault):
+                    call(peer, "artifact.abort", dict(board=p["board"], upload=upload), session)
 
     def _upload_plan(self, cfg, peer, params, session):
         parts = ordered(params["mode"], params["parts"])
@@ -276,9 +322,7 @@ class Stations(SSHConnection):
         with self.lock:
             if self.stopping:
                 raise asyncio.CancelledError
-            if cfg != self.saved:
-                atomic_json(self.file, cfg)
-                self.saved = cfg.copy()
+            self.save_endpoint(cfg)
             self.outgoing = dict(peer=peer, name=cfg["host"], board=info["board"],
                                  shared_token=share["token"] if share else None)
 

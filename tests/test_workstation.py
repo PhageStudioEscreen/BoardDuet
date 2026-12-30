@@ -18,7 +18,7 @@ import asyncssh
 
 from boardduet.agent_link import Link, settings
 from boardduet.backend import Backend
-from boardduet.core import Fault, commands, instance_lock, rock_targets, tool_paths
+from boardduet.core import ROOT, Fault, commands, instance_lock, rock_targets, tool_paths
 from boardduet.server import Handler, Listener
 from rkctl import reopen
 from rkctl_remote import Client, ReplyError
@@ -161,16 +161,17 @@ class Workstation(unittest.TestCase):
                 srv.auth.unlock("test", dict(password=passwords[outcomes.index(False)]))
 
     def test_platform_tools(self):
+        # Explicit settings work; dropping binaries beside the launcher is not configuration.
         for name in ("adb", "fastboot", "upgrade_tool", "adb.exe", "fastboot.exe", "upgrade_tool.exe", "Android/adb.exe"):
             file = self.root / name
             file.parent.mkdir(exist_ok=True)
             file.touch(mode=0o755)
-        for system in ("darwin", "win32", "linux"):
-            with patch("boardduet.core.platform.machine", return_value="x86_64"):
-                paths = tool_paths(system=system, root=self.root)
-            self.assertTrue(all(p.is_file() and (p.suffix == ".exe") == (system == "win32")
-                                for p in paths.values()))
-        self.assertEqual(tool_paths(system="win32", root=self.root)["adb"], self.root / "Android/adb.exe")
+        with patch("boardduet.core.shutil.which", return_value=None), patch.dict(
+                os.environ, {"ANDROID_HOME": str(self.root / "no-sdk")}):
+            paths = tool_paths(system="win32", root=self.root)
+            self.assertEqual(paths["adb"], self.root / "tools/windows/adb.exe")
+            self.assertEqual(paths["fastboot"], self.root / "tools/windows/fastboot.exe")
+            self.assertEqual(paths["rockusb"], self.root / "tools/windows/upgrade_tool.exe")
         self.b.configure({"platform_tools": str(self.root)})
         self.assertEqual(self.b.tools["adb"].parent, self.root)
         with self.assertRaises(Fault):
@@ -178,7 +179,7 @@ class Workstation(unittest.TestCase):
 
     def test_linux_arch_and_sdk_paths(self):
         sdk = self.root / "Android" / "Sdk" / "platform-tools"
-        tool = self.root / "linux" / "x86_64" / "upgrade_tool"
+        tool = self.root / "tools" / "linux-x86_64" / "upgrade_tool"
         sdk.mkdir(parents=True)
         tool.parent.mkdir(parents=True)
         for path in (tool, sdk / "adb", sdk / "fastboot"):
@@ -357,6 +358,24 @@ class Workstation(unittest.TestCase):
             with self.assertRaisesRegex(Fault, "udev"):
                 self.b.enumerate("adb")
 
+    def test_local_folder_browser(self):
+        (self.root / "sdk 目录").mkdir()
+        (self.root / "sdk 目录" / "child").mkdir()
+        (self.root / "parameter.txt").write_text(PARAMETER)
+        (self.root / "boot.img").write_bytes(b"boot")
+        with patch("boardduet.firmware.Path.home", return_value=self.root):
+            data = self.b.dispatch("flash.browse", {})
+        self.assertEqual(data["path"], str(self.root))
+        self.assertEqual(data["parameter"], "parameter.txt")
+        self.assertIn("sdk 目录", data["folders"])
+        self.assertFalse({"boot.img", "parameter.txt", "child"}.intersection(data["folders"]))
+        self.assertEqual(data["trail"][-2]["path"], str(self.root.parent))
+        with self.assertRaises(Fault):
+            self.b.dispatch("flash.browse", {"folder": str(self.root)}, peer="shared")
+        for folder in ("relative", str(self.root / "boot.img"), str(self.root / "missing")):
+            with self.assertRaises(Fault):
+                self.b.dispatch("flash.browse", dict(folder=folder))
+
     def test_guest_privileges(self):
         with listener(self.b, 18765) as s:
             s.secret = secrets.token_urlsafe(24)
@@ -368,6 +387,7 @@ class Workstation(unittest.TestCase):
             self.assertTrue(call("doctor")["ok"])
             self.assertNotIn("source", call("workspace.info")["result"])
             for action in ("service.stop", "ui.update", "ui.upgrade", "link.status", "link.code", "link.revoke",
+                           "link.client_update", "link.client_check",
                            "config.get", "config.set", "serial.takeover", "adb.shell"):
                 self.assertFalse(call(action, params={"board": self.b.cfg["board"]})["ok"], action)
 
@@ -417,6 +437,7 @@ class DeviceStations(SSHFixture):
 
         cfg = await run("config.get")
         self.assertEqual(cfg["board"], "linux")
+        self.assertIn("workstation", (await run("flash.browse", folder=str(self.home)))["folders"])
         self.assertNotIn("rockchip_tools", cfg)
         with self.assertRaises(Fault) as denied:
             await run("config.set", rockchip_tools=str(self.home))
@@ -462,6 +483,7 @@ class DeviceStations(SSHFixture):
                                            dict(board="escreen-191", **params), "qa")
 
         layout = await run("flash.scan", mode="rockusb")
+        self.assertEqual((await run("flash.browse", folder=str(self.home)))["parameter"], "parameter.txt")
         plan = await run("flash.plan", mode="rockusb", parts=["boot"],
                          parameter_sha256=layout["parameter"]["sha256"])
         self.assertFalse(self.b.run.writes)
@@ -515,6 +537,60 @@ class DeviceStations(SSHFixture):
 
 
 class Connection(SSHFixture):
+    async def test_update_only_cli_preserves_pairing_and_grants(self):
+        program = await self.connect_legacy_client()
+        self.b.configure(dict(agent_control=True, agent_parts=["boot"], minutes=10))
+        profile = self.home / ".config/rkctl/client.json"
+        saved = {p: (p.stat().st_ino, p.read_bytes()) for p in
+                 (profile, self.link.paired, self.link.file, self.b.file)}
+        guest_code = self.link.dispatch("link.code", {})["code"]
+        client = Client(json.loads(profile.read_text()), board=self.b.cfg["board"])
+        old = self.link.status()["client"]
+        self.assertFalse(old["notify"])
+        self.assertTrue(old["can_update"])
+        with self.assertRaises(ReplyError):
+            await asyncio.to_thread(client.call, "link.client_update", confirm=old["check_id"])
+        with self.assertRaises(Fault):
+            self.link.manage_client(True, {})
+        refreshed = (await asyncio.to_thread(self.link.manage_client, False, {}))["client"]
+        with self.assertRaises(Fault):
+            self.link.manage_client(True, dict(confirm=old["check_id"]))
+        status = await asyncio.to_thread(self.link.manage_client, True, dict(confirm=refreshed["check_id"]))
+        self.assertTrue(status["client"]["current"] and status["client"]["notify"])
+        self.assertFalse(status["client"]["can_update"])
+        self.assertEqual(program.read_bytes(), (ROOT / "rkctl_remote.py").read_bytes())
+        self.assertEqual(program.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(saved, {p: (p.stat().st_ino, p.read_bytes()) for p in saved})
+        self.assertEqual(guest_code, self.link.dispatch("link.code", {})["code"])
+        self.assertEqual(self.ops.count("create"), 1)
+        self.assertEqual(self.ops.count("install"), 0)
+        self.assertTrue((await asyncio.to_thread(client.call, "notify", text="测试"))["ok"])
+
+    async def test_client_update_refuses_changes_and_failing_candidate(self):
+        program = await self.connect_legacy_client()
+        original = program.read_bytes()
+        confirm = self.link.status()["client"]["check_id"]
+        program.write_bytes(original + b"\n# local edit\n")
+        with self.assertRaises(Fault) as error:
+            await asyncio.to_thread(self.link.manage_client, True, dict(confirm=confirm))
+        self.assertEqual(error.exception.code, "CLIENT_CHANGED")
+        self.assertTrue(program.read_bytes().endswith(b"# local edit\n"))
+        program.write_bytes(original)
+        checked = (await asyncio.to_thread(self.link.manage_client, False, {}))["client"]
+        with patch("boardduet.agent_link.client_program", return_value=b"raise SystemExit(1)\n"), self.assertRaises(Fault):
+            await asyncio.to_thread(self.link.manage_client, True, dict(confirm=checked["check_id"]))
+        self.assertEqual(list(program.parent.iterdir()), [program])
+        self.assertEqual(program.read_bytes(), original)
+        self.assertFalse(self.link.status()["client_busy"])
+        original_path = program.with_name("private-script")
+        program.rename(original_path)
+        program.symlink_to(original_path)
+        checked = (await asyncio.to_thread(self.link.manage_client, False, {}))["client"]
+        self.assertFalse(checked["can_update"])
+        with self.assertRaises(Fault):
+            self.link.manage_client(True, dict(confirm=checked["check_id"]))
+        self.assertEqual(original_path.read_bytes(), original)
+
     async def test_pair_reconnect_revoke(self):
         self.b.configure(dict(agent_control=True, minutes=10))
         self.link.dispatch("link.pair", self.cfg)

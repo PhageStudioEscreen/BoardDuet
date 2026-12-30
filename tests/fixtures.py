@@ -22,8 +22,8 @@ from tests.fakes import FakeTools
 
 
 @contextlib.contextmanager
-def listener(backend, guest=None, listen="127.0.0.1"):
-    with Listener(backend, 0, remote=bool(guest), guest=guest, listen=listen) as server:
+def listener(backend, guest=None, listen="127.0.0.1", *, port=0):
+    with Listener(backend, port, remote=bool(guest), guest=guest, listen=listen) as server:
         thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
         thread.start()
         try:
@@ -79,7 +79,8 @@ class SSHFixture(unittest.IsolatedAsyncioTestCase):
             *a, **kw, config=None)))
         self.ops = []
         server = await asyncssh.create_server(lambda: self.ssh, "127.0.0.1", 0,
-            server_host_keys=[asyncssh.generate_private_key("ssh-ed25519")], process_factory=self.process)
+            server_host_keys=[asyncssh.generate_private_key("ssh-ed25519")], process_factory=self.process,
+            sftp_factory=lambda channel: asyncssh.SFTPServer(channel, chroot=os.fsencode(self.home)))
         self.addAsyncCleanup(server.wait_closed)
         self.addCleanup(server.close)
         self.addAsyncCleanup(asyncio.to_thread, self.link.close)
@@ -93,7 +94,7 @@ class SSHFixture(unittest.IsolatedAsyncioTestCase):
 
     async def process(self, process):
         op = process.command.removeprefix(COMMAND)
-        self.assertIn(op, ("check", "ports", "create", "install", "verify", "join"))
+        self.assertIn(op, ("check", "ports", "create", "install", "verify", "update-client", "join"))
         self.ops.append(op)
         child = await asyncio.create_subprocess_exec(sys.executable, "-c", INSTALL, op, cwd=self.home,
             env=dict(os.environ, HOME=str(self.home), RKCTL_HOME=str(self.home / ".rkctl")), stdin=-1, stdout=-1, stderr=-1)
@@ -112,6 +113,29 @@ class SSHFixture(unittest.IsolatedAsyncioTestCase):
                 break
             await asyncio.sleep(.025)
         self.fail((phase, self.link.status(), self.ops))
+
+    async def sftp_only_server(self, root):
+        ssh = SandboxSSH()
+        ssh.password = secrets.token_urlsafe(24)
+        key = asyncssh.generate_private_key("ssh-ed25519")
+        server = await asyncssh.create_server(lambda: ssh, "127.0.0.1", 0, server_host_keys=[key],
+            sftp_factory=lambda channel: asyncssh.SFTPServer(channel, chroot=os.fsencode(root)))
+        self.addAsyncCleanup(server.wait_closed)
+        self.addCleanup(server.close)
+        return dict(host="tester@127.0.0.1", port=server.get_port(), password=ssh.password,
+                    fingerprint=key.get_fingerprint())
+
+    async def connect_legacy_client(self):
+        """Exercise an older CLI which can call doctor but has no notify command."""
+        self.link.dispatch("link.pair", self.cfg)
+        await self.wait("online")
+        self.link.dispatch("link.disconnect", {})
+        await self.wait("idle")
+        program = self.home / ".local/bin/rkctl-remote"
+        program.write_bytes(program.read_bytes().replace(b'groups.append("notify")', b'pass'))
+        self.link.dispatch("link.connect", self.cfg)
+        await self.wait("online")
+        return program
 
     def start_server(self):
         self.server_board = Backend(self.home / ".rkctl", FakeTools())

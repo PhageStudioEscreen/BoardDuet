@@ -1,3 +1,9 @@
+# Local planning notes, never part of source or release archives.
+/docs/local/
+GOAL.md
+DONE.md
+TODO.md
+
 .venv/
 __pycache__/
 *.pyc
@@ -15,6 +21,7 @@ client.json
 local.json
 web-code.txt
 web-password.hash
+web-devices.json
 paired.json
 *.rkpair.json
 *.pem
@@ -27,6 +34,7 @@ dist/
 Thumbs.db
 
 station.json
+sftp.json
 connection.json
 rk-diagnostic.json
 serial.bin

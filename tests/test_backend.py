@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -36,7 +37,7 @@ from boardduet.core import (
 from boardduet.server import Listener
 from boardduet.storage import inside
 from rkctl_remote import Client, ReplyError
-from tests.fakes import PARAMETER, FakeTools
+from tests.fakes import PARAMETER, FakeTools, fake_adb_console
 
 
 class Logic(unittest.TestCase):
@@ -88,7 +89,7 @@ class Logic(unittest.TestCase):
         # Exercise exactly the same mutex semantics without locking the real bench.
         with patch("boardduet.core.INSTANCE_MUTEX", rf"Local\RKBenchTest-{os.getpid()}"):
             with instance_lock():
-                with self.assertRaisesRegex(Fault, "GUI"):
+                with self.assertRaisesRegex(Fault, "运行"):
                     with instance_lock():
                         self.fail("second instance")
 
@@ -100,7 +101,7 @@ class Integration(unittest.TestCase):
         self.fake = FakeTools()
         self.b = Backend(self.root, self.fake)
         self.b.cfg.update(source=str(self.root), board="fixture", adb="ADB1", fastboot="FB1",
-                          rockusb="123", paths={}, fb_paths={}, agent_control=False, agent_parts=[], expires=0)
+                          rockusb="123", agent_control=False, agent_parts=[], expires=0)
         for file in ("BOOT.img", "uboot.img", "MiniLoaderAll.bin"):
             (self.root / file).write_bytes(file.encode())
 
@@ -135,6 +136,7 @@ class Integration(unittest.TestCase):
         data.write_bytes(b"abc")
         info = {"build": "build1", "images": {"boot": {"file": "boot.img", "size": 3, "sha256": digest(data)}}}
         (build / "manifest.json").write_text(json.dumps(info))
+        self.b.configure(dict(agent_propose=True, minutes=10))
         self.plan(remote=True, build="build1")
         data.write_bytes(b"bcd")
         with self.assertRaisesRegex(Fault, "摘要"):
@@ -145,6 +147,14 @@ class Integration(unittest.TestCase):
             self.plan("rockusb", ["parameter"])
         with self.assertRaisesRegex(Fault, "未回退"):
             self.plan(overrides={"boot": str(self.root / "gone.img")})
+
+    def test_custom_image_only_applies_to_selected_plan(self):
+        custom = self.root / "alternate.img"
+        custom.write_bytes(b"alternate boot")
+        first = self.plan(overrides={"boot": str(custom)})
+        self.assertEqual(first["images"]["boot"]["artifact_id"], digest(custom))
+        self.assertEqual(self.plan()["images"]["boot"]["artifact_id"], digest(self.root / "BOOT.img"))
+        self.assertFalse(self.fake.writes)
 
     def test_parameter_drives_both_flash_panels(self):
         with self.assertRaisesRegex(Fault, "未找到 parameter"):
@@ -254,10 +264,77 @@ class Integration(unittest.TestCase):
         self.finish()
         with self.assertRaisesRegex(Fault, "未在限定时间"):
             self.call("job.verify", job=job["job_id"], timeout=.05)
+        self.assertEqual(self.call("job.get", job=job["job_id"])["verification"]["code"], "TIMEOUT")
         self.assertTrue(self.call("job.verify", job=job["job_id"], text="", version="6.1.test")["match"])
 
+    def test_discovery_reports_modes_and_typed_errors(self):
+        for mode, expected in (("Mode=Loader", "loader"), ("Mode=Maskrom", "maskrom"),
+                               ("Rockusb SN=Loader", "unknown")):
+            self.fake.ld = "List of rockusb connected(1)\nDevNo=1 LocationID=123 " + mode
+            row = self.call("devices.list")["rockusb"][0]
+            self.assertEqual((row["mode"], row["state"]), (expected, "rockusb"))
+        self.fake.ld = "connected(2)\nDevNo=1 LocationID=123 Mode=Loader"
+        self.assertEqual(self.call("devices.list")["rockusb"], [dict(id="", mode="unknown", state="rockusb")]*2)
+
+        def failing(args, **kwargs):
+            if args[1] == "ld":
+                raise Fault("TOOL_UNAVAILABLE", "missing tool")
+            raise Fault("TOOL_FAILED", "LIBUSB_ERROR_ACCESS")
+
+        self.b.run = failing
+        with patch("boardduet.backend.sys.platform", "linux"):
+            result = self.call("devices.list")
+        self.assertEqual(result["adb_code"], "USB_PERMISSION")
+        self.assertEqual(result["rockusb_code"], "TOOL_UNAVAILABLE")
+        self.assertEqual(result["adb"], [])
+        self.assertFalse(self.fake.writes)
+
+    def test_first_run_binding_requires_fresh_and_unique_confirmation(self):
+        self.b.cfg.update(adb="", agent_propose=True, expires=time.time()+60)
+        params = dict(target="ADB1", confirm="ADB1")
+        self.assertFalse(self.call("doctor", remote=True)["can_bind_adb"])
+        with self.assertRaises(Fault):
+            self.call("devices.bind_adb", **params)  # No previous detection.
+        self.call("devices.list")
+        with self.assertRaisesRegex(Fault, "接板电脑"):
+            self.call("devices.bind_adb", remote=True, **params)
+        with self.assertRaisesRegex(Fault, "确认"):
+            self.call("devices.bind_adb", target="ADB1")
+        for rows in ("ADB1 unauthorized", "ADB1 offline", "ADB1 device\nADB1 device", "OTHER device"):
+            self.fake.adb = rows
+            self.call("devices.list")
+            with self.assertRaisesRegex(Fault, "重新检测"):
+                self.call("devices.bind_adb", **params)
+        self.fake.adb = "ADB1 device\nOTHER device"
+        with self.assertRaisesRegex(Fault, "重新检测"):
+            self.call("devices.bind_adb", **params)  # New list since last scan.
+        self.assertFalse(self.b.cfg["adb"])
+        self.assertTrue(self.b.cfg["agent_propose"])
+        self.call("devices.list")
+        self.assertEqual(self.call("devices.bind_adb", **params), {"adb": "ADB1"})
+        self.assertEqual(json.loads(self.b.file.read_text())["adb"], "ADB1")
+        self.assertFalse(self.b.cfg["agent_propose"] or self.b.cfg["expires"])
+        with self.assertRaisesRegex(Fault, "已有 ADB"):
+            self.call("devices.bind_adb", target="OTHER", confirm="OTHER")
+        self.assertEqual(self.b.cfg["adb"], "ADB1")
+        self.assertFalse(self.fake.writes or self.b.console)
+
+    def test_failed_write_records_attempt_before_launch(self):
+        def fail(args, log=None, **kwargs):
+            if log:
+                job = self.b.journal.find(self.b.active)
+                self.assertEqual(job["attempted"], ["boot"])
+                raise Fault("TOOL_FAILED", "模拟工具返回失败")
+            return self.fake(args, **kwargs)
+
+        self.b.run = fail
+        self.submit(self.plan(reboot=True))
+        self.finish()
+        job = self.call("job.find", request_id="unique")
+        self.assertEqual((job["code"], job["attempted"], job["done"]), ("TOOL_FAILED", ["boot"], []))
+
     def test_191_safety_and_wait(self):
-        self.assertEqual(self.call("doctor")["profile"]["model"], "PGS escreen 191")
+        self.assertEqual(self.call("doctor")["profile"]["model"], "ESCREEN 1.91‘")
         self.assertEqual(self.call("devices.wait", True, mode="rockusb")["id"], "123")
         for output, code in [("List of rockusb connected(0)", "TIMEOUT"),
                              ("List of rockusb connected(2)", "TARGET_AMBIGUOUS"),
@@ -269,12 +346,13 @@ class Integration(unittest.TestCase):
         self.fake.ld = FakeTools().ld
         with self.assertRaises(Fault):
             self.b.configure({"agent_parts": ["uboot"], "minutes": 5})
+        self.b.configure(dict(agent_propose=True, minutes=10))
         sha = self.b.storage.commit(self._temp(b"loader"))["artifact_id"]
         plan = self.plan("rockusb", ["loader"], remote=True, images={"loader": sha})
         self.assertEqual(plan["risks"], ["loader"])
         with self.assertRaisesRegex(Fault, "Web"):
             self.submit(plan, remote=True)
-        with self.assertRaisesRegex(Fault, "191"):
+        with self.assertRaisesRegex(Fault, r"ESCREEN 1\.91‘"):
             self.plan("rockusb", ["parameter"], remote=True, images={"parameter": sha})
         with (self.root / "BOOT.img").open("wb") as f:
             f.truncate(12 * 1024**2 + 1)
@@ -288,6 +366,7 @@ class Integration(unittest.TestCase):
         self.submit(plan)
         self.finish()
         self.assertEqual(self.call("job.find", request_id="unique")["state"], "failed")
+        self.assertEqual(self.call("job.find", request_id="unique")["attempted"], [])
         self.assertEqual(self.fake.writes, [])
 
     def test_bad_partition_and_ambiguous_rockusb(self):
@@ -312,9 +391,9 @@ class Integration(unittest.TestCase):
         self.assertEqual(self.fake.writes[0][-1 if sys.platform in ("darwin", "linux") else 2], "-noreset")
         self.assertEqual(len(self.fake.writes), 1)
         self.assertEqual(self.call("job.get", job=job["job_id"])["state"], "cancelled")
+        self.assertEqual(self.call("job.get", job=job["job_id"])["attempted"], ["loader"])
 
     def test_simultaneous_retries_start_one_tool(self):
-        from concurrent.futures import ThreadPoolExecutor
         self.fake.wait = threading.Event()
         plan = self.plan()
         with ThreadPoolExecutor(max_workers=5) as pool:
@@ -329,18 +408,19 @@ class Integration(unittest.TestCase):
         sha = self.b.storage.commit(self._temp(b"boot"))["artifact_id"]
         plan = self.plan(remote=True, images={"boot": sha})
         self.b.cfg["expires"] = time.time() - 1
-        with self.assertRaisesRegex(Fault, "Web"):
+        with self.assertRaisesRegex(Fault, "失效"):
             self.submit(plan, remote=True)
+        self.assertFalse(self.b.pending)
         self.assertFalse(self.fake.writes)
 
     def test_permission_and_corrupt_snapshot(self):
         sha = self.b.storage.commit(self._temp(b"b"))["artifact_id"]
+        self.b.configure(dict(agent_propose=True, minutes=10))
         p = self.plan(remote=True, images={"boot": sha})
         with self.assertRaisesRegex(Fault, "Web"):
             self.submit(p, remote=True)
-        self.b.cfg.update(agent_parts=["boot"], expires=time.time()+60)
         self.b.storage.file(sha).write_bytes(b"changed")
-        self.submit(p, remote=True)
+        self.submit(p)
         self.finish()
         self.assertFalse(self.fake.writes)
         self.assertEqual(self.call("job.find", request_id="unique")["code"], "IMAGE_CHANGED")
@@ -349,6 +429,41 @@ class Integration(unittest.TestCase):
         tmp = self.b.storage.temp()
         tmp.write_bytes(data)
         return tmp
+
+    @unittest.skipIf(os.name == "nt", "POSIX fake adb executable")
+    def test_interactive_adb_isolation_and_shutdown(self):
+        self.b.tools["adb"] = fake_adb_console(self.root)
+        self.addCleanup(self.b.close_console)
+        with self.assertRaises(Fault):
+            self.call("adb.console.open", True, target="ADB1")
+        with self.assertRaises(Fault):
+            self.call("adb.console.open", target="OLD")
+        token = self.call("adb.console.open", target="ADB1")["token"]
+        with self.assertRaises(Fault):
+            self.b.dispatch("adb.console.write", dict(board="fixture", token=token, text="x"), session="other")
+        with self.assertRaises(Fault):
+            self.call("adb.console.read", token="bad")
+        self.call("adb.console.write", token=token, text="cd /work\rpwd\r")
+        seen = ""
+        for _ in range(10):
+            seen += self.call("adb.console.read", token=token)["text"]
+            if "\r\n/work\r\n" in seen:
+                break
+        self.assertIn("\r\n/work\r\n", seen)
+        self.assertNotIn("/work", str(self.call("events", after=0)))
+        process = self.b.console.proc
+        self.submit(self.plan("rockusb"))
+        self.finish()
+        self.assertIsNotNone(process.poll())
+        self.assertIsNone(self.b.console)
+        self.b.configure({"agent_control": True, "minutes": 1})
+        self.call("adb.console.open", True, target="ADB1")
+        self.b.configure({"agent_control": False})
+        self.assertIsNone(self.b.console)
+        self.call("adb.console.open", target="ADB1")
+        self.b.console.deadline = 0
+        self.b.prune_console()
+        self.assertIsNone(self.b.console)
 
     def test_adb_and_remote_access(self):
         with self.assertRaises(Fault):
@@ -459,6 +574,7 @@ class Integration(unittest.TestCase):
         self.assertFalse(self.fake.writes)
 
     def test_remote_approval_preserves_request_id(self):
+        self.b.configure(dict(agent_propose=True, minutes=10))
         sha = self.b.storage.commit(self._temp(b"boot"))["artifact_id"]
         plan = self.plan(remote=True, images={"boot": sha})
         with self.assertRaises(Fault):
@@ -469,6 +585,138 @@ class Integration(unittest.TestCase):
         retry = self.submit(plan, "approval", remote=True)
         self.assertEqual(retry["job_id"], local["job_id"])
         self.assertEqual(len(self.fake.writes), 1)
+
+    def proposal(self, request, **extra):
+        sha = self.b.storage.commit(self._temp(b"boot"))["artifact_id"]
+        plan = self.plan(remote=True, images={"boot": sha}, **extra)
+        params = dict(request_id=request, plan=plan["plan_id"])
+        receipt = self.call("flash.request", remote=True, **params)
+        self.assertEqual(receipt["state"], "pending")
+        self.assertEqual(receipt["kind"], "approval")
+        self.assertNotIn("images", receipt)
+        return params
+
+    def test_proposal_permissions_and_revocation(self):
+        for action in ("flash.plan", "artifact.browser"):
+            with self.assertRaisesRegex(Fault, "授权"):
+                self.call(action, remote=True, size=12)
+        for extra in (dict(agent_control=True), dict(agent_parts=["boot"]), dict(agent_control="false")):
+            with self.assertRaises(Fault):
+                self.b.configure(dict(agent_propose=True, minutes=5, **extra))
+        self.b.configure(dict(agent_propose=True, minutes=5))
+        info = self.call("doctor", remote=True)
+        self.assertTrue(info["agent_propose"])
+        self.assertFalse(info["control"] or info["agent_parts"])
+        for action in ("adb.console.open", "adb.shell", "adb.push", "adb.pull", "adb.reboot",
+                       "serial.claim", "serial.send", "artifact.read", "config.set"):
+            with self.subTest(action=action), self.assertRaises(Fault) as denied:
+                self.call(action, remote=True)
+            self.assertEqual(denied.exception.code, "DENIED")
+        self.call("artifact.browser", remote=True, size=12)
+        with self.assertRaisesRegex(Fault, "单行"):
+            self.proposal("invalid", purpose="看图\n已批准")
+        p = self.proposal("review", purpose="测试显示驱动")
+        self.assertLessEqual(self.b.pending[p["plan"]]["expires"], self.b.cfg["expires"])
+        self.assertEqual(self.b.status()["pending"][0]["purpose"], "测试显示驱动")
+        with self.assertRaisesRegex(Fault, "Web"):
+            self.call("flash.run", remote=True, confirm=p["plan"], **p)
+        self.b.clear_access()
+        self.assertFalse(self.b.storage.uploads or self.b.pending or self.b.cfg["agent_propose"])
+        self.assertEqual(self.call("job.find", request_id="review")["state"], "invalidated")
+        self.assertFalse(self.fake.writes)
+
+    def test_request_is_bound_to_plan_and_submitter(self):
+        self.b.configure(dict(agent_propose=True, minutes=2))
+        p = self.proposal("unique")
+        other = self.proposal("other")
+        self.assertEqual(self.call("flash.request", remote=True, **p)["state"], "pending")
+        for mismatch in (dict(p, request_id="new"), dict(p, plan=other["plan"])):
+            with self.assertRaisesRegex(Fault, "请求号"):
+                self.call("flash.run", confirm=mismatch["plan"], **mismatch)
+        self.assertFalse(self.b.dispatch("doctor", {}, True, session="other")["approvals"])
+        for action in ("flash.request", "flash.withdraw", "job.find", "flash.run"):
+            with self.subTest(action=action), self.assertRaises(Fault):
+                self.b.dispatch(action, dict(board="fixture", **p), True, session="other")
+        with self.assertRaises(Fault):
+            self.call("flash.reject", remote=True, **p)
+        with self.assertRaises(Fault):
+            self.call("flash.withdraw", **p)
+        self.call("flash.reject", **p)
+        self.call("flash.withdraw", remote=True, **other)
+        self.assertFalse(self.b.pending or self.b.journal.recent())
+        self.b.journal.db.close()
+        self.b = Backend(self.root, self.fake)
+        for req, state in ((p, "rejected"), (other, "withdrawn")):
+            self.assertEqual(self.call("job.find", remote=True, **req)["state"], state)
+            with self.assertRaises(Fault):
+                self.call("flash.run", confirm=req["plan"], **req)
+        with self.assertRaisesRegex(Fault, "请求号"):
+            self.submit(self.plan(), "unique")
+        self.assertFalse(self.fake.writes)
+
+    def test_expired_and_interrupted_proposals_never_resume(self):
+        self.b.configure(dict(agent_propose=True, minutes=1))
+        p = self.proposal("timeout")
+        self.call("artifact.browser", remote=True, size=42)
+        with patch("time.time", return_value=time.time() + 62):
+            self.assertEqual(self.call("job.find", remote=True, **p)["state"], "expired")
+            self.assertFalse(self.b.storage.uploads)
+            with self.assertRaises(Fault):
+                self.call("flash.run", confirm=p["plan"], **p)
+        other = self.proposal("restart")
+        self.b.journal.db.close()
+        self.b = Backend(self.root, self.fake)
+        self.assertEqual(self.call("job.find", remote=True, **other)["state"], "invalidated")
+        self.assertFalse(self.b.pending or self.b.journal.recent() or self.fake.writes)
+
+    def test_explicit_request_never_auto_runs_even_with_allowlist(self):
+        self.b.configure(dict(agent_parts=["boot"], minutes=5))
+        p = self.proposal("manual", purpose="仅供接板人查看")
+        with self.assertRaisesRegex(Fault, "Web"):
+            self.call("flash.run", remote=True, **p)
+        self.assertFalse(self.fake.writes)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            jobs = list(pool.map(lambda _: self.call("flash.run", confirm=p["plan"], **p), range(4)))
+        self.finish()
+        self.assertEqual(len({job["job_id"] for job in jobs}), 1)
+        self.assertFalse(self.b.journal.approvals())
+        self.assertEqual(self.call("job.find", remote=True, **p)["state"], "succeeded")
+        self.assertNotIn("purpose", self.b.journal.recent()[0])
+        self.assertEqual(len(self.fake.writes), 1)
+
+    def test_approval_and_withdrawal_have_a_single_winner(self):
+        self.b.configure(dict(agent_propose=True, minutes=5))
+        p = self.proposal("simultaneous")
+        start = threading.Barrier(2)
+
+        def decide(withdraw):
+            start.wait(timeout=5)
+            try:
+                if withdraw:
+                    return self.call("flash.withdraw", remote=True, **p)
+                return self.call("flash.run", confirm=p["plan"], **p)
+            except Fault as exc:
+                self.assertIn(exc.code, ("NO_REQUEST", "STALE_PLAN"))
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(decide, [True, False]))
+        self.finish()
+        self.assertEqual(sum(bool(x) for x in outcomes), 1)
+        final = self.call("job.find", remote=True, **p)
+        self.assertEqual(final["state"], "withdrawn" if outcomes[0] else "succeeded")
+        self.assertEqual(len(self.fake.writes), int(bool(outcomes[1])))
+        self.assertFalse(self.b.pending)
+
+    def test_rebinding_drops_proposal_access_and_invalidates_receipt(self):
+        self.b.configure(dict(agent_propose=True, minutes=5))
+        p = self.proposal("rebind")
+        self.b.configure(dict(adb="OTHER"))
+        self.assertFalse(self.b.cfg["agent_propose"] or self.b.cfg["expires"])
+        self.assertEqual(self.call("job.find", remote=True, **p)["state"], "invalidated")
+        with self.assertRaises(Fault):
+            self.call("flash.run", confirm=p["plan"], **p)
+        self.assertFalse(self.fake.writes)
 
     def test_serial_loopback(self):
         from serial import serial_for_url
@@ -518,6 +766,34 @@ class Integration(unittest.TestCase):
         self.assertEqual((self.root / ".local/bin/rkctl-remote").read_bytes(),
                          Path(rkctl_remote.__file__).read_bytes())
         self.assertEqual(json.loads((self.root / ".config/rkctl/client.json").read_text())["port"], 18766)
+
+    def test_cli_proposal_round_trip(self):
+        profile = self.root / "client.json"
+        pairing.pair(self.root, profile, 18766)
+        self.b.configure(dict(agent_propose=True, minutes=5))
+        with Listener(self.b, 0, remote=True) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                cfg = json.loads(profile.read_text())
+                profile.write_text(json.dumps(dict(cfg, port=server.server_port)))
+                def cli(*args):
+                    env = dict(os.environ, RKCTL_PROFILE=str(profile), RK_SESSION="reviewer", RK_BOARD="fixture",
+                               PYTHONIOENCODING="utf-8")
+                    out = subprocess.check_output([sys.executable, rkctl_remote.__file__, *args, "--json"], env=env)
+                    return json.loads(out)["result"]
+
+                self.assertTrue(cli("doctor")["agent_propose"])
+                plan = cli("flash", "plan", "--mode", "fastboot", "--parts", "boot", "--image",
+                           "boot=" + str(self.root / "BOOT.img"), "--purpose", "更新内核")
+                self.assertEqual(plan["purpose"], "更新内核")
+                params = ("--plan", plan["plan_id"], "--request-id", "manual-1")
+                self.assertEqual(cli("flash", "request", *params)["state"], "pending")
+                self.assertEqual(cli("job", "find", "--request-id", "manual-1")["plan_id"], plan["plan_id"])
+                cli("flash", "withdraw", *params)
+                self.assertEqual(cli("job", "find", "--request-id", "manual-1")["state"], "withdrawn")
+                self.assertFalse(self.fake.writes or self.b.journal.recent())
+            finally:
+                server.shutdown()
 
     def test_real_tls_client_and_upload(self):
         profile = self.root / "client.json"

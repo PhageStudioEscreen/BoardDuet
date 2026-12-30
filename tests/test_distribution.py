@@ -1,7 +1,11 @@
 """Release boundary checks: no network, devices, SDK or native build tools needed."""
 import hashlib
+import os
+import re
 import shutil
 import struct
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,10 +13,42 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from boardduet.core import ROOT, TOOL_DIRS, tool_paths, windows_adb_cache
+from boardduet.web_assets import WEB_FILES
 from scripts import build_packages as packages
 
 
 class Distribution(unittest.TestCase):
+    @unittest.skipUnless(sys.platform in ("linux", "darwin"), "POSIX desktop launchers")
+    def test_launchers_find_source_and_archive_roots(self):
+        # Don't touch the user's running service, open a browser or access devices.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "BoardDuet demo"
+            module = root / "boardduet"
+            module.mkdir(parents=True)
+            (module / "__init__.py").touch()
+            (module / "__main__.py").write_text("import os; print(os.getcwd())")
+            python = root / ".venv/bin/python3"
+            python.parent.mkdir(parents=True)
+            python.symlink_to(sys.executable)
+            for folder in (root / "scripts/launch", root):
+                folder.mkdir(parents=True, exist_ok=True)
+                for name in ("BoardDuet.sh", "BoardDuet.command"):
+                    with self.subTest(folder=folder, name=name):
+                        shutil.copy2(packages.package_source(name), folder / name)
+                        result = subprocess.run(["sh", str(folder / name)], cwd=tmp, check=True,
+                                                capture_output=True, text=True, timeout=10,
+                                                env={"HOME": tmp, "PATH": os.defpath})
+                        self.assertEqual(Path(result.stdout.strip()), root.resolve())
+
+    def test_web_assets_are_served_and_shipped(self):
+        html = (ROOT / "web/index.html").read_text(encoding="utf-8")
+        references = set(re.findall(r'(?:src|href)="(/[^"]+)"', html))
+        self.assertTrue(references <= WEB_FILES.keys(), references - WEB_FILES.keys())
+        for route in WEB_FILES:
+            name = "web/" + (route[1:] or "index.html")
+            self.assertIn(name, packages.COMMON)
+            self.assertTrue((ROOT / name).is_file())
+
     def test_package_layout(self):
         self.assertEqual(ROOT, packages.ROOT)
         sources = {p.relative_to(ROOT).as_posix() for p in (ROOT / "boardduet").rglob("*.py")}
@@ -22,9 +58,8 @@ class Distribution(unittest.TestCase):
         for platform, extra in packages.DIST_FILES.items():
             with self.subTest(platform=platform):
                 files = packages.COMMON + extra
-                self.assertTrue(all((ROOT / name).is_file() for name in files))
-                self.assertFalse(any(name.startswith(("scripts/", "tests/", "packaging/")) for name in files))
-                self.assertEqual("legacy/flash_gui.py" in files, platform == "Windows")
+                self.assertTrue(all(packages.package_source(name).is_file() for name in files))
+                self.assertFalse(any(name.startswith(("scripts/", "tests/", "packaging/", "legacy/")) for name in files))
 
     def test_bundled_tools_and_explicit_overrides(self):
         for system, directory in TOOL_DIRS.items():
@@ -114,13 +149,22 @@ class Distribution(unittest.TestCase):
                 with ZipFile(archive) as z:
                     files = set(z.namelist())
                     self.assertEqual(z.read("LICENSE"), (packages.ROOT / "LICENSE").read_bytes())
+                    self.assertFalse({"GOAL.md", "DONE.md", "TODO.md"}.intersection(Path(f).name for f in files))
+                    self.assertFalse(any(f.startswith(("scripts/", "docs/local/", "legacy/")) for f in files))
                     if name == "rkctl-remote.zip":
                         self.assertEqual(files, {"rkctl-remote", "AGENT_GUIDE.md", "boardduet/SKILL.md", "LICENSE"})
                         continue
                     self.assertTrue({"THIRD_PARTY_NOTICES.md", "SECURITY.md", "boardduet/web_auth.py",
+                                     "web/folders.js", "web/collaboration.js", "web/session.js",
+                                     "web/guide.js", "web/diagnostics.js", "web/via-usb-hub.png",
+                                     "web/home.js", "web/home.css", "web/keyboard.svg",
                                      "web/vendor/xterm.LICENSE", "web/vendor/addon-fit.LICENSE",
                                      "licenses/pyserial.LICENSE"} <= files)
-                    system = packages.SYSTEMS[name.removeprefix("BoardDuet-").removesuffix(".zip")]
+                    platform = name.removeprefix("BoardDuet-").removesuffix(".zip")
+                    for launcher in packages.DIST_FILES[platform]:
+                        if "/" not in launcher:
+                            self.assertEqual(z.read(launcher), (ROOT / "scripts/launch" / launcher).read_bytes())
+                    system = packages.SYSTEMS[platform]
                     tools = set(packages.tool_files(system))
                     self.assertEqual({f for f in files if f.startswith("tools/")}, tools | {"tools/README.md"})
                     for tool in tools:
@@ -129,7 +173,7 @@ class Distribution(unittest.TestCase):
                             self.assertTrue((z.getinfo(tool).external_attr >> 16) & 0o111)
                     for file in files - tools:
                         self.assertFalse(file.startswith(("Android/", "platform-tools/", ".git/", ".rkctl/")))
-                        self.assertNotIn(Path(file).name, {"adb", "fastboot", "upgrade_tool", "web-password.hash"})
+                        self.assertNotIn(Path(file).name, {"adb", "fastboot", "upgrade_tool", "web-password.hash", "web-devices.json"})
                         self.assertNotIn(Path(file).suffix.lower(), {".exe", ".dll", ".cat", ".inf", ".ini", ".pdf",
                                                                     ".json", ".pem", ".key", ".sqlite", ".img", ".log"})
 

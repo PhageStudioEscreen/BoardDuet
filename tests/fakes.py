@@ -42,3 +42,32 @@ class FakeTools:
         if "push" in args:
             return "OK"
         raise AssertionError(args)
+
+
+def fake_adb_console(folder):
+    """PTY-like echo fixture; never interpret input as a host shell command."""
+    path = folder / "adb"
+    path.write_text(r'''#!/usr/bin/env python3
+import os
+import sys
+assert sys.argv[1:] == ["-s", "ADB1", "shell", "-tt", "-e", "none"]
+os.write(1, b"device-ready\r\n$ ")
+line = b""
+cwd = b"/"
+while chunk := os.read(0, 1024):
+    for key in chunk:
+        if key == 3:
+            line = b""
+            os.write(1, b"^C\r\n$ ")
+        elif key == 13:
+            if line.startswith(b"cd "):
+                cwd = line[3:]
+            result = {b"pwd": cwd, b"uname -r": b"6.1.test"}.get(line, b"")
+            os.write(1, b"\r\n" + result + b"\r\n$ ")
+            line = b""
+        else:
+            line += bytes([key])
+            os.write(1, bytes([key]))
+''', encoding="utf-8")
+    path.chmod(0o755)
+    return path

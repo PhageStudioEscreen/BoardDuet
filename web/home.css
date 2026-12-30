@@ -1,0 +1,180 @@
+/* The view switch remains available in the full workstation. */
+#views{display:flex;gap:3px;padding:3px;border:1px solid #dce6e7;background:#f1f5f6;border-radius:9px;flex:none}
+#views button{background:transparent;border:0;padding:0 12px;height:30px;width:auto;font-size:13px;font-weight:600;color:#576f7d}
+#views [aria-pressed=true]{color:#006e61;background:white;box-shadow:0 1px 4px #16394a20}
+#views button:hover{color:var(--green)}
+.stepButtons{display:flex;flex-direction:column;align-items:center;gap:10px}
+
+.home .wrap{max-width:1260px}
+.home main.wrap{display:flex;flex-direction:column;gap:18px;height:auto;padding-block:clamp(18px,3vh,34px)}
+.home .workspace{grid-template-columns:minmax(0,1.8fr) minmax(325px,1fr);gap:18px}
+.home #channels,.home #timeline,.home #firmwareSide,.home #terminalPanel>.tabbar,.home #detect{display:none}
+.home #terminalPanel{height:auto}
+.home .panel{border-radius:16px;box-shadow:0 3px 8px #193e5310;background:white;border-color:#dfe8eb}
+#deviceHome{position:relative;isolation:isolate;overflow:hidden;background:linear-gradient(108deg,#102636,#133441 60%,#134a4c);color:#f7ffff;border-radius:18px;box-shadow:0 4px 12px #193c4b17}
+#deviceHome:before{content:"";position:absolute;inset:0;background:radial-gradient(#78c4bb48 1px,transparent 1.2px) 0 0/19px 19px;mask-image:linear-gradient(to right,transparent 28%,#000);z-index:-1}
+#keyboardArt{height:100%;width:46%;object-fit:contain;position:absolute;right:2%;top:0;z-index:-1;pointer-events:none}
+#deviceIntro{padding:clamp(24px,2.5vw,36px);width:54%}
+.homeSite{color:#cbe0e6;font-size:13px;font-weight:500;gap:9px;flex-wrap:wrap}
+#siteIcon{display:flex;color:#7ce2ca}
+#siteIcon svg{width:17px;height:17px}
+#siteLabel{overflow-wrap:anywhere;max-width:65%}
+#changeSite{color:#82edd5;border-bottom:1px solid #5eb5a57a;border-radius:0}
+#scanStamp{color:#b2cbd3;border-left:1px solid #51717d;padding-left:12px;margin-left:3px;font-size:12px}
+#homeStep #assistStart{display:block;margin:18px 0 0;max-width:none;padding:0;text-align:left}
+#homeStep #stepIcon{display:none}
+#homeStep #stepTitle{font-size:clamp(23px,2.4vw,32px);letter-spacing:-.5px;line-height:1.36}
+#homeStep #stepHint{font-size:14px;color:#c5d8e1;line-height:1.75;max-width:38em;margin-top:7px;white-space:pre-line;text-wrap:pretty}
+#homeStep .stepButtons{margin-top:21px;flex-direction:row;gap:18px;flex-wrap:wrap}
+#homeStep #stepAction{background:#68e2c4;color:#083d39;border:0;font-size:14px;min-width:114px;height:38px;margin:0}
+#homeStep #stepAction:hover:not(:disabled){background:#91f5db}
+#homeStep #helpVia{color:#d5ebe9;font-size:13px}
+#homeStep #helpVia:hover,#changeSite:hover{color:white;text-decoration:underline;background:none}
+#shareNotice{border:1px solid #eed6ac;background:#fff8e9;border-radius:12px;color:#78450d;padding:10px 18px;gap:12px}
+#shareNotice div{flex:1;min-width:0;font-size:13px}
+#shareScope{font-size:12px;color:#82591e;overflow-wrap:anywhere}
+#shareNotice .sym{color:#9d5508;background:#ffedc4}
+#shareNotice button{flex:none;color:#7d531c;background:transparent;border-color:#e0bf86;height:30px;font-size:12px}
+
+.home #assist{overflow:visible}
+.home .agentBar{padding:19px 24px;background:white;border-bottom:1px solid #e8eef0;gap:10px}
+.home .agentBar .sym{display:none}
+.home #agentStatus,.homeHeading h2,#shortcutsHeading{font-size:17px;color:var(--ink);font-weight:650}
+.home #agentDetail{margin-top:4px;overflow-wrap:anywhere}
+.home .agentName{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.home #agentState{font-size:12px}
+.home #health{border:0;color:#516b77;padding:0 4px}
+.home .assistFoot{padding:13px 24px}
+.home #agentFeed{flex:1 1 auto;max-height:clamp(275px,45vh,560px);padding:18px 24px}
+.home .assistFoot p{margin-right:auto}
+#inboxMode.unread:before{content:"";width:7px;height:7px;background:#e49227;border-radius:50%}
+#homeGoals{padding:22px 24px;align-content:center;flex:1;display:grid;grid-template-columns:minmax(0,1fr)}
+#homeGoals h2{font-size:16px;line-height:1.4}
+#homeGoals p{margin-top:5px;color:#607580}
+.goalChoices,.shortcuts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:17px}
+.goalChoices button{height:auto;flex-direction:column;align-items:flex-start;gap:3px;padding:16px;white-space:normal;text-align:left;border-radius:12px;background:#f9fbfc}
+.goalChoices b{margin-top:9px;font-size:14px}
+.goalChoices small{font-size:12px;color:#637786;font-weight:400}
+.goalChoices .sym{width:35px;height:35px;border-radius:10px}
+.goalChoices .sym svg{width:20px;height:20px}
+.goalChoices button:nth-child(2) .sym{background:#e7f0ff;color:#4067b4}
+.goalChoices button:nth-child(3) .sym{background:#f0ecff;color:#7450c5}
+#terminalPanel #homeGoals button:hover{border-color:#89cfc3;background:#f1fbf8}
+#overview{display:flex;flex-direction:column;gap:18px;min-width:0}
+#overview .panel{padding:20px 22px}
+#overview .panel:first-child{flex:1;display:flex;flex-direction:column}
+.homeHeading{justify-content:space-between}
+.homeHeading svg{color:var(--green)}
+#allTasks{font-size:13px}
+#taskSummary{margin-top:15px;background:#f3f7f8;padding:14px 16px;border-radius:11px;overflow-wrap:anywhere;flex:1;display:flex;justify-content:center;flex-direction:column}
+#taskSummary p{margin-top:4px;color:#526977;font-size:13px;line-height:1.7}
+#taskSummary[data-kind=warn]{background:#fff5e4;color:#824a00}
+#taskSummary[data-kind=warn] p{color:#7b571d}
+#taskSummary[data-kind=busy],#taskSummary[data-kind=ok]{background:#e9f8f3;color:#096655}
+#taskAction,#localReviews{width:100%;margin-top:12px}
+#localReviews{color:#844d08;border-color:#e8cb9a}
+.shortcuts{gap:9px;margin-top:13px}
+.shortcuts button{flex-direction:column;font-size:12px;gap:8px;height:74px;padding:0;border-radius:10px;color:#385569}
+.shortcuts button svg{color:#187568;width:19px;height:19px}
+#records{width:min(530px,94vw);overscroll-behavior:contain}
+#recordsScope{padding:13px 20px 0;overflow-wrap:anywhere}
+#records #jobPanel{overflow:visible}
+#records .reviewPlan{flex-direction:column;white-space:normal}
+#stationRows div{min-width:0}
+#stationRows p{font-size:12px;font-weight:400;overflow-wrap:anywhere}
+#shareOption{border-radius:10px;padding:12px 14px;border:1px solid var(--edge)}
+#shareOption label{font-weight:600;color:#304858}
+#shareOption b{font-size:11px;color:#894a04;background:#ffebc6;padding:2px 6px;border-radius:5px;white-space:nowrap}
+#shareOption p{margin-top:5px;font-size:12px}
+#shareOption:has(:checked){border-color:#dfaf5d;background:#fff8eb}
+#shareOption #shareHint{color:#814507;font-weight:550}
+@media(min-width:926px) and (max-height:820px){
+ .home main.wrap{gap:14px;padding-block:16px}
+ #deviceIntro{padding-block:22px}
+ #homeStep #assistStart{margin-top:12px}
+ #homeStep .stepButtons{margin-top:16px}
+ .home .agentBar,.home .assistFoot{padding-block:12px}
+ #homeGoals,#overview .panel{padding-block:16px}
+ #overview{gap:14px}
+ .goalChoices button{padding-block:12px}
+ .shortcuts button{height:64px}
+ #shareNotice{padding-block:7px}
+}
+
+@media(max-width:1220px){
+ .bar:has(#views:not([hidden])){gap:8px}
+ .bar:has(#views:not([hidden])) .status{display:none}
+ #views button{padding-inline:9px}
+}
+@media(max-width:1120px){
+ .bar:has(#views:not([hidden]))>.ghost span{display:none}
+ .bar:has(#views:not([hidden]))>.ghost{width:34px;flex:none;border:1px solid var(--edge)}
+ .home .workspace{grid-template-columns:minmax(0,1.6fr) minmax(295px,1fr);gap:14px}
+ #overview{gap:14px}
+ #overview .panel,.home .agentBar,.home .assistFoot,#homeGoals,.home #agentFeed{padding-inline:17px}
+ .goalChoices{gap:8px}
+ .goalChoices button{padding:12px}
+}
+@media(max-width:925px){
+ /* Reserve two lines so a polling update can't move the action between
+    pointer-down and pointer-up when a request replaces the last receipt. */
+ #taskSummary p{min-height:3.4em}
+ .home .workspace{grid-template-columns:minmax(0,1fr)}
+ #overview{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);align-items:stretch}
+ #overview:has(#taskAction:not([hidden]),#localReviews:not([hidden])){order:-1}
+ #deviceIntro{width:57%}
+ #keyboardArt{width:43%}
+ .bar:has(#views:not([hidden]))>.divider{display:none}
+}
+@media(max-width:800px){
+ #views button svg{display:none}
+ #views button{font-size:12px;min-width:0;padding-inline:7px}
+ .bar:has(#views:not([hidden])){gap:5px}
+ .bar:has(#views:not([hidden])) .target{padding-inline:2px;gap:5px}
+ .bar:has(#views:not([hidden])) #access{max-width:13vw}
+ #deviceIntro{width:58%}
+ #keyboardArt{width:42%;right:1%}
+}
+@media(max-width:700px){
+ .bar:has(#views:not([hidden])){flex-wrap:wrap;padding-block:8px;gap:4px}
+ .bar:has(#views:not([hidden]))>.ghost{width:30px;padding:0}
+ .bar:has(#views:not([hidden])) .target{order:5;flex:1 1 45%;padding-block:4px}
+ .bar:has(#views:not([hidden])) #access{max-width:24vw}
+ #views{order:6}
+ #views button{height:26px}
+ .bar:has(#views:not([hidden])):before{content:"";flex-basis:100%;order:4;height:0}
+ .home main.wrap{gap:12px;padding-block:12px}
+ #overview{display:flex;gap:12px}
+ #overview:has(#taskAction:not([hidden]),#localReviews:not([hidden])){display:contents}
+ #overview:has(#taskAction:not([hidden]),#localReviews:not([hidden])) .panel:first-child{order:-1}
+ .home .workspace{gap:12px}
+ #deviceIntro{width:100%;padding:20px}
+ #keyboardArt{position:static;display:block;width:min(90%,350px);height:auto;margin:-6px auto 10px}
+ #homeStep .stepButtons{margin-top:16px}
+ #homeStep #stepHint{font-size:13px}
+ .homeSite{gap:6px}
+ #siteLabel{max-width:100%;font-size:12px}
+ #scanStamp{font-size:11px;padding-left:6px}
+ #shareNotice{padding:10px 12px;gap:8px}
+ #shareNotice .sym{display:none}
+ .home .agentBar{flex-wrap:wrap;gap:7px;padding-block:13px}
+ .home #agentFeed{max-height:max(390px,55dvh)}
+ .home .agentBar div{flex-basis:100%}
+ .home .assistFoot{padding-block:10px}
+ .home .assistFoot:has(#inboxMode:not([hidden])){flex-wrap:wrap;justify-content:flex-start}
+ .home .assistFoot:has(#inboxMode:not([hidden])) p{flex-basis:100%}
+ #homeGoals{padding-block:15px}
+ .goalChoices button{padding:11px 6px;align-items:center;text-align:center}
+ .goalChoices small{display:none}
+ .goalChoices b{font-size:12px;margin-top:5px}
+ #overview .panel{padding:16px}
+}
+@media(max-width:380px){
+ .bar:has(#views:not([hidden]))>.ghost{width:26px}
+ .bar:has(#views:not([hidden])) #access{max-width:20vw;font-size:11px;padding-inline:5px}
+ #views button{padding-inline:6px}
+ #deviceIntro{padding:16px}
+ #homeStep .stepButtons{gap:12px}
+ #homeStep #stepAction{min-width:92px;padding:0 12px}
+ .home .agentBar,.home .assistFoot,#homeGoals,.home #agentFeed{padding-inline:13px}
+}

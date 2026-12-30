@@ -1,13 +1,18 @@
-"""One managed SSH connection, two restricted loopback forwards, no host shell API."""
+"""Managed SSH sessions for workstations, Agent tunnels and read-only SFTP."""
 import asyncio
+import base64
+import concurrent.futures
 import contextlib
+import hashlib
 import json
 import re
 import secrets
 import threading
+import time
 
+from boardduet import firmware
 from boardduet.core import Fault, atomic_json, require
-from boardduet.pairing import COMMAND, activate, payload, profile
+from boardduet.pairing import COMMAND, activate, client_program, payload, profile
 
 
 def settings(p):
@@ -41,6 +46,8 @@ class SSHConnection:
         self.backend = backend
         self.lock = threading.RLock()
         self.task = None
+        self.connection = None
+        self.sftp_state = "untested"
         self.guest = None
         self.thread = None
         self.stopping = False
@@ -115,6 +122,9 @@ class SSHConnection:
                     async with contextlib.AsyncExitStack() as stack:
                         await asyncio.wait_for(self._setup(stack, conn, cfg, install, replace), 45)
                         install, retry, delay = False, True, 2
+                        self.connection = conn
+                        self.sftp_state = "untested"
+                        stack.callback(setattr, self, "connection", None)
                         self.update("online", "已连接 · 自动保活")
                         self.backend.journal.add("system", "SSH 服务器已连接")
                         await self._monitor(conn)
@@ -133,25 +143,208 @@ class SSHConnection:
     async def _monitor(self, conn):
         await conn.wait_closed()
 
+    def usable(self):
+        return True
+
+    def source_status(self):
+        with self.lock:
+            saved = {key: self.saved[key] for key in ("host", "port", "fingerprint", "firmware_dir")
+                     if key in self.saved}
+            return dict(id=self.source_id, saved=saved, phase=self.phase if self.usable() else "idle",
+                        sftp=self.sftp_state if self.phase == "online" else "untested",
+                        message=self.message, busy=bool(self.thread and self.thread.is_alive()))
+
+    def save_endpoint(self, cfg):
+        if self.saved.get("firmware_dir") and all(
+                cfg[k] == self.saved[k] for k in ("host", "port", "fingerprint")):
+            cfg["firmware_dir"] = self.saved["firmware_dir"]
+        self._save(cfg)
+
+    def _save(self, cfg):
+        if self.saved != cfg:
+            atomic_json(self.file, cfg)
+            self.saved = cfg.copy()
+
+    def firmware(self, p, parts=(), destination=None, *, browse=False, relay=False):
+        import asyncssh
+
+        folder = p.get("folder", "")
+        if not browse:
+            firmware.directory_path(folder, remote=True)
+        with self.lock:
+            conn = self.connection
+            require(self.phase == "online" and conn and not self.stopping and self.usable(),
+                    "OFFLINE", "请先连接所选固件服务器")
+            server = [self.saved[k] for k in ("host", "port", "fingerprint")]
+            require(p.get("server") == server, "SOURCE_CHANGED", "编译服务器已更换，请重新扫描")
+            if browse:
+                work = firmware.remote_folders(conn, folder)
+            else:
+                work = firmware.fetch(conn, [self.source_id, *server], folder, p["mode"], parts,
+                                      p.get("version"), destination, relay=relay)
+            future = asyncio.run_coroutine_threadsafe(asyncio.wait_for(work, 30 if browse else 3600),
+                                                      self.task.get_loop())
+        try:
+            result = future.result()
+        except (asyncssh.Error, OSError, asyncio.TimeoutError, concurrent.futures.CancelledError) as exc:
+            with self.lock:
+                if self.connection is conn:
+                    self.sftp_state = "error"
+            if browse:
+                raise Fault("SFTP_FAILED", "无法打开服务器目录，请检查 SFTP 连接、路径和读取权限") from exc
+            raise Fault("SFTP_FAILED", f"读取固件失败，请检查 SFTP、目录和连接：{exc or '连接中断或超时'}") from exc
+        with self.lock:
+            require(self.connection is conn and not self.stopping, "OFFLINE", "编译服务器连接已改变，请重新扫描")
+            self.sftp_state = "readable"
+            if not browse and destination is None and self.saved.get("firmware_dir") != folder:
+                self._save(dict(self.saved, firmware_dir=folder))
+            return result
+
+
+class FirmwareSSH(SSHConnection):
+    """Optional SFTP-only login: no installed agent, remote command or forwarding."""
+    source_id = "ssh"
+
+    def __init__(self, backend):
+        super().__init__(backend)
+        self.file = backend.state / "sftp.json"
+        if self.file.is_file():
+            try:
+                cfg = json.loads(self.file.read_text("utf-8"))
+                self.saved = {k: cfg[k] for k in ("host", "port", "key", "fingerprint")}
+                if cfg.get("firmware_dir"):
+                    self.saved["firmware_dir"] = cfg["firmware_dir"]
+            except (OSError, ValueError, KeyError, TypeError):
+                self.message = "固件服务器配置无效，请重新连接"
+
+    def status(self):
+        return self.source_status()
+
+    def dispatch(self, action, p):
+        if action == "sftp.probe":
+            try:
+                return asyncio.run(probe(settings(p)))
+            except asyncio.TimeoutError as exc:
+                raise Fault("TIMEOUT", "SSH 检查超时，请核对服务器和端口") from exc
+        with self.lock:
+            if action in ("sftp.disconnect", "sftp.forget"):
+                self.stop()
+                if action == "sftp.forget":
+                    self.file.unlink(missing_ok=True)
+                    self.saved = {}
+                return self.status()
+            require(action == "sftp.connect", "BAD_ACTION", "未知固件连接操作")
+            login = settings(p)
+            cfg = dict(host=login["host"], port=login["port"])
+            if p.get("key"):
+                import asyncssh
+                key = asyncssh.import_public_key(p["key"])
+                cfg.update(key=key.export_public_key().decode().strip(), fingerprint=key.get_fingerprint())
+            else:
+                require(all(self.saved.get(k) == v for k, v in cfg.items()), "CHECK_HOST", "请先核对 SSH 指纹")
+                cfg.update(key=self.saved["key"], fingerprint=self.saved["fingerprint"])
+            return self.start(cfg, p.get("password"), install=True)
+
+    async def _setup(self, stack, conn, cfg, install, replace):
+        async with conn.start_sftp_client() as client:
+            await client.realpath(".")
+        with self.lock:
+            if self.stopping:
+                raise asyncio.CancelledError
+            self.save_endpoint(cfg)
+
 
 class Link(SSHConnection):
-    """Optional legacy Agent installation and reverse tunnel."""
+    """Paired Agent client and reverse tunnel."""
+    source_id = "agent"
+
+    def usable(self):
+        return self.paired.is_file()
+
     def __init__(self, backend):
         super().__init__(backend)
         self.file = backend.state / "connection.json"
         self.paired = backend.state / "paired.json"
+        self.client = None
+        self.client_busy = False
         if self.file.is_file() and self.paired.is_file():
             try:
                 cfg = json.loads(self.file.read_text("utf-8"))
                 self.saved = dict(settings(cfg), key=cfg["key"], fingerprint=cfg["fingerprint"])
+                if cfg.get("firmware_dir"):
+                    self.saved["firmware_dir"] = cfg["firmware_dir"]
             except (OSError, ValueError, KeyError, TypeError, Fault):
                 self.message = "连接配置无效，请重新配对"
 
     def status(self):
         with self.lock:
+            client = self.client if self.phase == "online" else None
             return dict(phase=self.phase, message=self.message, paired=self.paired.is_file(),
+                        client={k: v for k, v in client.items() if k != "sha256"} if client else None,
+                        client_busy=self.client_busy,
                         saved={k: v for k, v in self.saved.items() if k != "key"},
                         busy=bool(self.thread and self.thread.is_alive()))
+
+    async def _verify_client(self, conn, cfg, before=None):
+        program = client_program()
+        expected = hashlib.sha256(program).hexdigest()
+        ports = [cfg["rpc"], cfg["web"]]
+        op = "update-client" if before else "verify"
+        data = (dict(ports=ports, before=before, after=expected, program=base64.b64encode(program).decode())
+                if before else ports)
+        result = await conn.run(COMMAND + op, input=json.dumps(data), timeout=25)
+        if result.exit_status:
+            if before and result.stderr.strip() == "Client changed":
+                raise Fault("CLIENT_CHANGED", "远端文件有变化，未替换。请重新检查后再确认")
+            raise Fault("VERIFY_FAILED", "客户端回连校验失败，请检查配对、Python 环境和 Agent 端口")
+        try:
+            info = json.loads(result.stdout)
+            sha = info["sha256"]
+            require(re.fullmatch("[0-9a-f]{64}", sha), "VERIFY_FAILED", "客户端摘要无效")
+            require(not before or sha == expected, "CLIENT_CHANGED", "更新后文件已变化，请重新检查")
+            current = sha == expected
+            return dict(sha256=sha, current=current, notify=info["notify"] is True,
+                        can_update=not current and info["replaceable"] is True,
+                        check_id=secrets.token_hex(12), checked_at=time.time())
+        except (TypeError, ValueError, KeyError) as exc:
+            raise Fault("VERIFY_FAILED", "客户端检查结果异常，请重新检查") from exc
+
+    def manage_client(self, update, p):
+        """Run only on the verified Agent tunnel. Never accept a program or path from the page."""
+        import asyncssh
+        with self.lock:
+            conn = self.connection
+            require(self.phase == "online" and conn and self.usable() and not self.stopping,
+                    "OFFLINE", "请先连接已配对的 Agent")
+            require(not self.client_busy, "LINK_BUSY", "正在检查或更新客户端")
+            if update:
+                require(self.client and self.client["can_update"] and p.get("confirm") == self.client["check_id"],
+                        "CONFIRM_REQUIRED", "请重新检查并确认本次客户端更新")
+            before = self.client["sha256"] if update else None
+            future = asyncio.run_coroutine_threadsafe(
+                self._verify_client(conn, self.saved, before), self.task.get_loop())
+            self.client_busy = True
+        try:
+            try:
+                client = future.result(timeout=30)
+            except (OSError, asyncio.TimeoutError, asyncssh.Error, concurrent.futures.CancelledError,
+                    concurrent.futures.TimeoutError) as exc:
+                future.cancel()
+                raise Fault("SSH_FAILED", "通信中断，结果尚未确认。请重新连接并检查客户端") from exc
+            with self.lock:
+                require(self.connection is conn and not self.stopping, "OFFLINE", "连接已改变，请重新检查")
+                self.client = client
+        except Exception:
+            with self.lock:
+                if self.connection is conn:
+                    self.client = None
+            raise
+        finally:
+            with self.lock:
+                self.client_busy = False
+        if update:
+            self.backend.journal.add("system", "Agent 客户端已更新，原配对已验证")
+        return self.status()
 
     def restore(self):
         if self.saved.get("auto"):
@@ -236,16 +429,10 @@ class Link(SSHConnection):
                 self.backend.clear_access()
                 activate(self.backend.state, client)
                 self._save(cfg)
-        result = await run("verify", ports)
-        require(result.exit_status == 0 and result.stdout.strip() == "RK_BENCH_OK", "VERIFY_FAILED",
-                "远端回连校验失败，请检查配对、Python 和 Agent 端口")
+        verified = await self._verify_client(conn, cfg)
         with self.lock:
             if self.stopping:
                 raise asyncio.CancelledError
-            self._save(cfg)
+            self.save_endpoint(cfg)
+            self.client = verified
             self.guest.secret = self.code
-
-    def _save(self, cfg):
-        if self.saved != cfg:
-            atomic_json(self.file, cfg)
-            self.saved = cfg.copy()

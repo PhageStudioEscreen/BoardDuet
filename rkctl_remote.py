@@ -96,16 +96,27 @@ class Client:
             raise ReplyError(response)
         return response
 
-    def upload(self, path):
+    def stage(self, path, expected):
         path = Path(path)
-        start = self.call("artifact.begin", size=path.stat().st_size, sha256=sha256(path))
+        start = self.call("artifact.begin", size=path.stat().st_size, sha256=expected)
         upload = start["result"]["upload"]
-        with path.open("rb") as f:
-            offset = 0
-            for block in iter(lambda: f.read(512 * 1024), b""):
-                r = self.call("artifact.chunk", upload=upload, offset=offset,
-                              data=base64.b64encode(block).decode())
-                offset = r["result"]["offset"]
+        try:
+            with path.open("rb") as f:
+                offset = 0
+                for block in iter(lambda: f.read(512 * 1024), b""):
+                    r = self.call("artifact.chunk", upload=upload, offset=offset,
+                                  data=base64.b64encode(block).decode())
+                    offset = r["result"]["offset"]
+            return upload
+        except Exception:
+            try:
+                self.call("artifact.abort", upload=upload)
+            except (OSError, ValueError, http.client.HTTPException, ReplyError):
+                pass
+            raise
+
+    def upload(self, path):
+        upload = self.stage(path, sha256(Path(path)))
         return self.call("artifact.finish", upload=upload)
 
     def download(self, info, target):
@@ -185,16 +196,22 @@ def parse_args(local):
     parser.add_argument("--source")
     parser.add_argument("--build")
     parser.add_argument("--parts", type=lambda s: s.split(","))
-    parser.add_argument("--image", action="append", metavar="PART=FILE")
+    parser.add_argument("--image", action="append", metavar="PART=FILE|FILE",
+                        help="flash plan: PART=FILE；notify: 单张 PNG/JPEG 文件")
+    parser.add_argument("--title", help="notify 提示标题（可选）")
+    parser.add_argument("--purpose", help="flash plan: 给接板人看的更新用途，单行，最多 160 字")
     parser.add_argument("--artifact", action="append", metavar="PART=SHA256")
     parser.add_argument("--plan")
     parser.add_argument("--reboot", action="store_true")
     parser.add_argument("--confirm")
     parser.add_argument("--request-id")
     parser.add_argument("--version", help="job verify 期望的 uname -r")
-    parser.add_argument("group", choices=["doctor", "devices", "serial", "adb", "flash", "job", "artifact"])
+    groups = ["doctor", "devices", "serial", "adb", "flash", "job", "artifact"]
+    if not local:
+        groups.append("notify")
+    parser.add_argument("group", choices=groups, help="notify --text 文字 [--image 图片]：仅向接板人展示提示")
     parser.add_argument("op", nargs="?", help="devices list/wait --mode rockusb | serial open/close/claim/release/send/exec/tail/expect | "
-                        "adb wait/shell/push/pull/reboot/log/connect/disconnect | flash scan (local)/plan/run | "
+                        "adb wait/shell/push/pull/reboot/log/connect/disconnect | flash scan (local)/plan/request/withdraw/reject (local)/run | "
                         "job list/get/find/watch/verify/cancel | artifact upload")
     parser.add_argument("args", nargs="*")
     argv = sys.argv[1:]
@@ -222,6 +239,16 @@ def main(local_path=None):
         args = opts.args
         params = {k: v for k, v in vars(opts).items() if v is not None and k not in
                   ("group", "op", "args", "json", "jsonl", "board", "session", "image", "artifact")}
+        if action == "notify":
+            params = {"title": opts.title or "", "text": opts.text or ""}
+            if opts.image:
+                if len(opts.image) != 1 or not Path(opts.image[0]).is_file():
+                    raise ValueError("请指定一个本地 PNG 或 JPEG 文件")
+                with Path(opts.image[0]).open("rb") as f:
+                    image = f.read(720 * 1024 + 1)
+                if len(image) > 720 * 1024:
+                    raise ValueError("图片超过 720 KiB，请先缩小或压缩")
+                params["image"] = base64.b64encode(image).decode("ascii")
         if action == "job.watch":
             return c.watch(args[0], opts.after or 0, machine, opts.timeout or 3600)
         if action == "serial.tail" and opts.follow:

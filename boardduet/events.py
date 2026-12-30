@@ -25,11 +25,20 @@ class Journal:
             CREATE TABLE IF NOT EXISTS events(
                 seq INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, kind TEXT, text TEXT, job TEXT, raw TEXT);
             CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, request TEXT UNIQUE, data TEXT);
+            CREATE TABLE IF NOT EXISTS approvals(
+                request TEXT PRIMARY KEY, owner TEXT, state TEXT, expires REAL, data TEXT);
+            CREATE INDEX IF NOT EXISTS approvals_by_owner ON approvals(owner);
+            CREATE TRIGGER IF NOT EXISTS approval_to_job AFTER INSERT ON jobs
+                BEGIN DELETE FROM approvals WHERE request=NEW.request; END;
             CREATE INDEX IF NOT EXISTS events_by_kind ON events(kind,seq);
             CREATE INDEX IF NOT EXISTS events_nonserial ON events(seq) WHERE kind!='serial';
             CREATE TABLE IF NOT EXISTS retention(kind TEXT PRIMARY KEY, through INTEGER);
             INSERT OR IGNORE INTO retention VALUES('serial', 0);
         """)
+        # A job atomically supersedes its receipt. Plans are memory-only;
+        # leftover snapshot files cannot be approved after a restart.
+        self.db.execute("""UPDATE approvals SET state=CASE WHEN expires<=?
+                           THEN 'expired' ELSE 'invalidated' END WHERE state='pending'""", (time.time(),))
         self.serial_floor = self.db.execute("SELECT through FROM retention WHERE kind='serial'").fetchone()[0]
         # Keep only lengths in RAM. Rebuild them once on restart, including legacy logs.
         self.window = deque(self.db.execute("""
@@ -134,6 +143,36 @@ class Journal:
             serial_gap = not timeline and not job and kind in ("", "serial") and start < self.serial_floor
             return dict(events=events, cursor=rows[-1][0] if len(rows) == limit and not tail and not latest else end,
                         gap=not tail and (missed or serial_gap or start < first - 1))
+
+    def request_approval(self, plan, request, owner):
+        # Persist only the receipt, never a runnable plan, file path or SSH details.
+        receipt = {k: plan[k] for k in ("board", "mode", "parts", "plan_id", "expires")}
+        receipt.update(kind="approval", request_id=request, owner=owner, started=time.time())
+        with self.lock:
+            self.db.execute("INSERT INTO approvals VALUES(?,?,'pending',?,?)",
+                            (request, owner, plan["expires"], json.dumps(receipt, ensure_ascii=False)))
+        return dict(receipt, state="pending")
+
+    def close_approval(self, request, state):
+        with self.lock:
+            self.db.execute("UPDATE approvals SET state=? WHERE request=? AND state='pending'", (state, request))
+
+    def approvals(self, owner=None):
+        with self.lock:
+            sql = "SELECT state,data FROM approvals"
+            if owner is not None:
+                sql += " WHERE owner=?"
+            rows = self.db.execute(sql + " ORDER BY rowid DESC LIMIT 30", () if owner is None else (owner,))
+            return [dict(json.loads(data), state=state) for state, data in rows]
+
+    def lookup(self, request, owner=None):
+        with self.lock:
+            job = self.find(request, True)
+            if job:
+                return job
+            row = self.db.execute("SELECT owner,state,data FROM approvals WHERE request=?", (request,)).fetchone()
+            if row and (owner is None or row[0] == owner):
+                return dict(json.loads(row[2]), state=row[1])
 
     def save(self, job):
         with self.lock:

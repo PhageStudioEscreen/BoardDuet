@@ -62,7 +62,7 @@ esac""")
         path.chmod(0o755)
 
     def install(self, mode="--no-start", *extra):
-        return subprocess.run(["bash", "-s", "--", mode, *extra], input=(ROOT / "install.sh").read_text(),
+        return subprocess.run(["bash", "-s", "--", mode, *extra], input=(ROOT / "scripts/install/install.sh").read_text(),
                               env={"PATH": f"{self.commands}:/usr/bin:/bin", "HOME": str(self.home)},
                               text=True, capture_output=True, timeout=15)
 

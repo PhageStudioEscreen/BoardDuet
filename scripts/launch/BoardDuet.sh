@@ -1,5 +1,9 @@
 #!/bin/sh
 cd "$(dirname "$0")" || exit 1
+# In source this lives under scripts/launch; ZIP and DEB keep it at the app root.
+if [ ! -f boardduet/__main__.py ]; then
+    cd ../.. || exit 1
+fi
 case "$(uname -s)" in
     Darwin) export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH" ;;
     Linux)

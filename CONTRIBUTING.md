@@ -11,7 +11,7 @@ Linux / macOS：
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
-./BoardDuet.sh
+./scripts/launch/BoardDuet.sh
 ```
 
 Windows（PowerShell）：
@@ -19,26 +19,30 @@ Windows（PowerShell）：
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\BoardDuet.bat
+.\scripts\launch\BoardDuet.bat
 ```
 
 ## 目录结构
 
-从仓库根目录运行下面的命令。桌面启动器、`rkctl.py` 和可单独复制到编译服务器的 `rkctl_remote.py` 保留在根目录。
+以下命令在仓库根目录运行。根目录保留两份命令行入口：[本机 CLI](./rkctl.py) 和 [Agent 单文件客户端](./rkctl_remote.py)。安装脚本用于部署已发布的版本；调试当前源码请使用启动器，不要运行安装脚本。
 
 | 目录 | 职责 |
 | --- | --- |
 | [boardduet/](./boardduet/) | Python 应用包。`__main__.py` 启动桌面工作台，`server.py` 处理网页请求，`backend.py` 统一调度本机设备。 |
-| [web/](./web/) | Web 界面和离线终端资源；第三方静态文件放在 `vendor/`。 |
+| [web/](./web/) | [会话和登录](./web/session.js)、[主界面与终端](./web/app.js)、[固件与任务](./web/firmware.js)、[协作](./web/collaboration.js)、[连接和设备设置](./web/workstation.js)；第三方静态文件放在 `vendor/`。 |
 | [tests/](./tests/) | 单元测试、集成测试和浏览器回归；`fakes.py` 模拟设备，`fixtures.py` 提供临时 HTTP 和 SSH 服务。 |
-| [scripts/](./scripts/) | 独立版与 Python 兼容包的构建脚本、打包入口。 |
+| [scripts/install/](./scripts/install/) | Windows、macOS 和 Linux 的在线安装与升级脚本。 |
+| [scripts/launch/](./scripts/launch/) | 源码启动器及 Windows 命令行包装脚本。兼容包仍将对应平台的启动器放在压缩包根目录。 |
+| [scripts/](./scripts/) | 独立版、兼容包的构建脚本与[构建依赖](./scripts/requirements-build.txt)。 |
+| [integrations/](./integrations/) | 随远程客户端分发的 Agent 技能与接入资源。 |
 | [packaging/](./packaging/) | 操作系统安装资源，例如 Linux 桌面入口。 |
-| [docs/](./docs/) | 用户操作、Agent 命令、旧版 GUI 和设计记录。 |
-| [legacy/](./legacy/) | Windows Tk 回退工具，不参与独立桌面版构建。 |
+| [docs/](./docs/) | 工作台使用手册、Agent 接入与命令参考。 |
 | [tools/](./tools/) | 按平台隔离的 ADB、Fastboot、Rockchip 工具、USB 支持文件和随附声明；打包前检查摘要。 |
 | [licenses/](./licenses/) | 需额外随包分发的第三方许可。 |
 
-`dist/` 是本地构建输出，不提交。运行状态默认保存在用户目录 `~/.rkctl`，不要放进源码或分发包。新增运行模块或资源时，同步检查[兼容包白名单](./scripts/build_packages.py)和[独立版资源收集](./scripts/build_native.py)。
+`docs/local/` 只放本地工作笔记，不纳入 Git 或分发包。公共文档请勿链接到这里。`dist/` 是本地构建输出，不提交。运行状态默认保存在用户目录 `~/.rkctl`，不要放进源码或分发包。新增运行模块或资源时，同步检查[兼容包白名单](./scripts/build_packages.py)和[独立版资源收集](./scripts/build_native.py)。
+
+新增网页资源时更新 [Web 资源白名单](./boardduet/web_assets.py)，HTTP 服务、兼容包与原生冒烟测试共用此清单。登录脚本最后加载，在各面板注册完成后启动页面。认证用例使用临时状态目录，禁止提交真实浏览器 Cookie、设备授权文件和登录令牌。
 
 ## 测试
 
@@ -63,7 +67,7 @@ python -m tests.browser_qa
 本机使用 CPython 3.12 的干净虚拟环境，在目标系统上构建：
 
 ```sh
-python -m pip install --only-binary=:all: -r requirements-build.txt
+python -m pip install --only-binary=:all: -r scripts/requirements-build.txt
 python -m scripts.build_native
 ```
 

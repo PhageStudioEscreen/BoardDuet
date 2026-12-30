@@ -3,163 +3,7 @@
 // Pairing and approval stay on the computer holding the USB devices.
 let checkedHost=null, editing=false;
 const phases={idle:"未连接",connecting:"连接中",online:"已连接",retrying:"重连中",error:"连接失败"};
-let setupRequired=false, workspaceStarted=false;
-const loginForm=$("loginForm"), passcode=$("passcode"), confirmation=$("confirmPassword");
-
-function loginFeedback(message="",field=null){
-  $("loginError").hidden=!message;
-  $("loginError").textContent=message;
-  passcode.removeAttribute("aria-invalid");
-  confirmation.removeAttribute("aria-invalid");
-  if(field){
-    field.setAttribute("aria-invalid","true");
-    field.focus();
-    field.select();
-  }
-}
-function loginBusy(busy){
-  passcode.readOnly=confirmation.readOnly=$("loginSubmit").disabled=busy;
-  $("loginSubmit").textContent=busy?(setupRequired?"设置中…":"登录中…"):
-    (guest?"进入工作台":setupRequired?"确认":"登录");
-}
-function login(message=""){
-  sessionStorage.removeItem(guest?"rk-guest":"rk-local");
-  code="";
-  cancelInput();
-  document.body.classList.add("locked");
-  $("toast").hidden=true;
-  loginForm.reset();
-  if(!guest){
-    $("loginIntro").hidden=true;
-    $("loginTitle").textContent=setupRequired?"设置工作台密码":"登录 BoardDuet";
-    passcode.setAttribute("aria-label",setupRequired?"新密码":"工作台密码");
-    passcode.autocomplete=setupRequired?"new-password":"current-password";
-    passcode.enterKeyHint=setupRequired?"next":"done";
-    passcode.placeholder=setupRequired?"设置密码（至少 8 个字符）":"输入工作台密码";
-    confirmation.hidden=!setupRequired;
-    confirmation.required=setupRequired;
-  }
-  loginBusy(false);
-  loginFeedback(message);
-  if(!$("login").open){
-    for(const dialog of document.querySelectorAll("dialog[open]"))dialog.close();
-    $("login").showModal();
-  }
-  passcode.focus();
-}
-function checkPasscode(){
-  const value=guest?passcode.value.trim():passcode.value;
-  if(!value)loginFeedback(guest?"请输入访问码":"请输入密码",passcode);
-  else if(!value.trim())loginFeedback("密码不能全为空格",passcode);
-  else if(setupRequired&&Array.from(value).length<8)loginFeedback("密码至少需要 8 个字符",passcode);
-  else return true;
-  return false;
-}
-async function unlock(password){
-  const credentials={v:1,password,setup:setupRequired};
-  if(setupRequired)credentials.confirm=confirmation.value;
-  const response=await fetch("/unlock",{method:"POST",headers:{"Content-Type":"application/json"},
-    body:JSON.stringify(credentials)});
-  const result=await response.json();
-  if(!result.ok)throw Object.assign(new Error(result.error||"登录失败"),{code:result.code});
-  return result.result;
-}
-$("login").oncancel=e=>e.preventDefault();
-loginForm.oninput=()=>loginFeedback();
-passcode.onkeydown=e=>{
-  if(!setupRequired||e.key!=="Enter"||e.isComposing||passcode.readOnly)return;
-  e.preventDefault();
-  if(checkPasscode()){
-    confirmation.focus();
-    confirmation.select();
-  }
-};
-loginForm.onsubmit=async e=>{
-  e.preventDefault();
-  if($("loginSubmit").disabled||!checkPasscode())return;
-  if(setupRequired&&passcode.value!==confirmation.value){
-    return loginFeedback(confirmation.value?"两次输入的密码不一致":"请再次输入密码",confirmation);
-  }
-  loginFeedback();
-  loginBusy(true);
-  try{
-    if(guest){
-      code=passcode.value.trim();
-      await api("doctor");
-    }else code=await unlock(passcode.value);
-    sessionStorage.setItem(guest?"rk-guest":"rk-local",code);
-  }catch(err){
-    code="";
-    if(err.code==="ALREADY_SET"||err.code==="SETUP_REQUIRED"){
-      setupRequired=err.code==="SETUP_REQUIRED";
-      return login(err.message);
-    }
-    loginBusy(false);
-    if(err.code==="BAD_PASSWORD"||err.code==="UNAUTHORIZED"){
-      if(!setupRequired)passcode.value="";
-      return loginFeedback(err.message,passcode);
-    }
-    loginFeedback(err.code?err.message:"无法连接工作台，请检查网络后重试");
-    return;
-  }
-  loginForm.reset();
-  setupRequired=false;
-  // A running terminal and its timers belong to the old session.
-  if(workspaceStarted)return location.reload();
-  $("login").close();
-  await startWorkspace().catch(startupError);
-};
-$("logout").onclick=async()=>{
-  $("logout").disabled=true;
-  try{
-    if(!guest)await api("ui.logout");
-  }finally{
-    sessionStorage.removeItem(guest?"rk-guest":"rk-local");
-    sessionStorage.removeItem("rk-station");
-    location.reload();
-  }
-};
-function startupError(err){
-  if($("login").open)return;
-  if(lost){
-    document.body.classList.remove("locked");
-    return;
-  }
-  clearTimeout(timer);
-  $("toast").textContent=err.code?err.message:"无法连接工作台，请检查连接后刷新页面";
-  $("toast").hidden=false;
-}
 let updateCatalog=null,instanceId="",installing=false;
-async function boot(){
-  const role=await (await fetch("/role")).json();
-  guest=role.remote;instanceId=role.instance;
-  $("appVersion").textContent="v"+role.version;
-  setupRequired=role.private&&role.setup===true;
-  code=sessionStorage.getItem(guest?"rk-guest":"rk-local")||"";
-  if(setupRequired||!code)return login();
-  await startWorkspace();
-}
-async function startWorkspace(){
-  workspaceStarted=true;
-  if(!guest){
-    $("logout").hidden=false;
-    $("logout").textContent="退出登录";
-    station=sessionStorage.getItem("rk-station")||"";
-    shared=station.startsWith("shared-");
-    await refreshStations();
-  }
-  if(!lost&&!$("login").open)await init();
-  if($("login").open)return;
-  document.body.classList.remove("locked");
-  if(document.activeElement===document.body)focusTerminal();
-  if(!guest&&!station){
-    $("updates").hidden=false;
-    $("updateChannel").value=localStorage.getItem("boardduet-channel")==="preview"?"preview":"stable";
-    $("autoUpdate").checked=localStorage.getItem("boardduet-check-updates")==="1";
-    checkDaily();
-    setInterval(checkDaily,3600000);
-  }
-}
 
 function checkDaily(){
   if(stopped||!code||guest||station||$("login").open||!$("autoUpdate").checked)return;
@@ -239,7 +83,7 @@ $("applyUpdate").onclick=async()=>{
   const channel=$("updateChannel").value, preview=channel==="preview";
   const item=preview?updateCatalog.preview:updateCatalog, status=$("updateStatus");
   if(!item?.newer||!confirm((preview?"警告：预览版可能不稳定，请勿用于生产设备。\n":"")+
-      "确认安装"+(preview?"预览版":"正式版")+" v"+item.latest+"？工作台将重启，需重新登录。"))return;
+      "确认安装"+(preview?"预览版":"正式版")+" v"+item.latest+"？工作台将重启，未记住此设备时需重新登录。"))return;
   installing=true;
   $("checkUpdate").disabled=$("updateChannel").disabled=$("applyUpdate").disabled=$("stop").disabled=true;
   status.textContent="正在下载并校验安装包，请勿关闭工作台…";
@@ -266,6 +110,16 @@ $("applyUpdate").onclick=async()=>{
   }
   status.textContent="尚未重新连接，请检查接板端服务和状态目录中的 update-result.json。";
 };
+// Tutorial navigation never runs a board command or changes a binding.
+$("toggleLogs").onclick=()=>{
+  const collapsed=$("timeline").classList.toggle("collapsed");
+  $("logs").hidden=collapsed;
+  const toggle=$("toggleLogs");
+  toggle.setAttribute("aria-expanded",String(!collapsed));
+  toggle.title=collapsed?"展开时间线":"收起时间线";
+  toggle.setAttribute("aria-label",toggle.title);
+};
+
 function showTools(){
   const names={adb:"ADB",fastboot:"Fastboot",rockusb:"Rockchip"};
   $("toolList").replaceChildren(...Object.entries(names).map(([k,name])=>{
@@ -278,7 +132,7 @@ function showTools(){
   support.replaceChildren();
   const hint={
     win32:"如 Windows 未识别 Rockchip 设备，请解压 DriverAssitant，运行 DriverInstall.exe。Google USB 驱动仅用于硬件 ID 匹配的设备。",
-    darwin:"macOS 无需额外 ADB 驱动。请使用 USB 数据线，解锁 Mac 并允许配件连接。内置 Rockchip 2.44 支持 Intel 和 Apple 芯片。",
+    darwin:"macOS 无需额外 ADB 驱动。请用 USB 数据线连接键盘，在 VIA 中开启 USB HUB，解锁 Mac 并允许配件连接。内置 Rockchip 2.44 支持 Intel 和 Apple 芯片。",
     linux:"Linux 无需额外 ADB 驱动。DEB 已包含 USB 规则，安装后请重新插拔。其他安装方式如权限不足，可下载规则放入 /etc/udev/rules.d/ 并重载。无桌面时请检查 plugdev 组。"
   }[state.system];
   support.hidden=!hint&&!files.length;
@@ -295,11 +149,20 @@ function showTools(){
     support.append(button);
   }
 }
+let maintainingClient=false;
+function clientLabel(link){
+  const c=link?.client;
+  if(link?.phase!=="online")return "未连接";
+  if(link.client_busy||maintainingClient)return "正在校验客户端…";
+  if(!c)return "客户端未验证";
+  if(!c.notify)return "当前客户端不支持发送图文";
+  return c.current?"客户端已验证 · 支持图文":"支持图文 · 客户端与工作台版本不同";
+}
 function renderConnection(){
   const link=state.link;
   if(!link||guest)return;
   const online=link.phase==="online", known=!!link.saved.host;
-  $("agent").textContent="高级 · 编译服务器 Agent 接入"+(online?"（已连接）":"");
+  $("agent").textContent=(station?"本机 Agent 接入":"编译服务器 Agent 接入")+(online?"（已连接）":"");
   if(!$("connection").open)return;
   $("peer").textContent=link.busy&&!online?"编译服务器":link.saved.host||"编译服务器";
   $("linkPhase").textContent=phases[link.phase];
@@ -308,14 +171,27 @@ function renderConnection(){
   $("linkMessage").hidden=link.message===phases[link.phase];
   $("linkMessage").classList.toggle("error",link.phase==="error");
   $("guestInfo").hidden=!online;
+  $("agentClient").hidden=!online;
+  if(online){
+    const c=link.client;
+    $("clientState").textContent=clientLabel(link);
+    $("clientDetail").textContent=!("client" in link)?"请先更新并重启工作台服务，再检查客户端。":
+      !c?"重新检查原配对，不会修改远端文件。":
+      c.current?"已通过原配对回连 · "+new Date(c.checked_at*1000).toLocaleString("zh-CN"):
+      c.can_update?"可以换成此工作台附带的客户端。只替换程序，保留配对和设备授权。":
+      "此客户端不是当前账户的独立常规文件，请由服务器管理员核对安装方式。";
+    $("checkClient").disabled=$("updateClient").disabled=!("client" in link)||maintainingClient||link.client_busy;
+    $("updateClient").hidden=!c?.can_update;
+  }
   $("guestUrl").textContent=online?"http://127.0.0.1:"+link.saved.web+"/":"";
   if(!online)hideCode();
   $("linkForm").hidden=link.busy;
-  $("grants").hidden=!link.paired;
+  $("localAgentHint").hidden=!station;
+  $("grants").hidden=!!station||!link.paired;
   $("revoke").parentElement.hidden=!link.paired&&!link.busy;
   $("disconnect").hidden=!link.busy;
   $("revoke").hidden=!link.paired;
-  $("grantTitle").textContent="Agent 权限 · "+(state.control?"可交互":state.agent_parts.length?"可下载":"只读")+
+  $("grantTitle").textContent="Agent 权限 · "+(state.agent_propose?"仅提交方案":state.control?"可交互":state.agent_parts.length?"可暂存":"只读")+
     (state.agent_parts.length?" · 自动烧录 "+state.agent_parts.join(", "):"");
   if(link.busy)return;
   const reuse=known&&!editing;
@@ -342,19 +218,47 @@ function fillLink(){
   checkedHost=null;$("password").value="";
   renderConnection();
 }
+const autoParts=Array.from($("allowed").querySelectorAll("input"));
+function syncGrantOptions(){
+  for(const input of [$("control"),...autoParts]){
+    input.disabled=$("propose").checked;
+    if(input.disabled)input.checked=false;
+  }
+}
+$("propose").onchange=syncGrantOptions;
 function fillAccess(){
-  $("control").checked=state.control;$("allowed").value=state.agent_parts.join(",");
-  $("expires").textContent=cfg.expires*1000>Date.now()?"授权到期："+new Date(cfg.expires*1000).toLocaleString():"无有效写入授权";
+  $("propose").checked=!!state.agent_propose;
+  $("control").checked=state.control;
+  for(const input of autoParts)input.checked=state.agent_parts.includes(input.value);
+  syncGrantOptions();
+  $("expires").textContent=cfg.expires*1000>Date.now()?"授权到期："+new Date(cfg.expires*1000).toLocaleString():"当前只读";
 }
 function hideCode(){
   $("codeBox").hidden=true;$("guestCode").textContent="";$("showCode").textContent="查看访问码";
 }
 $("connection").onclose=()=>{hideCode();$("password").value="";};
+async function maintainClient(update){
+  const link=state.link, client=link?.client;
+  if(maintainingClient||link?.phase!=="online"||link.client_busy)return;
+  if(update&&(!client?.can_update||!confirm("仅更新 "+link.saved.host+" 上的 Agent 客户端？\n"+
+    "新程序会先用原配对验证，成功后替换 rkctl-remote。若旧程序有本地修改，将被覆盖。不会改动配对、授权或开发板。")))return;
+  maintainingClient=true;
+  renderConnection();
+  try{
+    state.link=await api(update?"link.client_update":"link.client_check",update?{confirm:client.check_id}:{});
+    notify(update?"客户端已更新，原配对验证通过。":"已用原配对重新检查客户端。");
+  }catch(err){notify(err.message);}
+  finally{maintainingClient=false;await poll();renderConnection();}
+}
+$("checkClient").onclick=()=>maintainClient(false);
+$("updateClient").onclick=()=>maintainClient(true);
 action("agent",async()=>{
   $("stations").close();
   await poll();
-  cfg=await api("config.get");
-  editing=false;$("connection").showModal();fillLink();fillAccess();
+  if(!state.link)throw new Error("当前工作台未提供 Agent 连接");
+  if(!station)cfg=await api("config.get");
+  editing=false;$("connection").showModal();fillLink();
+  if(!station)fillAccess();
 });
 $("editLink").onclick=()=>{editing=!editing;fillLink();};
 for(const id of ["host","sshPort","webPort","rpcPort","existing","replace"]){
@@ -397,7 +301,8 @@ action("disconnect",async()=>{
 action("revoke",async()=>{
   if(!confirm("撤销本机配对并断开连接？已提交的烧录不会中止，服务器上的旧凭据将失效。"))return;
   state.link=await api("link.revoke");editing=false;fillLink();
-  await poll();cfg=await api("config.get");fillAccess();
+  await poll();
+  if(!station){cfg=await api("config.get");fillAccess();}
 });
 action("showCode",async()=>{
   if(!$("codeBox").hidden)return hideCode();
@@ -408,11 +313,11 @@ for(const [id,target] of [["copyCode","guestCode"],["copyUrl","guestUrl"]]){
   action(id,async()=>{await navigator.clipboard.writeText($(target).textContent);notify("已复制");});
 }
 async function saveAccess(readOnly){
-  const parts=readOnly?[]:$("allowed").value.split(/[,，\s]+/).filter(Boolean);
-  if(parts.some(k=>!["boot","rootfs"].includes(k)))throw new Error("仅 boot、rootfs 可自动授权");
-  const control=!readOnly&&$("control").checked;
-  cfg=await api("config.set",{agent_control:control,agent_parts:parts,
-    minutes:control||parts.length?Number($("minutes").value):0});
+  const propose=!readOnly&&$("propose").checked;
+  const parts=readOnly||propose?[]:autoParts.filter(input=>input.checked).map(input=>input.value);
+  const control=!readOnly&&!propose&&$("control").checked;
+  cfg=await api("config.set",{agent_propose:propose,agent_control:control,agent_parts:parts,
+    minutes:propose||control||parts.length?Number($("minutes").value):0});
   await poll();fillAccess();notify("远端权限已更新");
 }
 $("grantForm").onsubmit=e=>{e.preventDefault();saveAccess(false).catch(err=>notify(err.message));};
@@ -422,7 +327,7 @@ action("stop",async()=>{
   await releaseInput();
   await api("service.stop");
   stopped=true;
-  terminalObserver?.disconnect();vt?.dispose();
+  terminalObserver?.disconnect();vt?.dispose();adbVT?.dispose();
   document.body.replaceChildren(el("h2","服务已退出 · 重新双击启动器即可使用","stopped"));
 });
 
@@ -458,92 +363,8 @@ async function downloadFile(info,name,status){
   const a=el("a");a.href=URL.createObjectURL(new Blob(chunks));a.download=name;
   a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
 }
-const partsByMode={
-  fastboot:["boot","rootfs","uboot","oem","userdata"],
-  rockusb:["boot","rootfs","uboot","oem","userdata","loader","parameter","trust","recovery","misc","update","erase"]
-};
-function fileEntries(){
-  return Array.from($("fileRows").children,row=>{
-    const input=row.querySelector("input");
-    return {part:row.querySelector("select").value,file:input.files?.[0],digest:input.value.trim()};
-  });
-}
-function filesReady(){
-  if(guest&&$("inputMode").value==="files"&&!state.control&&!state.agent_parts?.length)return false;
-  const entries=fileEntries();
-  if($("inputMode").value==="cache")return entries.length&&entries.every(e=>/^[a-f0-9]{64}$/.test(e.digest));
-  return entries.length&&($("inputMode").value==="build"?!!$("build").value.trim():entries.every(e=>e.file));
-}
-function addImage(){
-  const used=fileEntries().map(e=>e.part);
-  const row=el("div","","row"),select=el("select"),input=el("input"),remove=el("button","移除","link");
-  for(const k of partsByMode[mode])select.add(new Option(({erase:"擦除 · Loader",update:"整包升级"})[k]||k,k));
-  select.value=partsByMode[mode].find(k=>!used.includes(k))||"boot";
-  select.setAttribute("aria-label","镜像分区");
-  const cache=$("inputMode").value==="cache";
-  input.type=cache?"text":"file";input.hidden=$("inputMode").value==="build";
-  if(cache){input.placeholder="SHA-256";input.oninput=renderState;}
-  input.setAttribute("aria-label","选择镜像");
-  input.onchange=()=>{
-    if(cache)return;
-    const name=input.files[0]?.name.toLowerCase();
-    const match=partsByMode[mode].find(k=>k!=="erase"&&name===k+".img"||k==="loader"&&name==="miniloaderall.bin"||
-      k==="parameter"&&name==="parameter.txt");
-    if(match&&select.value!==match){
-      select.value=match;notify("已按文件名匹配 "+match+"，请核对目标分区");
-    }
-    renderState();
-  };
-  remove.onclick=()=>{row.remove();renderState();};
-  row.append(select,input,remove);$("fileRows").append(row);renderState();
-}
-function renderFiles(){
-  const build=$("inputMode").value==="build";
-  $("buildLabel").hidden=!build;
-  $("fileRows").replaceChildren();addImage();
-}
-function fileHint(){
-  $("fileHint").textContent=$("inputMode").value==="cache"?"使用本机已有的镜像摘要（64 位小写 SHA-256）。":$("inputMode").value==="build"?(station?"从 Linux 服务器固件目录读取构建清单。":"从接板电脑配置的固件目录读取指定版本的 manifest.json。"):
-    guest&&!state.control&&!state.agent_parts?.length?"上传需要接板电脑授权。可改用已发布的构建清单。":
-    "按分区选择文件。整包或擦除须单独执行。";
-}
-$("addImage").onclick=addImage;
-$("build").oninput=renderState;
-$("inputMode").onchange=()=>{
-  const folder=$("inputMode").value==="folder";
-  $("folderPanel").hidden=!folder;$("filePanel").hidden=folder;
-  if(folder)scanPartitions();else renderFiles();
-};
-async function planFiles(){
-  const entries=fileEntries(), parts=entries.map(e=>e.part);
-  if(new Set(parts).size!==parts.length)throw new Error("分区不能重复");
-  if(parts.length>1&&parts.some(k=>["update","erase"].includes(k)))throw new Error("整包和擦除必须单独执行");
-  const params={mode,parts,reboot:$("reboot").checked,abort:$("abort").checked,images:{},names:{}};
-  const progress=$("progress");progress.hidden=false;
-  if($("inputMode").value==="build")params.build=$("build").value.trim();
-  else if($("inputMode").value==="cache")params.images=Object.fromEntries(entries.map(e=>[e.part,e.digest]));
-  else for(const {part,file} of entries){
-    params.names[part]=file.name;
-    params.images[part]=await upload(file,progress);
-  }
-  progress.textContent="校验目标与镜像…";
-  showPlan(await api("flash.plan",params));
-}
-let verifyJob;
-function openVerify(job){
-  verifyJob=job.job_id;$("bootText").value=cfg.boot_text;$("kernel").value="";
-  $("verify").showModal();
-}
-$("verifyForm").onsubmit=async e=>{
-  e.preventDefault();$("verifyRun").disabled=true;
-  try{
-    await api("job.verify",{job:verifyJob,text:$("bootText").value,version:$("kernel").value.trim(),timeout:90});
-    $("verify").close();notify("启动验证通过");
-  }catch(err){notify(err.message);}finally{$("verifyRun").disabled=false;await poll();}
-};
-
 const operations={
-  adb:{upload:"仅上传到镜像缓存",wait:"等待设备",connect:"网络连接",disconnect:"断开网络",push:"推送文件",pull:"取回文件",log:"读取日志",reboot:"重启设备"},
+  adb:{kernel:"读取内核版本",upload:"仅上传到镜像缓存",wait:"等待设备",connect:"网络连接",disconnect:"断开网络",push:"推送文件",pull:"取回文件",log:"读取日志",reboot:"重启设备"},
   serial:{claim:"获取输入权",release:"释放输入权",hex:"发送十六进制",exec:"执行并读取返回码",expect:"等待文本",raw:"保存最近原始数据"}
 };
 let toolTab,after;
@@ -565,7 +386,7 @@ action("tools",()=>{
   toolTab=tab;after=undefined;
   $("utilityTitle").textContent=tab==="adb"?"ADB 工具":"串口工具";
   $("operation").replaceChildren(...Object.entries(operations[tab])
-    .filter(([k])=>!guest||state.control||["wait","raw","expect"].includes(k)||k==="upload"&&state.agent_parts.length).map(([k,v])=>new Option(v,k)));
+    .filter(([k])=>!guest||state.control||["wait","raw","expect"].includes(k)||k==="upload"&&(state.agent_propose||state.agent_parts.length)).map(([k,v])=>new Option(v,k)));
   $("utilityOutput").textContent="";$("value").value="";
   operationFields();$("utilities").showModal();
 });
@@ -575,7 +396,7 @@ $("utilityForm").onsubmit=async e=>{
   const op=$("operation").value, out=$("utilityOutput"), value=$("value").value;
   const params={timeout:Number($("timeout").value)||30};
   let name=toolTab+"."+op;
-  if(["reboot","push"].includes(op)&&!confirm("确认对 "+state.board+" 执行"+operations.adb[op]+"？"))return;
+  if(["reboot","push"].includes(op)&&!confirm("确认对 "+boardLabel(state.board)+" 执行"+operations.adb[op]+"？"))return;
   $("applyOp").disabled=$("operation").disabled=true;
   out.textContent="正在执行…";
   try{
@@ -588,6 +409,7 @@ $("utilityForm").onsubmit=async e=>{
       if(!params.path.startsWith("/")||params.path.endsWith("/"))throw new Error("请填写板端文件的绝对路径");
       if(op==="push")params.artifact_id=await upload($("uploadFile").files[0],out);
     }
+    if(op==="kernel"){name="adb.shell";params.args=["uname","-r"];}
     if(op==="reboot")params.target=$("rebootTarget").value;
     if(op==="hex"){name="serial.send";params.hex=value;}
     if(op==="exec")params.args=["sh","-c",value];
@@ -619,6 +441,7 @@ function showOffline(){
   document.querySelector("main").hidden=true;
   $("unavailable").hidden=false;
   $("settings").disabled=true;
+  $("views").hidden=true;
   $("lostMessage").textContent="连接恢复前已暂停操作，不会改用本机设备。";
   $("online").textContent="远程离线";$("online").className="status";
 }
@@ -626,9 +449,10 @@ async function chooseStation(id){
   $("station").value=station;
   if(changing)return;
   if(station===id){$("stations").close();return;}
-  if(working||$("applyOp").disabled){notify("请等待当前文件传输或设备操作完成");return;}
+  if(firmwarePanel.busy||$("applyOp").disabled){notify("请等待当前文件传输或设备操作完成");return;}
   changing=true;
   if(!lost&&state.serial){
+    await disconnectAdb();
     try{await releaseInput();}catch{cancelInput();}
   }
   sessionStorage.setItem("rk-station",id);
@@ -641,7 +465,7 @@ function renderStations(){
   const select=$("station");
   const key=JSON.stringify(rows);
   if(select.dataset.list!==key){
-    select.replaceChildren(...rows.map(s=>new Option(s.name+" · "+s.board,s.id)));
+    select.replaceChildren(...rows.map(s=>new Option(s.name+" · "+boardLabel(s.board),s.id)));
     select.add(new Option("＋ 连接服务器…","add"));
     select.dataset.list=key;
     select.value=station;
@@ -649,7 +473,8 @@ function renderStations(){
   }
   $("linkLabel").textContent=d.busy?phases[d.phase]:d.devices.length?"连接管理":"远程连接";
   $("remote").classList.toggle("linked",connected||!!d.devices.length);
-  $("agent").hidden=!!station;
+  $("agent").hidden=guest;
+  homeView.renderSharing();
   if(station&&!selected)showOffline();
   if(lost&&selected&&!changing){
     // A server may still list an unplugged share until its heartbeat expires.
@@ -660,7 +485,10 @@ function renderStations(){
     $("stationRows").dataset.list=key;
     $("stationRows").replaceChildren(...rows.map(s=>{
       const row=el("button","",station===s.id?"chosen":"");
-      row.append(el("strong",s.name+" · "+s.board),el("span",s.id===station?"当前设备":"切换"));
+      const name=el("div");
+      const source=!s.id?"本机 · "+d.host:s.id.startsWith("shared-")?"对方共享给本机的设备":"远程服务器上的设备";
+      name.append(el("strong",s.name+" · "+boardLabel(s.board)),el("p",source));
+      row.append(name,el("span",s.id===station?"当前设备":"切换"));
       row.onclick=()=>chooseStation(s.id);
       return row;
     }));
@@ -727,7 +555,11 @@ $("station").onchange=()=>{
   $("station").value=station;
   if(id==="add")$("remote").click();else chooseStation(id);
 };
-$("serverHost").oninput=$("serverPort").oninput=updateServerForm;
+$("serverHost").oninput=$("serverPort").oninput=()=>{
+  // Never carry reverse access to another host, account or port.
+  $("shareDevice").checked=false;
+  updateServerForm();
+};
 $("shareDevice").onchange=()=>{$("shareHint").hidden=!$("shareDevice").checked;};
 $("stations").onclose=()=>{$("serverPassword").value="";};
 $("backLocal").onclick=()=>chooseStation("");
@@ -775,4 +607,3 @@ action("leaveServer",async()=>{
 action("forgetServer",async()=>{
   await api("station.forget");await refreshStations();fillServer();
 });
-boot().catch(startupError);

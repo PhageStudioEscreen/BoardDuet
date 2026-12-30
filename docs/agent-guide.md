@@ -2,7 +2,7 @@
 
 尚未配对或需要连接另一台接板服务器？先读[编译服务器 Agent 接入指南](https://github.com/PhageStudioEscreen/BoardDuet/blob/main/docs/agent-setup.md)。
 
-运行位置：Linux 编译服务器。需 Python 3.9+ 标准库、已安装的单文件客户端、配对文件和可用的 SSH 隧道。Windows 本机同名命令可换为 `.\rkctl.bat`，macOS 和 Linux 为 `python3 rkctl.py`。先显式选板，给并发 Agent 分配不同的 `RK_SESSION`。
+运行位置：Linux 编译服务器。需 Python 3.9+ 标准库、已安装的单文件客户端、配对文件和可用的 SSH 隧道。Windows 源码版的本机命令使用 `.\scripts\launch\rkctl.bat`（兼容包使用 `.\rkctl.bat`），macOS 和 Linux 为 `python3 rkctl.py`。先显式选板，给并发 Agent 分配不同的 `RK_SESSION`。
 
 ```sh
 RK="$HOME/.local/bin/rkctl-remote"
@@ -14,6 +14,22 @@ export RK_BOARD=escreen-191 RK_SESSION=build-a
 ```
 
 `doctor` 列出绑定别名、工具、授权、串口状态和最近任务。核对目标后再写。默认只读，权限不足时请在本机工作台授权，不尝试绕过。退出码 0 表示该动作成功、2 表示命令/连接错误、3 表示任务未成功或串口命令非零退出。结构化结果在 stdout，`--json` 是一个对象，流式输出使用 `--jsonl`。设备命令前加 `--`，防止设备参数被客户端解析。
+
+ESCREEN 1.91‘ 已连接到键盘，**不要要求用户单独接屏幕**。在连接键盘的电脑上打开[键盘驱动 VIA](https://via.phagestudio.cn/)，选择「通用配置 → USB HUB」。BoardDuet 的「新手指南」可查看开关示例。未发现 ADB 不代表开关一定关闭；结合 `devices list` 的各通道错误码和 Rockusb 的 `mode` 判断。只把明确报告的 `loader` 当作 Loader，`maskrom`、`unknown` 或没有模式字段时不要推断。设备别名以「设备设置」为准，不能用显示型号代替。
+
+## 向接板人发送图文提示
+
+使用已有配对的编译机单文件客户端，沿用上面的 `RK_BOARD` 和 `RK_SESSION`。先核对接板人确认的别名和 `doctor --json` 返回的 `result.can_notify`。适合在需要连接键盘、展示界面预览或解释失败时主动发送简短提示，不用轮询刷屏。
+
+```sh
+"$RK" notify --text '请用 USB 数据线连接键盘，在 VIA 的「通用配置」开启 USB HUB，再回到工作台点「检测设备」。屏幕不用单独接线。' --json
+"$RK" notify --title '时钟界面预览' --text '这是模拟器截图，还未安装到设备。' --image ./clock.png --json
+"$RK" notify --image ./via-usb-hub.png --json
+```
+
+- 正文最多 2000 字，可选单行标题最多 80 字。正文与图片至少提供一项。单张本地静态 PNG 或 JPEG，最多 720 KiB，每边不超过 4096 像素且总像素不超过 900 万。不要传 URL、HTML、凭据、私密截图或包含敏感元数据的照片。
+- 回执只有提示 ID 和接收时间；成功表示工作台收到，不代表用户已读、同意、安装或验证。不会请求设备控制权，也不能借此上传固件、操作终端或批准任务。使用原沟通渠道确认反馈。
+- 这是开发版功能。如果服务支持但 `"$RK" --help` 里没有 `notify`，请接板人在[管理界面仅更新客户端](user-guide.md#检查连接和更新-agent-客户端)。也可用本版仓库中的 `python3 rkctl_remote.py` 代替 `"$RK"`，沿用原配对文件。不要为升级单个脚本撤销或重建配对。服务不支持时，继续在原 AI 工具里说明。
 
 ## 串口和 ADB
 
@@ -36,14 +52,14 @@ export RK_BOARD=escreen-191 RK_SESSION=build-a
 
 ## 下载与核验
 
-191 eMMC 使用 ADB + Rockusb；Fastboot 仅保留兼容。可将 [BoardDuet Skill](../integrations/skills/boardduet/SKILL.md) 的目录放入 Agent 的技能目录，或使用发布附件 rkctl-remote.zip 中的 boardduet 目录。Skill 不含凭据，仍需配对。
+ESCREEN 1.91‘ eMMC 使用 ADB + Rockusb；Fastboot 仅保留兼容。可将 [BoardDuet Skill](../integrations/skills/boardduet/SKILL.md) 的目录放入 Agent 的技能目录，或使用发布附件 rkctl-remote.zip 中的 boardduet 目录。Skill 不含凭据，仍需配对。
 
-确认已在接板端绑定过 ADB 和 Rockusb，核对实物为 191。仅在获得交互授权且允许重启时执行 `"$RK" adb reboot loader --json`，否则人工进入 Loader。随后执行 `"$RK" devices wait --mode rockusb --timeout 30s --json`。只等待已绑定且唯一的 Rockusb 目标，不自动重启、重试写入或把 Maskrom 当作 Loader。
+确认已在接板端绑定过 ADB 和 Rockusb，核对实物为 ESCREEN 1.91‘。仅在获得交互授权且允许重启时执行 `"$RK" adb reboot loader --json`，否则人工进入 Loader。随后执行 `"$RK" devices wait --mode rockusb --timeout 30s --json`。只等待已绑定且唯一的 Rockusb 目标，不自动重启、重试写入或把 Maskrom 当作 Loader。
 
-以 boot 单分区为例。**预览不会写板**。传入服务器文件时，客户端先分块上传并校验 SHA-256；需要有效的交互或分区授权。也可单独 `artifact upload ./boot.img --json` 后通过 `--artifact boot=摘要` 引用。
+以 boot 单分区为例。**预览不会写板**。受限 Agent 上传或预览时需要限时授权，优先请接板人选择「仅提交方案」（`doctor` 的 `result.agent_propose` 为 true），不要为此申请 Shell 或自动烧录。交互、自动烧录授权也包含暂存能力。传入服务器文件时，客户端先分块上传并校验 SHA-256。也可单独 `artifact upload ./boot.img --json` 后通过 `--artifact boot=摘要` 引用。
 
 ```sh
-"$RK" flash plan --mode rockusb --parts boot --image boot=./boot.img --reboot --json
+"$RK" flash plan --mode rockusb --parts boot --image boot=./boot.img --purpose '更新显示驱动，验证开机画面' --reboot --json
 # 或使用接板电脑已配置共享目录中的版本化产物
 "$RK" flash plan --mode rockusb --source rockdev --build B42 --parts boot --reboot --json
 ```
@@ -54,15 +70,25 @@ export RK_BOARD=escreen-191 RK_SESSION=build-a
 {"build":"B42","images":{"boot":{"file":"boot.img","size":123456,"sha256":"<sha256>"}}}
 ```
 
-核对返回的 target、board、mode、parts、images、reboot、risks 后，使用其中**一个**计划的 plan_id。服务端重启、改配置或超过 15 分钟后需重新预览。使用真实、唯一、首次提交前就记录好的请求号；以下 ID 均为占位示例。
+核对返回的 target、board、mode、parts、images、reboot、risks 后，使用其中**一个**计划的 plan_id。用途可选，单行最多 160 字，不含秘密。方案最多有效 15 分钟，不超过本次 Agent 授权期限。首次提交前记录会话名、plan_id 和唯一请求号；以下 ID 均为占位示例。
+
+**优先提交审批**，同一会话用原请求号查询。即使有自动烧录权限，`flash request` 也不会启动任务。不要以 `flash run` 代替不支持的审批命令。
 
 ```sh
-"$RK" flash run --plan PLAN_ID --request-id B42-bench1-boot-01 --json
+"$RK" flash request --plan PLAN_ID --request-id B42-bench1-boot-01 --json
 "$RK" job find --request-id B42-bench1-boot-01 --json
+# 仅在需要撤回、仍待确认时使用：
+# "$RK" flash withdraw --plan PLAN_ID --request-id B42-bench1-boot-01 --json
+```
+
+- `kind=approval` 是审批回执，不是烧录任务。`pending` 等待接板人；`rejected` 已拒绝、`withdrawn` 已撤回、`expired` 已过期、`invalidated` 已失效（如更改配置、撤权或重启服务），均未执行。不要换请求号重试。
+- 批准后同一个 `job find` 返回真实的 `job_id` 和执行状态。这时不能撤回，只能在步骤之间取消。只有取得任务号后才跟踪执行和验证：
+
+```sh
 "$RK" job watch JOB_ID --jsonl --timeout 900s
 "$RK" job verify JOB_ID --text 'login:' --version '6.1.99' --timeout 90s --json
 ```
 
-- 本机 CLI 提交另须 `--confirm PLAN_ID`；远端不接受此参数作为授权。Agent 提交超出白名单的计划后，请人在本机“任务记录”确认。不要把新的请求号用于重试。
+- 明确获准直接烧录时才用 `flash run --plan PLAN_ID --request-id REQUEST_ID`。超出白名单时返回 `APPROVAL_REQUIRED`，使用原请求号查审批。已提交审批的方案不会因重试自动执行。接板端可在「任务记录」处理，或由本机管理员用原计划和请求号执行 `flash reject`，批准则用 `flash run` 并另加 `--confirm PLAN_ID`；远端的确认参数不代表本机授权。
 - 提交成功不表示烧录成功。断线先 `job find` 或 `job get JOB_ID`，再 `job watch JOB_ID --after 事件序号 --jsonl`。任务列表 `job list --json`。请求取消 `job cancel JOB_ID` 只在步骤间生效；等待超时不会取消任务。
 - verify 只验证最新成功任务。烧录前先连接串口并启用重启；启动标志按板卡设置，指定版本时额外等待 ADB 并核对 `uname -r`。没有合适启动标志时可单独查询 ADB。烧录状态、启动标志和版本匹配分开判断。报告原始失败原因，不能把烧录成功当作验证通过。

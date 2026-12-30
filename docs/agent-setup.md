@@ -1,6 +1,6 @@
 # BoardDuet · 编译服务器 Agent 接入
 
-你运行在 **Linux 编译服务器**，需要通过受限 CLI 连接一台**接板机**（实际连接 USB / 串口的电脑或服务器）。目标是部署客户端、建立连接并只读验收，不是刷机。无需 MCP。仅作为编译机时，不要安装桌面工作台、USB 驱动或启动第二个 BoardDuet 服务。
+你运行在 **Linux 编译服务器**，需要通过受限 CLI 连接一台**接板机**（用 USB 连接键盘的电脑或服务器）。目标是部署客户端、建立连接并只读验收，不是刷机。无需 MCP。仅作为编译机时，不要安装桌面工作台、USB 驱动或启动第二个 BoardDuet 服务。
 
 先确认接板机、编译账号、SSH 可连接方向和工作台显示的板卡别名。示例别名 `escreen-191` 不代表已识别实物。不要把口令、访问码、私钥或配对文件内容写进对话、日志或仓库。未获授权时不要改动 SSH 配置、覆盖凭据、重启或写板。
 
@@ -20,6 +20,7 @@ fi
 ```
 
 - 已连通且目标正确：直接进入第 3 步。已有文件但连接失败：先查原隧道，**不要重新配对**。
+- 已连通但没有 `notify`：方式 A 的接板人可从「AI 协作 → 连接状态 → 管理本机 Agent」选择「仅更新客户端」，无需重新发放凭据。此功能依赖已连通的 Agent 通道，不适用于单独的工作台共享。
 - **接板机能 SSH 登录编译机**：选 A，推荐。Windows、macOS、Linux 都支持。
 - **只能从编译机 SSH 到接板服务器**：选 B，需要接板端管理员配合。SSH 能登录不等于已获设备权限。
 - 要使用另一台服务器的完整工作台，而不是受限 CLI：见[工作台共享](https://github.com/PhageStudioEscreen/BoardDuet/blob/main/docs/user-guide.md#远程连接)。这是不同的权限模型，不能用它绕过 Agent 审批。
@@ -27,7 +28,7 @@ fi
 ## 2A. 接板机发起 SSH 连接（推荐）
 
 1. **编译机 Agent**：提供接板人可达的 `用户名@编译机地址`、SSH 端口，并确认是运行 Agent 的账号。服务器需允许 SSH 命令和仅回环的反向转发，默认使用 18765（受限网页）与 18766（TLS CLI）。无需开放这两个公网端口。
-2. **接板人**：若未部署，按[平台安装说明](https://github.com/PhageStudioEscreen/BoardDuet#一键安装或升级)启动工作台，设密码并绑定设备。在「本机直连 → 远程连接 → 高级 · 编译服务器 Agent 接入」填写**编译机**地址，检查服务器，通过可信渠道核对 SSH 主机指纹，点击「信任并配对」。已有同一配对时选择沿用。
+2. **接板人**：若未部署，按[平台安装说明](https://github.com/PhageStudioEscreen/BoardDuet#一键安装或升级)启动工作台，设密码并绑定设备。在「本机直连 → AI 协作 → 连接 Agent」（或「远程连接 → 编译服务器 Agent 接入」）填写**编译机**地址，检查服务器，通过可信渠道核对 SSH 主机指纹，点击「信任并配对」。已有同一配对时选择沿用。
 3. 工作台自动在编译账号下部署 `~/.local/bin/rkctl-remote` 和 `~/.config/rkctl/client.json`，并维持反向隧道。网页显示「已连接」后，在编译机执行第 3 步。此方式不用手动下载、执行 `pair` 或另开隧道。
 
 若编译机账号已有别的接板机的自动配对，不要勾选替换。优先使用独立账号，或按 B 为各接板机分开配置。
@@ -97,5 +98,5 @@ export RK_BOARD=escreen-191 RK_SESSION=build-a
 
 - `NO_PROFILE`：检查当前账号、HOME 和 RKCTL_PROFILE；不要打印文件内容。
 - 连接被拒绝：A 检查接板端连接状态；B 检查 SSH 隧道和 `serve --remote`。出现 `WRONG_INSTANCE` 时停止，核对目标端口和配对归属，不要跳过指纹校验。
-- `doctor` 成功但设备为空：通道已通，单独排查接线、驱动、设备模式及权限。串口没有历史不等于配对失败。
+- `doctor` 成功但设备为空：通道已通，不必再次配对。ESCREEN 1.91‘ 在键盘上，无需单独接线。请接板人用 USB 连接键盘，在[键盘驱动 VIA](https://via.phagestudio.cn/) 的「通用配置」打开 USB HUB，然后重新检测。仍然找不到时再排查驱动、模式和权限。串口没有历史不等于配对失败。
 - 最终只报告接入方式、目标别名、连接和权限状态、设备是否可见及需要接板人完成的步骤。不打印完整日志。后续获准操作时参阅 [Agent 命令手册](https://github.com/PhageStudioEscreen/BoardDuet/blob/main/docs/agent-guide.md)和 [Skill](https://github.com/PhageStudioEscreen/BoardDuet/blob/main/integrations/skills/boardduet/SKILL.md)。

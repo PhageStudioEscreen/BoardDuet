@@ -11,8 +11,8 @@ from pathlib import Path
 
 from boardduet.core import (
     DEFAULT_PARTITIONS,
-    FB_KEY,
-    KEY2SPEC,
+    FASTBOOT_PARTS,
+    ROCKUSB_PARTS,
     check_escreen_layout,
     decode,
     digest,
@@ -37,6 +37,24 @@ def inside(root, name):
     target = (root / name).resolve(strict=True)
     require(target.is_relative_to(root), "BAD_PATH", "路径越出固件目录")
     return target
+
+
+def partition_layout(mode, content):
+    """Use the same layout and partition allowlist for local and SFTP sources."""
+    require(mode in ("fastboot", "rockusb"), "BAD_MODE", "请选择烧录模式")
+    require(len(content) <= 256 * 1024, "BAD_PARAMETER", "parameter 文件过大")
+    text = decode(content)
+    names = parse_parameter(text)
+    if mode == "rockusb":
+        check_escreen_layout(text)
+    result = {}
+    for key in ["parameter", *names]:
+        # A partition name must never become a tool option or special operation.
+        supported = key in (FASTBOOT_PARTS if mode == "fastboot" else ROCKUSB_PARTS) and key not in (
+            "loader", "update", "erase")
+        result[key] = {"supported": supported, "checked": supported and key in DEFAULT_PARTITIONS}
+    result["parameter"]["sha256"] = hashlib.sha256(content).hexdigest()
+    return result
 
 
 class Storage:
@@ -84,7 +102,7 @@ class Storage:
                     del self.uploads[key]
                     tmp.unlink(missing_ok=True)
 
-    def transfer(self, action, params, owner=""):
+    def transfer(self, action, params, owner="", *, snapshot=None):
         with self.lock:
             if action == "artifact.read":
                 sha = identifier(params["artifact_id"])
@@ -122,15 +140,20 @@ class Storage:
             require(action == "artifact.finish" and size == offset, "INCOMPLETE", "文件尚未完整上传")
             del self.uploads[key]
             try:
+                if snapshot is not None:
+                    # Only the receiving workstation constructs this destination.
+                    require(sha and size > 0 and digest(tmp) == sha, "IMAGE_CHANGED", "快照传输校验失败")
+                    tmp.replace(snapshot)
+                    return {"artifact_id": sha, "size": size}
                 return self.commit(tmp, sha)
             finally:
                 tmp.unlink(missing_ok=True)
 
-    def source(self, cfg, build, overrides=None):
+    def source(self, cfg, build):
         root = cfg["source"]
         if not build:
             require(root, "NO_SOURCE", "请先在本机设置固件目录")
-            return {key: (path, None, None) for key, path in scan(root, overrides).items()}
+            return {key: (path, None, None) for key, path in scan(root).items()}
         require(root, "NO_SOURCE", "请先在本机设置固件目录")
         require(re.fullmatch(r"[\w-][\w.-]{0,100}", build), "BAD_BUILD", "构建编号无效")
         folder = inside(root, build)
@@ -139,20 +162,16 @@ class Storage:
         info = json.loads(manifest.read_text(encoding="utf-8-sig"))
         require(info["build"] == build, "BAD_BUILD", "构建编号与清单不一致")
         return {k: (inside(folder, row["file"]), identifier(row["sha256"]), int(row["size"]))
-                for k, row in info["images"].items() if k in KEY2SPEC}
+                for k, row in info["images"].items() if k in ROCKUSB_PARTS}
 
     def partitions(self, cfg, mode, build=None, parameter_path=None):
         """Web partition list, in parameter order. Never infer partitions from stray .img files."""
         require(mode in ("rockusb", "fastboot"), "BAD_MODE", "请选择烧录模式")
-        overrides = dict(cfg["fb_paths"] if mode == "fastboot" else cfg["paths"])
-        overrides.pop("parameter", None)
-        sources = self.source(cfg, build, overrides)
-        if not build:
-            custom = cfg["paths"].get("parameter") if parameter_path is None else parameter_path
-            if custom:
-                path = Path(custom)
-                require(path.is_absolute() and path.is_file(), "NO_PARAMETER", "指定的 parameter 文件不存在")
-                sources["parameter"] = (path, None, None)
+        sources = self.source(cfg, build)
+        if not build and parameter_path:
+            path = Path(parameter_path)
+            require(path.is_absolute() and path.is_file(), "NO_PARAMETER", "指定的 parameter 文件不存在")
+            sources["parameter"] = (path, None, None)
         require("parameter" in sources, "NO_PARAMETER", "固件目录中未找到 parameter.txt 或 parameter")
         path, expected_hash, expected_size = sources["parameter"]
         with path.open("rb") as f:
@@ -161,22 +180,12 @@ class Storage:
         sha = hashlib.sha256(content).hexdigest()
         require(expected_hash in (None, sha) and expected_size in (None, len(content)),
                 "IMAGE_CHANGED", "parameter 与构建清单不一致")
-        text = decode(content)
-        names = parse_parameter(text)
-        if mode == "rockusb":
-            check_escreen_layout(text)
-        result = {}
-        for key in ["parameter", *names]:
-            # A name from an image must never become a tool option or a special operation.
-            supported = key in (FB_KEY if mode == "fastboot" else KEY2SPEC) and key not in (
-                "loader", "update", "erase")
+        result = partition_layout(mode, content)
+        for key, item in result.items():
             source = sources.get(key)
-            item = {"supported": supported, "checked": supported and key in DEFAULT_PARTITIONS}
-            if source and (supported or key == "parameter"):
+            if source and (item["supported"] or key == "parameter"):
                 file = source[0]
                 item.update(name=file.name, size=file.stat().st_size, path=str(file))
-            result[key] = item
-        result["parameter"]["sha256"] = sha
         return result
 
     def stage(self, cfg, parts, p, remote):
@@ -202,7 +211,7 @@ class Storage:
                 sha = identifier(uploads[key])
                 file = self.file(sha)
                 require(digest(file) == sha, "IMAGE_CHANGED", "缓存已损坏")
-                name = p.get("names", {}).get(key, KEY2SPEC[key][3])
+                name = p.get("names", {}).get(key, ROCKUSB_PARTS[key].filename)
                 require(isinstance(name, str) and 0 < len(name) <= 255 and
                         not re.search(r"[\\/\x00-\x1f]", name), "BAD_IMAGE", "镜像文件名无效")
                 item = {"artifact_id": sha, "size": file.stat().st_size, "name": name}

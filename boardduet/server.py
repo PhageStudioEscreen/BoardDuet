@@ -10,23 +10,18 @@ import sys
 import threading
 import time
 import webbrowser
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from boardduet import updater
-from boardduet.agent_link import Link
+from boardduet.agent_link import FirmwareSSH, Link
 from boardduet.backend import Backend
 from boardduet.core import ROOT, TOOL_DIRS, USB_SUPPORT, Fault, atomic_json, instance_lock, require
 from boardduet.pairing import profile
 from boardduet.stations import Stations
 from boardduet.updates import VERSION, check_update
-from boardduet.web_auth import WebAuth
-
-WEB_FILES = {
-    "/boardduet.svg": "image/svg+xml",
-    "/workstation.js": "text/javascript", "/": "text/html", "/app.js": "text/javascript", "/app.css": "text/css",
-    "/vendor/xterm.mjs": "text/javascript", "/vendor/addon-fit.mjs": "text/javascript",
-    "/vendor/xterm.css": "text/css",
-}
+from boardduet.web_assets import WEB_FILES
+from boardduet.web_auth import REMEMBER_SECONDS, WebAuth
 
 
 class Listener(ThreadingHTTPServer):
@@ -47,6 +42,7 @@ class Listener(ThreadingHTTPServer):
         self.closing = threading.Event()
         self.station_rpc = None
         self.stations = None if remote else Stations(backend)
+        self.sftp = None if remote else FirmwareSSH(backend)
         self.backend, self.remote = backend, remote
         self.secret = "" if guest else secrets.token_urlsafe(32)
         self.private_ui = not remote
@@ -66,10 +62,15 @@ class Listener(ThreadingHTTPServer):
         super().__init__((listen, port), Handler)
 
     def service_actions(self):
+        if self.private_ui:
+            self.backend.prune_console()
+            self.backend.prune_plans()
         if self.station_rpc:
             self.station_rpc.prune()
 
     def server_close(self):
+        if self.guest:
+            self.backend.close_console("Agent/")
         # Wake log readers before the owner disposes the SQLite connection.
         with self.backend.journal.changed:
             self.closing.set()
@@ -77,6 +78,8 @@ class Listener(ThreadingHTTPServer):
             self.backend.journal.changed.notify_all()
         if self.stations:
             self.stations.close()
+        if self.sftp:
+            self.sftp.close()
         super().server_close()
 
     def launch_url(self):
@@ -119,16 +122,18 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass  # Requests and credentials do not belong in the audit stream.
 
-    def send_content(self, data, mime="application/json", code=200, attachment=None):
+    def send_content(self, data, mime="application/json", code=200, attachment=None, headers=None):
         self.send_response(code)
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
         if attachment:
             self.send_header("Content-Disposition", f'attachment; filename="{attachment}"')
-        self.send_header("Content-Type", mime if attachment else mime + "; charset=utf-8")
+        self.send_header("Content-Type", mime if attachment or mime.startswith("image/") else mime + "; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         # xterm's DOM renderer creates style elements for cell geometry and colors.
-        self.send_header("Content-Security-Policy", "default-src 'self'; style-src-elem 'self' 'unsafe-inline'; "
+        self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' blob:; style-src-elem 'self' 'unsafe-inline'; "
                          "frame-ancestors 'none'; base-uri 'none'; object-src 'none'")
         self.send_header("Connection", "close")
         self.end_headers()
@@ -146,6 +151,9 @@ class Handler(BaseHTTPRequestHandler):
         scheme = "https://" if self.lan else "http://"
         return self.web_host() and self.headers.get("Origin") == scheme + host
 
+    def management_ui(self):
+        return bool(self.server.auth and self.local_origin() and self.headers.get("X-RK-UI") == "1")
+
     def web_token(self):
         header = self.headers.get("Authorization", "")
         return header[7:] if header.startswith("Bearer ") else ""
@@ -159,7 +167,7 @@ class Handler(BaseHTTPRequestHandler):
             return (self.local_origin() and bool(secret) and
                     hmac.compare_digest(self.headers.get("Authorization", "").encode(), ("Bearer " + secret).encode()))
         if not self.server.remote:
-            if self.local_origin() and self.headers.get("X-RK-UI") == "1":
+            if self.management_ui():
                 return self.server.auth.valid(self.web_token())
             return (not self.lan and not self.headers.get("Origin") and not self.headers.get("X-RK-UI")
                     and hmac.compare_digest(self.headers.get("Authorization", "").encode(),
@@ -238,6 +246,77 @@ class Handler(BaseHTTPRequestHandler):
         path = ROOT / "web" / (self.path[1:] or "index.html")
         self.send_content(path.read_bytes(), WEB_FILES[self.path])
 
+    def device_cookie(self, value=""):
+        # Browser cookies are shared across ports. Scope the verifier to the
+        # login endpoint; a second, origin-scoped selector is also required.
+        age = REMEMBER_SECONDS if value else 0
+        secure = "; Secure" if self.lan else ""
+        return (f"bd_device_{self.server.server_port}={value}; Path=/unlock; Max-Age={age}; "
+                f"HttpOnly; SameSite=Strict{secure}")
+
+    def web_session(self, body, headers):
+        auth = self.server.auth
+        origin = self.headers["Origin"]
+        if body.get("resume") is True or body.get("logout") is True:
+            require(self.management_ui(), "DENIED", "只能在管理网页操作登录状态")
+            cookies = SimpleCookie()
+            try:
+                cookies.load(self.headers.get("Cookie", ""))
+            except CookieError:
+                raise Fault("UNAUTHORIZED", "请重新登录") from None
+            cookie = cookies.get(f"bd_device_{self.server.server_port}")
+            verifier = cookie.value if cookie else ""
+            if body.get("logout") is True:
+                auth.logout(self.web_token(), origin, body.get("device"), verifier)
+                headers["Set-Cookie"] = self.device_cookie()
+                return {}
+            return auth.resume(origin, body.get("device"), verifier, self.web_token())
+        remember = body.get("remember") is True
+        require(not remember or self.management_ui(), "DENIED", "只能在管理网页记住设备")
+        token = auth.unlock(self.client_address[0], body)
+        if remember:
+            try:
+                selector, cookie = auth.remember(token, origin)
+            except OSError:
+                # Enrollment or login already succeeded. Keep the ordinary
+                # short session rather than asking the user to enroll again.
+                return token
+            headers["Set-Cookie"] = self.device_cookie(cookie)
+            headers["X-RK-Device"] = selector
+        return token
+
+    def firmware_request(self, action, p, station, session):
+        source = {"agent": self.server.link, "station": self.server.stations,
+                  "ssh": self.server.sftp}.get(p.get("provider", "agent"))
+        require(source, "NO_SOURCE", "请选择有效的固件连接")
+        if station:
+            self.server.stations.peer(station)
+        if action != "firmware.plan":
+            return source.firmware(p, browse=action == "firmware.browse")
+        if station:
+            return self.server.stations.relay_plan(station, source, p, session)
+        return self.server.backend.firmware_plan(source, p, session)
+
+    def describe_workstation(self, result, station, manager, paired_cli):
+        if manager:
+            result["notice_head"] = self.server.backend.notices.head()
+            result["home_board"] = self.server.backend.cfg["board"]
+            result["firmware_sources"] = [s.source_status() for s in
+                                          (self.server.stations, self.server.link, self.server.sftp) if s]
+            if station:
+                # The user's inbox and SSH credentials stay on the managing computer.
+                result["link"] = self.server.link.status() if self.server.link else None
+                # Local requests are never actionable against the selected remote board.
+                result["home_pending"] = len(self.server.backend.pending_reviews())
+        if paired_cli:
+            result["can_notify"] = True
+        if self.server.auth and not station:
+            result["usb_support"] = USB_SUPPORT.get(sys.platform, ())
+        result["remote_enabled"] = bool(getattr(self.server, "bridge", self.server.remote))
+        if self.server.link and not station:
+            result["link"] = self.server.link.status()
+            result["remote_enabled"] |= result["link"]["phase"] == "online"
+
     def do_POST(self):
         if self.lan and not isinstance(self.connection, ssl.SSLSocket):
             self.close_connection = True
@@ -250,6 +329,7 @@ class Handler(BaseHTTPRequestHandler):
         if not unlock and (self.path != "/v1" or not self.authorized()):
             return self.send_content(b'{"v":1,"ok":false,"code":"UNAUTHORIZED","error":"Access denied"}', code=403)
         response = {"v": 1}
+        headers = {}
         stop_after_reply = False
         try:
             n = int(self.headers.get("Content-Length", 0))
@@ -263,25 +343,59 @@ class Handler(BaseHTTPRequestHandler):
             station = body.get("station", "")
             action = body.get("action", "")
             session = body.get("session", "cli")
+            manager = self.management_ui()
+            paired_cli = self.server.tls and not self.server.station_rpc and not station
             if unlock:
-                result = self.server.auth.unlock(self.client_address[0], body)
-            elif self.server.auth and action == "ui.logout" and self.local_origin():
-                self.server.auth.logout(self.web_token())
+                result = self.web_session(body, headers)
+            elif action == "notify":
+                require(paired_cli, "DENIED", "仅已配对的 Agent 客户端可发送提示")
+                with backend.gate:
+                    require(self.authorized(), "UNAUTHORIZED", "配对已失效")
+                    require(p.get("board") == backend.cfg["board"], "WRONG_BOARD", "请核对 --board 板卡别名")
+                    result = backend.notices.publish(session, p)
+            elif action in ("notices.list", "notices.image", "notices.clear"):
+                require(manager and not station, "DENIED", "仅本机管理页面可查看或清空提示")
+                require(p.get("board") == backend.cfg["board"], "WRONG_BOARD", "板卡已变更，请刷新")
+                if action == "notices.image":
+                    return self.send_content(*backend.notices.image(p["id"]))
+                if action == "notices.clear":
+                    require(isinstance(p.get("through"), str), "BAD_INPUT", "请指定最新提示")
+                    backend.notices.clear(p["through"])
+                result = backend.notices.messages()
+            elif manager and action == "ui.logout":
+                if self.server.auth.logout(self.web_token()):
+                    headers["Set-Cookie"] = self.device_cookie()
                 result = {}
-            elif self.server.auth and action == "ui.update" and not station and self.local_origin():
+            elif manager and action == "ui.update" and not station:
                 result = check_update()
                 if self.lan:
                     result["installer"] = None
             elif action == "ui.upgrade":
-                require(self.server.auth and not self.lan and not station and self.local_origin()
-                        and self.headers.get("X-RK-UI") == "1", "DENIED", "只能在本机管理网页升级")
+                require(manager and not self.lan and not station, "DENIED", "只能在本机管理网页升级")
                 result = updater.begin(self.server, p, self.authorized)
                 stop_after_reply = True
-            elif self.server.auth and action == "ui.usb" and not station and self.local_origin():
+            elif manager and action == "ui.usb" and not station:
                 name = p.get("name")
                 require(name in USB_SUPPORT.get(sys.platform, ()), "BAD_TOOL", "未知的 USB 支持文件")
                 path = ROOT / "tools" / TOOL_DIRS[sys.platform] / name
                 return self.send_content(path.read_bytes(), "application/octet-stream", attachment=name)
+            elif action in ("link.client_check", "link.client_update"):
+                require(manager and not station and self.server.link, "DENIED", "只能由管理网页维护本机配对的 Agent")
+                result = self.server.link.manage_client(action == "link.client_update", p)
+            elif action.startswith("sftp."):
+                require(manager and not station, "DENIED", "仅管理页面可管理固件连接")
+                if action == "sftp.connect" and p.get("reuse"):
+                    known = {"station": self.server.stations, "agent": self.server.link}.get(p["reuse"])
+                    require(known, "CHECK_HOST", "请核对服务器指纹")
+                    with known.lock:
+                        saved = known.saved
+                        require(saved and saved["host"] == p["host"] and saved["port"] == int(p["port"] or 0)
+                                and saved["fingerprint"] == p.get("fingerprint"), "CHECK_HOST", "服务器身份已改变")
+                        p = dict(p, key=saved["key"])
+                result = self.server.sftp.dispatch(action, p)
+            elif action in ("firmware.browse", "firmware.scan", "firmware.plan"):
+                require(manager, "DENIED", "仅管理工作台可读取编译服务器")
+                result = self.firmware_request(action, p, station, session)
             elif self.server.station_rpc:
                 result = self.server.station_rpc.rpc(self.headers["Authorization"][7:], action, p, session,
                                                      self.server.closing)
@@ -294,29 +408,23 @@ class Handler(BaseHTTPRequestHandler):
                 result = self.server.stations.attach(p)
             elif self.server.stations and action.startswith("station."):
                 result = self.server.stations.dispatch(action, p)
-            elif not self.server.remote and body["action"].startswith("link.") and self.server.link:
-                result = self.server.link.dispatch(body["action"], p)
-            elif body["action"] == "service.stop" and not self.server.remote:
+            elif not self.server.remote and action.startswith("link.") and self.server.link:
+                result = self.server.link.dispatch(action, p)
+            elif action == "service.stop" and not self.server.remote:
                 with backend.exclusive():
                     backend.stopping = True
                     stop_after_reply = True
                 result = {"stopping": True}
             else:
-                result = backend.dispatch(body["action"], p, self.server.remote, body.get("session", "cli"))
-            if not unlock and body["action"] == "doctor":
-                result["web_terminal"] = True
-                if self.server.auth and not station:
-                    result["usb_support"] = USB_SUPPORT.get(sys.platform, ())
-                result["remote_enabled"] = bool(getattr(self.server, "bridge", self.server.remote))
-                if self.server.link and not station:
-                    result["link"] = self.server.link.status()
-                    result["remote_enabled"] |= result["link"]["phase"] == "online"
+                result = backend.dispatch(action, p, self.server.remote, session)
+            if not unlock and action == "doctor":
+                self.describe_workstation(result, station, manager, paired_cli)
             response.update(ok=True, board=p.get("board") if station else backend.cfg["board"], result=result)
         except Exception as e:
             response.update(ok=False, code=getattr(e, "code", "BAD_REQUEST"), error=str(e),
                             retryable=getattr(e, "retry", False))
         try:
-            self.send_content(json.dumps(response, ensure_ascii=False).encode())
+            self.send_content(json.dumps(response, ensure_ascii=False).encode(), headers=headers)
         except OSError:
             pass
         finally:
@@ -358,6 +466,8 @@ def serve(state, port, bridge, browser, listen="127.0.0.1"):
                 remote.shutdown()
             while backend.active:
                 time.sleep(0.2)
+            backend.prune_plans(clear=True)
+            backend.close_console()
             backend.term.close()
             (state / "local.json").unlink(missing_ok=True)
             if local.update_work:
