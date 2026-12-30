@@ -145,7 +145,7 @@ def attached(server, direct, key, project_id):
 CATALOG_LIMIT = 2 * 1024 * 1024
 
 
-def catalog_fields(result):
+def catalog_fields(result, detail=None):
     """Allow only display fields and existing IDs from the compiler."""
     apps, reserved = result.get("apps"), result.get("reserved", [])
     require(isinstance(apps, dict) and isinstance(reserved, list) and len(apps)+len(reserved)<=512
@@ -158,34 +158,57 @@ def catalog_fields(result):
             and all(isinstance(k, str) and k in apps for k in runnable)
             and isinstance(meta, dict) and all(k in apps and isinstance(v, dict) for k, v in meta.items()),
             "NOT_PROJECT", "应用清单无效，请检查工程后刷新。")
-    fields = {k: {key: value for key, limit in (("version", 32), ("author", 60))
+    sizes = {"version": 32, "author": 60}
+    if detail:
+        sizes.update(author=128, name=128, name_en=128, description=512, description_en=512, core=32)
+    fields = {k: {key: value for key, limit in sizes.items()
                   if isinstance(value := item.get(key), str) and len(value) <= limit and value.isprintable()}
-              for k, item in meta.items()}
+              for k, item in meta.items() if not detail or k == detail}
+    if detail:
+        return dict(present=detail in apps, info=fields.get(detail), reserved=detail in reserved)
     return dict(apps=apps, reserved=reserved, runnable=runnable, metadata=fields)
 
 
 def list_apps(server, params):
     """Read only the attached checkout. Listing must not evict a live preview."""
-    require(isinstance(params, dict) and set(params) == {"board", "connection", "grant", "project"}
+    require(isinstance(params, dict) and set(params)-{"detail"} in ({"board", "connection", "grant", "project"},
+            {"board", "connection", "development"})
             and params["board"] == server.backend.cfg["board"] and isinstance(params["connection"], str),
             "BAD_INPUT", "请核对当前工程和设备")
+    detail = params.get("detail")
+    require("detail" not in params or isinstance(detail, str) and re.fullmatch("[A-Za-z_][A-Za-z0-9_]{0,99}", detail),
+            "BAD_INPUT", "请选择有效的应用")
     tag = params["connection"]
-    require(tag or server.linux_server, "NO_COMPILER", "请先连接编译机")
-    direct = server.stations._direct(tag) if tag else None
-    web, project = attached(server, direct, params["grant"], params["project"])
+    docker = sys.platform == "win32" and not tag and "development" in params
+    require(tag or server.linux_server or docker, "NO_COMPILER", "请先连接编译机")
+    checkout = None
+    if "development" in params:
+        direct, profile = server.development.resolve(params["development"], tag)
+        checkout = profile["checkout"]
+        folder, web, project = checkout["root"], None, None
+    else:
+        direct = server.stations._direct(tag) if tag else None
+        web, project = attached(server, direct, params["grant"], params["project"])
+        folder = project.sim_folder if direct else "."
     try:
-        with channel(direct, None if direct else project) as conn:
+        transport = server.development.container().simulation(checkout) if docker else channel(direct, None if direct else project)
+        if docker:
+            folder, checkout = "/work/escreen", None
+        with transport as conn:
             conn.settimeout(12)
-            conn.sendall(json.dumps(dict(catalog=True, folder=project.sim_folder if direct else ".", app="")).encode()+b"\n")
+            conn.sendall(json.dumps(dict(catalog=True, folder=folder, app="", detail=detail, **({"checkout": checkout} if checkout else {}))).encode()+b"\n")
             with conn.makefile("rb") as stream:
                 result = json.loads(stream.readline(CATALOG_LIMIT))
     except (ValueError, OSError, RecursionError) as exc:
         raise Fault("CATALOG_FAILED", "读取应用目录失败，请检查编译机连接后刷新。") from exc
-    web.approved()
-    require(project.connected() and isinstance(result, dict), "PROJECT_OFFLINE", "项目已断开")
+    if web:
+        web.approved()
+    else:
+        server.development.resolve(params["development"], tag)
+    require((not project or project.connected()) and isinstance(result, dict), "PROJECT_OFFLINE", "项目已断开")
     if result.get("code") == "APP_LIMIT":
         raise Fault("APP_LIMIT", "应用目录超过 512 项，请整理后再试。")
-    return catalog_fields(result)
+    return catalog_fields(result, detail)
 
 
 def relay_frames(src, ws, valid):
@@ -208,15 +231,21 @@ def relay_frames(src, ws, valid):
 
 def serve(server, ws, start):
     require(isinstance(start, dict) and set(start) in ({"code", "connection", "folder", "app"},
-            {"code", "connection", "grant", "project", "app"})
+            {"code", "connection", "development", "app"}, {"code", "connection", "grant", "project", "app"})
             and server.auth.valid(start["code"]), "UNAUTHORIZED", "请在本机登录")
     folder, app, tag = start.get("folder"), start["app"], start["connection"]
     require(isinstance(app, str) and re.fullmatch("[a-zA-Z0-9_]{0,64}", app)
             and isinstance(tag, str), "BAD_INPUT", "请选择可信的 EScreen 工程")
-    require(tag or server.linux_server, "NO_COMPILER", "请先直连 Linux 开发电脑")
+    docker = sys.platform == "win32" and not tag and "development" in start
+    require(tag or server.linux_server or docker, "NO_COMPILER", "请先直连 Linux 开发电脑")
     direct = server.stations._direct(tag) if tag else None
     web = project = None
-    if "project" in start:
+    checkout = None
+    if "development" in start:
+        direct, profile = server.development.resolve(start["development"], tag)
+        checkout = profile["checkout"]
+        folder = checkout["root"]
+    elif "project" in start:
         web, project = attached(server, direct, start["grant"], start["project"])
         folder = project.sim_folder if direct else "."
     else:
@@ -224,12 +253,17 @@ def serve(server, ws, start):
                 and not re.search(r"[\x00-\x1f]", folder), "BAD_INPUT", "请选择可信的 EScreen 工程")
     require(server.sim_lock.acquire(blocking=False), "SIM_BUSY", "另一窗口正在模拟")
     try:
-        with channel(direct, project if not direct else None) as conn:
+        transport = server.development.container().simulation(checkout) if docker else channel(direct, project if not direct else None)
+        if docker:
+            folder = "/work/escreen"
+        with transport as conn:
             # No token, hardware handle, host, port or URL reaches the simulator.
-            conn.sendall(json.dumps(dict(folder=folder, app=app), ensure_ascii=False).encode()+b"\n")
+            conn.sendall(json.dumps(dict(folder=folder, app=app, **({"checkout": checkout} if checkout and not docker else {})), ensure_ascii=False).encode()+b"\n")
             done, ready = threading.Event(), threading.Event()
 
             def valid():
+                if checkout and server.development.data.get(server.development.data.get("active")) != profile:
+                    return False
                 if web and (web.closed or project.sock.fileno() < 0 or start["grant"] not in server.backend.programs.grants):
                     return False
                 return ws.connected and not server.closing.is_set() and server.auth.valid(start["code"]) and (

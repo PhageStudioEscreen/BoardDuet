@@ -53,7 +53,11 @@ def enroll(service):
 def listener(backend, guest=None, listen="127.0.0.1", *, port=0):
     with Listener(backend, port, remote=bool(guest), guest=guest, listen=listen) as server:
         # Never start a real ADB subprocess from the simulated UI.
+        # Public network availability is not a prerequisite of offline UI QA.
+        server.network_latency.check = lambda: dict(github=dict(status="offline"), docker=dict(status="offline"))
         server.mirror_source = None
+        if server.device_apps:
+            server.device_apps.inventory = lambda target: dict(items=[], skipped=0, legacy=False)
         thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
         thread.start()
         try:
@@ -93,7 +97,7 @@ class SandboxSSH(asyncssh.SSHServer):
         return True
 
     def validate_public_key(self, username, key):
-        return username == "tester" and key == getattr(self, "accepted_key", None)
+        return username == getattr(self, "login", "tester") and key == getattr(self, "accepted_key", None)
 
     def password_auth_supported(self):
         return True
@@ -151,8 +155,11 @@ class SSHFixture(unittest.IsolatedAsyncioTestCase):
         original_probe = asyncssh.get_server_host_key
         patches = contextlib.ExitStack()
         self.addCleanup(patches.close)
-        patches.enter_context(patch("asyncssh.connect", lambda *a, **kw: original_connect(
-            *a, **kw, config=None, client_keys=self.keys, agent_path=None)))
+        def sandbox_connect(*a, **kw):
+            kw.setdefault("client_keys", self.keys)
+            kw.update(config=None, agent_path=None)
+            return original_connect(*a, **kw)
+        patches.enter_context(patch("asyncssh.connect", sandbox_connect))
         patches.enter_context(patch("asyncssh.get_server_host_key", lambda *a, **kw: original_probe(
             *a, **kw, config=None)))
         self.ops = []
@@ -177,6 +184,32 @@ class SSHFixture(unittest.IsolatedAsyncioTestCase):
     async def process(self, process):
         from boardduet.direct import session_command
         from boardduet.simulator import command
+        from boardduet.development import command as dev_command
+        import shlex
+        from boardduet.ssh_identity import APPEND
+        if process.command == "python3 -I -B -c "+shlex.quote(APPEND):
+            child = await asyncio.create_subprocess_exec(
+                sys.executable, "-I", "-B", "-c", APPEND, cwd=self.home,
+                env=dict(PATH=os.defpath, HOME=str(self.home)), stdin=-1, stdout=-1)
+            public = await process.stdin.read()
+            output, _ = await child.communicate(public)
+            if not child.returncode:
+                self.ssh.accepted_key = asyncssh.import_public_key(public)
+            process.stdout.write(output)
+            process.exit(child.returncode)
+            return
+        if process.command == "id -u":
+            process.stdout.write(str(os.geteuid()).encode()+b"\n")
+            process.exit(0)
+            return
+        if process.command == dev_command():
+            child = await asyncio.create_subprocess_exec(
+                sys.executable, "-I", "-B", str(ROOT/"boardduet/dev_host.py"),
+                cwd=self.home, env=dict(PATH=os.defpath, HOME=str(self.home)), stdin=-1, stdout=-1)
+            output, _ = await child.communicate(await process.stdin.read())
+            process.stdout.write(output)
+            process.exit(child.returncode)
+            return
         if process.command == command():
             self.ops.append("simulate")
             child = await asyncio.create_subprocess_exec(

@@ -21,6 +21,7 @@ from boardduet import firmware, pgs
 from boardduet.core import ROOT, Fault, require
 from boardduet.pairing import client_program
 from boardduet.program_bridge import invoke_program
+from boardduet.program_memory import identity, valid_checkout
 
 LEASE = 25
 LIMIT = 1024**2
@@ -82,6 +83,8 @@ class DirectSession:
         self.target = "program-" + secrets.token_hex(32)
         self.parent = {"until": time.monotonic() + LEASE}
         self.control = asyncio.Lock()
+        self.checkout_lock = asyncio.Lock()
+        self.autorestore = False
         self.routes = {}
         self.lock = threading.Lock()
         self.process = None
@@ -134,6 +137,8 @@ class DirectSession:
                 raise Fault("STATION_OFFLINE", "编译机通道中断，请检查 SSH 和临时目录权限") from exc
             self.check()
             if data.get("code"):
+                if data["code"] == "PROJECT_CHANGED":
+                    raise Fault("PROJECT_CHANGED", "原项目目录已被替换，请重新选择并核对")
                 if data["code"] == "CLI_MISSING":
                     raise Fault("CLI_MISSING", "当前目录不是可用的 EScreen 工程，请选择包含 tools/escreen 的目录")
                 if data["code"] == "PROJECT_EXISTS":
@@ -141,7 +146,7 @@ class DirectSession:
                 raise Fault("PROJECT_OFFLINE", "项目未能接入，请检查目录、权限及授权状态")
             return data
 
-    def run(self, operation, *args):
+    def run(self, operation, *args, wait=35):
         self.check()
         work = operation(*args)
         try:
@@ -150,7 +155,7 @@ class DirectSession:
             work.close()
             raise Fault("STATION_OFFLINE", "编译机已断开") from exc
         try:
-            result = future.result(timeout=35)
+            result = future.result(timeout=wait)
         except (concurrent.futures.CancelledError, concurrent.futures.TimeoutError, OSError, asyncssh.Error) as exc:
             future.cancel()
             self.invalidate()
@@ -197,7 +202,8 @@ class DirectSession:
             writer.close()
 
     async def restore(self):
-        """Fresh per-connection directories and tickets, never reattach a project."""
+        """Issue new tickets. Only the saved, verified checkout may follow them."""
+        self.autorestore = True
         decisions = await asyncio.to_thread(self.board.programs.restorable, self.parent["issuer"])
         for row in decisions:
             if (row["user"], row["uid"]) != (self.user, self.uid):
@@ -207,6 +213,29 @@ class DirectSession:
             except Fault as exc:
                 self.check()
                 self.board.journal.add("error", f"直连程序授权未恢复 · {exc.code}")
+        for key in list(self.routes):
+            await self.restore_checkout(key)
+
+    async def restore_checkout(self, key):
+        async with self.checkout_lock:
+            if key not in self.routes:
+                return
+            web = self.routes[key][0]
+            try:
+                row = await asyncio.to_thread(self.board.programs.approval, key, self.parent)
+                expected = row.get("checkout")
+                if not expected:
+                    return
+                with web.lock:
+                    if any(p.remembered and p.checkout == expected for p in web.projects.values()):
+                        return
+                await self._attach(web, key, expected["root"], expected)
+                self.board.journal.add("system", "已恢复可信项目，等待重新检查设备")
+            except Fault as exc:
+                self.check()
+                if exc.code != "GRANT_EXPIRED" and web.info.get("restore_error") != exc.code:
+                    web.info["restore_error"] = exc.code
+                    self.board.journal.add("error", f"可信项目暂未恢复 · {exc.code}")
 
     async def request(self, p, *, restore=None):
         require(p["user"] == self.user and p["connection"] == self.tag, "WRONG_ACCOUNT", "只能授权当前 SSH 登录账户")
@@ -242,6 +271,7 @@ class DirectSession:
                                              dict(id=key, handle=handle, target=self.target), self.parent,
                                              target=self.target)
             self.check()
+            web.info.update(result)
             with self.lock:
                 self.routes[key] = (web, listener)
             return result
@@ -268,22 +298,68 @@ class DirectSession:
         return result
 
     async def attach(self, p):
-        path = firmware.directory_path(p["folder"], remote=True)
+        async with self.checkout_lock:
+            web = self.route(p)
+            path = str(firmware.directory_path(p["folder"], remote=True))
+            return await self._attach(web, p["grant"], path)
+
+    def route(self, p):
         require(p["target"] == self.target and p["board"] == self.board.cfg["board"]
                 and p["grant"] in self.routes, "TARGET_CHANGED", "目标或授权已改变")
-        web = self.routes[p["grant"]][0]
+        return self.routes[p["grant"]][0]
+
+    async def _attach(self, web, key, path, expected=None):
         await asyncio.to_thread(web.approved)
-        result = await self.command("attach", id=p["grant"], folder=str(path))
+        result = await self.command("attach", id=key, folder=path, expected=expected)
+        checkout = result.pop("checkout", None)
+        require(valid_checkout(checkout) and (expected is None or checkout == expected),
+                "PROJECT_CHANGED", "未能确认原项目目录")
+        root = str(firmware.directory_path(checkout["root"], remote=True))
         await asyncio.to_thread(web.approved)
         with web.lock:
             project = web.projects.get(result["project"])
             require(project, "PROJECT_OFFLINE", "工程未成功接入")
-            # Keep the canonical checkout only on the authenticated desktop.
-            project.sim_folder = str(firmware.directory_path(result.pop("root"), remote=True))
+        try:
+            if expected:
+                row = await asyncio.to_thread(self.board.programs.approval, key, self.parent)
+                require(row.get("checkout") == expected, "PROJECT_CHANGED", "项目选择已变化")
+            else:
+                row = await asyncio.to_thread(self.board.programs.approval, key, self.parent, checkout=checkout)
+            alias = identity("entry", row["id"], root, checkout["device"], checkout["inode"])[:32]
+            published = await self.command("publish", id=key, entry=alias, project=project.id, checkout=checkout)
+        except BaseException:
+            project.close()
+            raise
+        with web.lock:
+            for other in web.projects.values():
+                other.remembered = other is project
+            project.sim_folder, project.checkout = root, checkout
+            project.entry = alias if published.get("entry") == alias else ""
+            web.info["checkout_saved"] = True
+            web.info.pop("restore_error", None)
         return result
+
+    async def forget_checkout(self, p):
+        async with self.checkout_lock:
+            web = self.route(p)
+            await asyncio.to_thread(web.approved)
+            with web.lock:
+                active = next((pr for pr in web.projects.values() if pr.remembered), None)
+                require((active.id if active else "") == p["project"], "PROJECT_CHANGED", "项目选择已变化")
+                require(not active or not active.busy.locked(), "CHECK_BUSY", "请等待项目操作结束")
+            await asyncio.to_thread(self.board.programs.approval, p["grant"], self.parent, checkout=None)
+            await self.command("unpublish", id=p["grant"])
+            with web.lock:
+                web.info.pop("restore_error", None)
+                web.info.pop("checkout_saved", None)
+                if active:
+                    active.close()
+            return {}
 
     async def monitor(self):
         ping = time.monotonic()
+        recover = ping + 8
+        recovery = None
         while self.live():
             if self.process.stdout.at_eof():
                 break
@@ -296,6 +372,13 @@ class DirectSession:
                 require(data.get("uid") == self.uid, "WRONG_ACCOUNT", "SSH 账户已改变")
                 self.parent["until"] = time.monotonic() + LEASE
                 ping = time.monotonic() + 6
+            if self.autorestore and time.monotonic() >= recover and (not recovery or recovery.done()):
+                if recovery:
+                    recovery.result()
+                recovery = asyncio.create_task(self.restore())
+                self.channels.add(recovery)
+                recovery.add_done_callback(self.channels.discard)
+                recover = time.monotonic() + 8
             for key in list(self.routes):
                 if key not in self.board.programs.grants:
                     with self.lock:

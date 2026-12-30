@@ -15,6 +15,20 @@ from tests.test_programs import request
 
 
 class Deployment(unittest.TestCase):
+    def test_development_channel_and_stable_version_guards(self):
+        from boardduet.workspace import can_install
+        from boardduet.deployment import VERSION
+        for value in ("0.1.1", "0.1.1-dev", "12.34.567-dev"):
+            self.assertTrue(VERSION.fullmatch(value))
+        for value in ("0.1.1-dev-dev", "0.1.1-beta", "1.02.3-dev", "1.2-dev", "v1.2.3-dev", "1.2.3-dev/other"):
+            self.assertFalse(VERSION.fullmatch(value))
+        self.assertTrue(can_install("0.1.1-dev", "0.1.1"))
+        self.assertTrue(can_install("0.1.1-dev", "0.1.1-dev"))
+        self.assertTrue(can_install("0.1.1", "0.1.1-dev"))
+        self.assertTrue(can_install("0.1.10-dev", "0.1.2"))
+        self.assertFalse(can_install("0.1.1", "0.1.1"))
+        self.assertFalse(can_install("0.1.1-dev", "0.1.2"))
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -62,6 +76,73 @@ class Deployment(unittest.TestCase):
         self.assertEqual(validate(plan, "launch:clock")["risks"], ["switch_app"])
         with self.assertRaises(Fault):
             validate(dict(plan, risks=["switch_app"]*2), "launch:clock")
+
+    def test_older_firmware_cannot_rotate_out_the_original(self):
+        plan = self.device(None, "ADB1", dict(action="plan", pick=self.device.pick))
+        plan["version"] = "1.1.0-dev"
+        for i, fields in enumerate(({}, {"original":None}, {"original":{"version":"0.9.0","source":"builtin"}},
+                                    {"current":"1.0.0-dev"})):
+            self.rpc.side_effect = None
+            self.rpc.return_value = dict(plan, **fields)
+            with self.assertRaises(Fault) as error:
+                self.submit("legacy-"+str(i))
+            self.assertEqual(error.exception.code, "UPGRADE_REQUIRED")
+        self.assertFalse(self.b.programs.worker or self.device.applied)
+        plan["original"] = dict(version="1.0.0",source="builtin")
+        self.rpc.return_value = validate(plan,self.device.pick)
+        self.assertEqual(self.submit("supported")["plan"]["original"],plan["original"])
+
+    def test_release_backup_cannot_activate_or_pass_as_installed(self):
+        pick = self.device.pick
+        legacy = self.device(None, "ADB1", dict(action="plan", pick=pick))
+        legacy.update(current="2.0.0-dev")
+        with self.assertRaises(Fault) as err:
+            validate(legacy, pick)
+        self.assertEqual(err.exception.code, "UPGRADE_REQUIRED")
+        plan = dict(legacy, backup_only=True, backup_current="1.0.0", risks=["unofficial", "replace_release"])
+        self.assertEqual(validate(plan, pick), plan)
+        self.assertTrue(validate(dict(plan, backup_current="", risks=["unofficial"]), pick)["backup_only"])
+        for changes in (dict(backup_only=1), dict(backup_current="1.0.0-dev"), dict(backup_current=""),
+                        dict(current="2.0.0"), dict(version="1.1.0-dev"), dict(risks=["unofficial"]),
+                        dict(risks=["exit_app", "replace_release"]), dict(risks=["replace_previous", "replace_release"])):
+            with self.assertRaises(Fault):
+                validate(dict(plan, **changes), pick)
+        for reply, expected in [("installed", "unknown"), ("backed_up", "succeeded")]:
+            self.rpc.side_effect = [plan, dict(token=plan["token"], version=plan["version"], verified=reply)]
+            pending = self.submit(reply)
+            self.decide(pending)
+            worker = self.b.programs.worker
+            if worker:
+                self.assertTrue(worker.backup_only)
+                worker.join(2)
+            self.assertEqual(self.submit(reply)["state"], expected)
+            receipt = self.b.journal.app_receipts("test", "ADB1")[0]
+            self.assertEqual(receipt["action"], "backup")
+            self.assertEqual(receipt["verified"], reply if expected == "succeeded" else "")
+
+    def test_uninstall_requires_matching_app_version_and_removal_risk(self):
+        item = dict(app="clock", name="时钟", version="1.2.3", source="builtin", pick="launch:clock",
+                    uninstall="uninstall:clock", system=True)
+        self.assertEqual(validate(dict(items=[item], skipped=0))["items"], [item])
+        with self.assertRaises(Fault):
+            validate(dict(items=[dict(item,uninstall="uninstall:menu")],skipped=0))
+        pick = "uninstall:clock"
+        plan = dict(item, pick=pick, current="1.2.3", risks=["remove_system"], sha256="a"*64,
+                    publisher="", token="b"*64, core="test", required=0, install_runtime=False)
+        self.assertEqual(validate(plan, pick)["pick"],pick)
+        for changes in (dict(current="1.2.2"), dict(app="other"), dict(risks=[]),
+                        dict(risks=["remove_system","remove_app"]), dict(required=1024)):
+            with self.assertRaises(Fault):
+                validate(dict(plan, **changes), pick)
+
+    def test_restore_receipt_cannot_claim_another_app_or_dev_version(self):
+        pick="restore:clock"
+        plan=dict(app="clock", name="时钟", version="1.0.0", current="1.0.0-dev", source="builtin",pick=pick,
+                  sha256="e"*64, token="f"*64, publisher="", core="test", install_runtime=False,required=0,risks=[])
+        self.assertEqual(validate(plan,pick)["version"],"1.0.0")
+        for changes in (dict(version="1.0.0-dev"),dict(current="1.1.0"),dict(app="other"),dict(install_runtime=True)):
+            with self.assertRaises(Fault):
+                validate(dict(plan,**changes),pick)
 
     def test_isolated_scope_no_implicit_commit_no_paths(self):
         for scope in ("files", "version", "propose", "screen", "read"):

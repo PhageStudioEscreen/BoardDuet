@@ -218,7 +218,8 @@ class Journal:
             job = json.loads(data)
             plan = job["plan"]
             receipts.append(dict(state=state, started=job["started"], request_id=job["request_id"],
-                                 app=plan["app"], version=plan["version"], action=plan["pick"].partition(":")[0],
+                                 app=plan["app"], version=plan["version"],
+                                 action="backup" if plan.get("backup_only") else plan["pick"].partition(":")[0],
                                  verified=job.get("verified", "") if state == "succeeded" else ""))
         return receipts
 

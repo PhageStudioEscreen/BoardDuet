@@ -79,6 +79,8 @@ class Stations(SSHConnection):
             try:
                 cfg = json.loads(self.file.read_text("utf-8"))
                 self.saved = dict(options(cfg), key=cfg["key"], fingerprint=cfg["fingerprint"])
+                if cfg.get("dedicated") and self.saved["direct"]:
+                    self.saved["dedicated"] = True
                 if cfg.get("firmware_dir"):
                     self.saved["firmware_dir"] = cfg["firmware_dir"]
             except (OSError, ValueError, KeyError, TypeError, Fault):
@@ -436,6 +438,14 @@ class Stations(SSHConnection):
                 fields.add("policy")
         if deploy and p.get("step") == "submit":
             fields.add("pick")
+            if isinstance(p.get("pick"), str) and p["pick"].startswith("uninstall:"):
+                fields.add("installed")
+                require(isinstance(p.get("installed"), str) and deployment.VERSION.fullmatch(p["installed"]),
+                        "BAD_SELECTION", "请先核对要卸载的实机版本")
+            elif isinstance(p.get("pick"), str) and p["pick"].startswith("install:") and "installed" in p:
+                fields.add("installed")
+                require(isinstance(p["installed"], str) and deployment.VERSION.fullmatch(p["installed"]),
+                        "BAD_SELECTION", "请重新读取实机版本")
         require(set(p) == fields
                 and all(isinstance(v, str) for v in p.values())
                 and re.fullmatch("[0-9a-f]{32}", p["grant"]) and re.fullmatch("[0-9a-f]{24}", p["project"]),
@@ -447,7 +457,7 @@ class Stations(SSHConnection):
             require(p["step"] in ("list", "submit") and re.fullmatch("[0-9a-f]{32}", p["request_id"])
                     and ("pick" not in p or deployment.valid_pick(p["pick"])), "BAD_SELECTION", "请核对应用选项")
 
-    def _home_projects(self, rows, target):
+    def _home_projects(self, rows, target, *, direct=False):
         """Intersect advertised projects with this board's current grants."""
         grants = {g["id"]: g for g in self.backend.programs.summary()}
         result = []
@@ -456,19 +466,46 @@ class Stations(SSHConnection):
             if not (grant and grant["user"] == item["user"] and grant["board"] == item["board"]
                     and item["target"] == target and re.fullmatch(r"[0-9]{1,10}:"+grant["id"], item["handle"])):
                 continue
-            projects = [dict(id=p["id"], name=p["name"]) for p in item["projects"]
+            projects = [dict(id=p["id"], name=p["name"], **(dict(remembered=True, entry=p["entry"])
+                             if direct and p.get("remembered") is True else {})) for p in item["projects"]
                         if re.fullmatch("[a-f0-9]{24}", p["id"]) and re.fullmatch(r"[\w.-]{1,48}", p["name"])]
             result.append(dict({k: grant[k] for k in ("id", "user", "scope", "expires", "board", "status", "source")},
                                approval_id=grant.get("approval_id"), restored=grant.get("restored", False),
                                target=target, handle=item["handle"], projects=projects, screen=grant.get("screen"),
                                deployment=grant.get("deployment")))
+            if direct and item.get("restore_error"):
+                result[-1]["restore_error"] = item["restore_error"]
+            elif direct and item.get("checkout_saved") and not any(p.get("remembered") for p in projects):
+                result[-1]["recovering"] = True
         return result
 
     def compiler(self, action, params, local):
         """The UI selects opaque, live objects. No CLI arguments come from the browser."""
-        require(action in ("pgs.list", "pgs.check", "pgs.screen", "pgs.deploy", "pgs.attach") and isinstance(params, dict), "DENIED", "不支持该操作")
+        require(action in ("pgs.list", "pgs.check", "pgs.screen", "pgs.deploy", "pgs.attach",
+                           "pgs.forget", "pgs.signing") and isinstance(params, dict), "DENIED", "不支持该操作")
         p = dict(params)
         source, connection = p.pop("compiler", None), p.pop("connection", None)
+        if action == "pgs.forget":
+            require(source == "connected" and set(p) == {"board", "target", "grant", "project"}
+                    and all(isinstance(v, str) for v in p.values()), "BAD_INPUT", "请核对当前项目")
+            direct = self._direct(connection)
+            return direct.run(direct.forget_checkout, p)
+        if action == "pgs.signing":
+            from boardduet.signing import enrollment
+            confirm = p.pop("confirm", None)
+            self._validate_check(p)
+            if source == "connected":
+                direct = self._direct(connection)
+                with direct.lock:
+                    web = direct.route(p)
+                return enrollment(self.backend, web, direct.parent, p, confirm)
+            require(local and source == "local" and connection == "" and p["target"] == "local",
+                    "DENIED", "请在接板机上核对开发签名")
+            with self.program_bridge.lock:
+                web = next((g for g in self.program_bridge.web.values()
+                            if g.peer is None and g.info["id"] == p["grant"]), None)
+            require(web, "GRANT_EXPIRED", "原授权已失效")
+            return enrollment(self.backend, web, None, p, confirm)
         if action == "pgs.attach":
             require(source == "connected" and set(p) == {"board", "target", "grant", "folder"}
                     and all(isinstance(v, str) for v in p.values()), "BAD_INPUT", "请选择编译机和工程")
@@ -498,7 +535,7 @@ class Stations(SSHConnection):
         if self.direct:
             direct = self._direct(connection)
             if not checking:
-                rows = self._home_projects(direct.projects(), direct.target)
+                rows = self._home_projects(direct.projects(), direct.target, direct=True)
                 return dict(targets=[dict(id=direct.target, name=self.host, board=self.backend.cfg["board"],
                                           grants=[dict(row, direct=True) for row in rows])])
             require(p["board"] == self.backend.cfg["board"] and p["target"] == direct.target,

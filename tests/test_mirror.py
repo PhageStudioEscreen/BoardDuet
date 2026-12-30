@@ -289,6 +289,19 @@ class Session(unittest.TestCase):
         self.assertEqual(self.frames[0], struct.pack("<IHH",1,960,3)+b"test")
         self.assertFalse(self.board.mirror_lock.locked())
 
+    def test_release_backup_keeps_current_preview_and_input(self):
+        def receive(timeout):
+            if len(self.frames) == 1:
+                self.board.programs.worker = SimpleNamespace(backup_only=True)
+                return json.dumps([1, "Enter", 0, 0])
+            self.board.programs.worker = None
+        self.ws.receive = receive
+        with patch.object(self.board, "target", wraps=self.board.target) as target:
+            mirror.serve(self.server, self.ws, self.start)
+        self.assertEqual(target.call_count, 1)
+        self.assertEqual(self.frames[1], struct.pack("<IHH", 2, 960, 3)+b"test")
+        self.assertEqual(self.commands, [None, b"Enter 0 0\n"])
+
     def test_app_launch_yields_adb_but_keeps_websocket_and_rechecks_target(self):
         def receive(timeout):
             n = len(self.frames)

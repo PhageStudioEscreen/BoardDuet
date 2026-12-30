@@ -32,7 +32,7 @@ DEVICE_CODES = {"OK", "CLI_MISSING", "CLI_INCOMPATIBLE", "CLIENT_MISSING", "CLIE
                 "UNSUPPORTED_PROFILE", "DEVICE_BUSY", "BAD_REPLY", "TIMEOUT", "CLI_FAILED",
                 "FRAME_PERMISSION", "FRAME_UNAVAILABLE", "FRAME_MODE", "FRAME_LAYERS", "FRAME_BUSY",
                 "FRAME_HASH", "FRAME_STRIDE", "FRAME_SIZE", "SCREEN_EXPIRED", "NOT_APPROVED",
-                "PKG_UNAVAILABLE", "DEPLOY_BUSY", "REQUEST_CONFLICT"} | deployment.ERRORS
+                "PKG_UNAVAILABLE", "DEPLOY_BUSY", "REQUEST_CONFLICT", "UPGRADE_REQUIRED"} | deployment.ERRORS
 
 
 def project_result(data, capture=False):
@@ -48,6 +48,8 @@ def project_result(data, capture=False):
         result["system"] = data["system"]
         result["screen"] = data.get("screen") is True
         result["deploy"] = data.get("deploy") is True
+        if data.get("signing") is True:
+            result["signing"] = True
     return result
 
 
@@ -79,11 +81,15 @@ class Project:
         self.online = False
         self.can_capture = False
         self.can_deploy = False
+        self.can_sign = False
         self.deploy_request = self.deploy_result = None
         self.preview = self.frame_sha = None
         self.pending_screen = None
         self.local_sim = False
         self.sim_folder = None
+        self.checkout = None
+        self.remembered = False
+        self.entry = ""
 
     def start_local_sim(self, peer):
         require(self.local_sim and hasattr(socket, "send_fds"), "SIM_CLIENT", "请更新项目账户的单文件客户端")
@@ -128,6 +134,55 @@ class Project:
         elif self.deploy_request and request["action"] == self.deploy_request["action"] and self.online:
             self.deploy_result = result
 
+    def exchange(self, challenge, capture=False, *, timeout=50, limit=4096):
+        self.sock.sendall(json.dumps(challenge, ensure_ascii=False).encode() + b"\n")
+        # Bound the entire response, not just the time between bytes.
+        deadline = time.monotonic() + timeout
+        raw = bytearray()
+        if capture:
+            limit = 600000
+        while len(raw) <= limit:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise socket.timeout()
+            self.sock.settimeout(remaining)
+            chunk = self.sock.recv(min(65536, limit + 1 - len(raw)))
+            require(chunk, "PROJECT_OFFLINE", "项目已断开，请重新接入")
+            raw.extend(chunk)
+            if b"\n" in chunk:
+                break
+        require(raw.endswith(b"\n") and len(raw) <= limit, "BAD_REPLY", "项目响应过长或不完整")
+        reply = json.loads(raw)
+        require(isinstance(reply, dict) and reply.get("v") == PROTOCOL and reply.get("session") == challenge["session"],
+                "BAD_REPLY", "项目回执与本次检查不匹配")
+        return reply
+
+    def workspace(self, operation, data, key=None):
+        require(self.busy.acquire(False), "CHECK_BUSY", "项目正在执行其他操作，请稍候")
+        try:
+            challenge = dict(v=PROTOCOL, action=operation, session=SESSION_PREFIX+(key or secrets.token_hex(16)),
+                             workspace=data)
+            return self.exchange(challenge, timeout=2200 if operation == "build-stage" else 20, limit=24576)
+        except (OSError, ValueError, RecursionError, Fault) as exc:
+            self.close()
+            raise Fault("PROJECT_OFFLINE", "应用操作中断，请刷新核对结果") from exc
+        finally:
+            self.busy.release()
+
+    def developer(self, prepare):
+        require(self.can_sign, "CLI_INCOMPATIBLE", "请更新编译机上的 EScreen 开发工具并重新检查项目")
+        require(self.busy.acquire(False), "CHECK_BUSY", "项目正在检查，请稍候")
+        try:
+            nonce = secrets.token_hex(16)
+            reply = self.exchange(dict(v=PROTOCOL, action="prepare-key" if prepare else "developer-key",
+                                       session=SESSION_PREFIX + nonce))
+            return nonce, reply
+        except (OSError, ValueError, RecursionError, Fault) as exc:
+            self.close()
+            raise Fault("PROJECT_OFFLINE", "签名核对中断，请等待项目重新接入") from exc
+        finally:
+            self.busy.release()
+
     def check(self, preview=None, key=None, deploy=None):
         require(self.busy.acquire(False), "CHECK_BUSY", "项目正在检查，请稍候")
         try:
@@ -144,29 +199,12 @@ class Project:
                     challenge["pick"] = deploy["pick"]
                     params.update(pick=deploy["pick"], request_id=key)
                 self.deploy_request = dict(v=1, action="deploy."+deploy["step"], session=self.session, params=params)
-            self.sock.sendall(json.dumps(challenge).encode() + b"\n")
-            # Bound the entire response, not just the time between bytes.
-            deadline = time.monotonic() + 50
-            raw = bytearray()
-            limit = 600000 if preview else 4096
-            while len(raw) <= limit:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise socket.timeout()
-                self.sock.settimeout(remaining)
-                chunk = self.sock.recv(min(65536, limit + 1 - len(raw)))
-                require(chunk, "PROJECT_OFFLINE", "项目已断开，请重新接入")
-                raw.extend(chunk)
-                if b"\n" in chunk:
-                    break
-            require(raw.endswith(b"\n") and len(raw) <= limit, "BAD_REPLY", "项目响应过长或不完整")
-            reply = json.loads(raw)
-            require(isinstance(reply, dict) and reply.get("v") == PROTOCOL and reply.get("session") == self.session,
-                    "BAD_REPLY", "项目回执与本次检查不匹配")
+            reply = self.exchange(challenge, bool(preview))
             result = project_result(reply, bool(preview))
             if not preview:
                 self.can_capture = result.get("screen", False)
                 self.can_deploy = result.get("deploy", False)
+                self.can_sign = result.get("signing", False) and self.can_deploy
             # A worker's assertion alone cannot turn an offline board green.
             if result["code"] == "OK":
                 require(self.online and result["system"] == self.platform, "UNVERIFIED_DEVICE",
@@ -180,7 +218,7 @@ class Project:
             return result
         except socket.timeout as exc:
             self.close()
-            raise Fault("TIMEOUT", "项目检查超时，请重新接入") from exc
+            raise Fault("TIMEOUT", "项目检查超时，已记住的直连项目将自动恢复") from exc
         except (OSError, ValueError, RecursionError) as exc:
             self.close()
             raise Fault("PROJECT_OFFLINE", "项目已断开或响应无效，请重新接入") from exc
@@ -246,7 +284,8 @@ class WebGrant:
     def summary(self):
         self.prune()
         with self.lock:
-            return dict(self.info, projects=[dict(id=p.id, name=p.name) for p in self.projects.values()])
+            return dict(self.info, projects=[dict(id=p.id, name=p.name, **(dict(remembered=True, entry=p.entry) if p.remembered else {}))
+                                             for p in self.projects.values()])
 
     def attach(self, client, request):
         p = request.get("params")
@@ -349,6 +388,10 @@ class WebGrant:
             require(access.supports(self.info["scope"], "deploy"), "DENIED", "当前模式不允许部署")
             require(project.can_deploy, "CLI_INCOMPATIBLE", "请先检查项目和客户端部署能力")
             context = dict(recipient=recipient, project=project.id, name=project.name)
+            if "expect" in p:
+                context["expect"] = p["expect"]
+            elif "installed" in p:
+                context["expect"] = dict(current=p["installed"])
             if "policy" in p:
                 context["policy"] = p["policy"]
             reply = project.check(context, p["request_id"], p)

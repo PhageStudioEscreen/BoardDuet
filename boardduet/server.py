@@ -19,12 +19,17 @@ from pathlib import Path
 from boardduet import mirror, simulator, updater
 from boardduet.agent_link import FirmwareSSH, Link
 from boardduet.backend import Backend
+from boardduet import official_apps
+from boardduet.device_apps import DeviceApps
 from boardduet.core import ROOT, SSH_RPC_PORT, TOOL_DIRS, USB_SUPPORT, WEB_PORT, Fault, atomic_json, instance_lock, require
 from boardduet.pairing import client_program, profile
 from boardduet.stations import Stations
 from boardduet.updates import VERSION, check_update
+from boardduet.development import Development
+from boardduet.connectivity import NetworkLatency
 from boardduet.web_assets import WEB_FILES
 from boardduet.access import grant_minutes
+from boardduet.developer_identity import DeveloperIdentity
 from boardduet.web_auth import DEFAULT_REMEMBER, MAX_COOKIE_SECONDS, WebAuth
 
 
@@ -70,11 +75,15 @@ class Listener(ThreadingHTTPServer):
         self.backend, self.remote = backend, remote
         self.secret = "" if guest else secrets.token_urlsafe(32)
         self.private_ui = not remote
+        self.device_apps = DeviceApps(backend) if self.private_ui else None
         self.sim_lock = threading.Lock()
         self.mirror_source = mirror.adb_stream if self.private_ui else None
         self.linux_server = self.private_ui and sys.platform == "linux"
+        self.network_latency = NetworkLatency()
         self.auth = WebAuth(backend.state) if self.private_ui else None
         self.stations = None if remote else Stations(backend, self.auth)
+        self.developer_identity = DeveloperIdentity(self) if self.private_ui else None
+        self.development = Development(self) if self.private_ui else None
         self.tls = None
         self.lan_tls = None
         if listen == "0.0.0.0":
@@ -358,6 +367,9 @@ class Handler(BaseHTTPRequestHandler):
         require(not {"password", "setup", "confirm", "passcode"}.intersection(body),
                 "GITHUB_REQUIRED", "请使用 GitHub 登录")
         require(self.management_ui(), "DENIED", "请从管理网页登录")
+        if body.get("github") == "network":
+            require(set(body) == {"v", "github"}, "BAD_INPUT", "仅支持检测指定服务的延迟")
+            return self.server.network_latency.check()
         if body.get("resume") is True or body.get("logout") is True:
             cookies = SimpleCookie()
             try:
@@ -409,6 +421,8 @@ class Handler(BaseHTTPRequestHandler):
             auth = self.server.auth
             result["github_login"] = auth.account["login"] if auth.account else ""
             result["simulator"] = bool(not station and not self.lan and self.server.private_ui)
+            result["device_apps"] = bool(not station and not self.lan and self.server.device_apps)
+            result["identity"] = bool(not station and not self.lan and self.server.developer_identity)
             result["mirror"] = bool(not station and not self.lan and self.server.mirror_source)
             result["notice_head"] = self.server.backend.notices.head()
             result["home_board"] = self.server.backend.cfg["board"]
@@ -475,6 +489,25 @@ class Handler(BaseHTTPRequestHandler):
             paired_cli = self.server.tls and not self.server.station_rpc and not station
             if unlock:
                 result = self.web_session(body, headers)
+            elif action == "ui.identity":
+                require(manager and not station and not self.lan and not self.server.auth.setup
+                        and self.server.developer_identity and isinstance(p,dict),
+                        "DENIED", "只能在接板电脑的本机管理页面操作开发者身份")
+                result = self.server.developer_identity.request(p,self.web_token(),session)
+            elif action == "ui.development":
+                require(manager and not station and not self.lan and not self.server.auth.setup,
+                        "DENIED", "只能在本机登录后设置开发环境")
+                result = self.server.development.request(p)
+            elif action in official_apps.ACTIONS or action in ("ui.device.apps", "ui.device.review", "ui.device.uninstall",
+                            "ui.device.restore.review", "ui.device.restore"):
+                require(manager and not station and not self.lan and self.server.device_apps and not self.server.auth.setup,
+                        "DENIED", "只能在接板机上登录后管理实机应用")
+                result = self.server.device_apps.request(action, p, self.web_token(), session)
+            elif action in ("ui.app.info", "ui.app.save", "ui.app.build"):
+                require(manager and not station and not self.lan and not self.server.auth.setup,
+                        "DENIED", "仅接板机本机管理网页可操作应用工作区")
+                from boardduet import workspace
+                result = workspace.request(self.server, action, p)
             elif action == "ui.apps":
                 require(manager and not station and not self.lan and not self.server.auth.setup,
                         "DENIED", "仅接板电脑的本机管理网页可读取应用列表")
@@ -544,9 +577,16 @@ class Handler(BaseHTTPRequestHandler):
                 result = self.firmware_request(action, p, station, session)
             elif action.startswith("pgs."):
                 require(manager and not station, "DENIED", "只有本机管理网页可操作编译端项目")
-                if action == "pgs.attach":
+                if action in ("pgs.attach", "pgs.forget", "pgs.signing"):
                     require(not self.lan and not self.server.auth.setup, "DENIED", "请在接板机本机登录后选择可信工程")
+                if action == "pgs.signing":
+                    associate = p.pop("associate",None)
+                    require(associate is None or "confirm" not in p, "BAD_INPUT", "请分别确认键盘信任和身份关联")
                 result = self.server.stations.compiler(action, p, self.server.linux_server)
+                if action == "pgs.signing":
+                    result["associated"] = self.server.developer_identity.compiler_link(result,associate)
+                if action == "pgs.list" and not self.lan and p.get("compiler") == "connected":
+                    self.server.development.match(result, p["connection"])
             elif action.startswith("program.") and not self.server.station_rpc:
                 require(self.server.private_ui and not station, "DENIED", "请在对应的管理工作台操作程序授权")
                 if action == "program.client":
@@ -618,7 +658,7 @@ class Handler(BaseHTTPRequestHandler):
 
 # Configuration only. Never recurse through RKCTL_HOME, user-selected paths,
 # the artifact cache, or the job history used to reconcile previous writes.
-RESET_FILES = ("station.json", "connection.json", "sftp.json", "paired.json", "program-approvals.json",
+RESET_FILES = ("development.json", "station.json", "connection.json", "sftp.json", "paired.json", "program-approvals.json",
                "board.json", "web-devices.json", "key.pem", "server.pem", "web-password.hash", "web-github.json",
                "web-port.json")
 

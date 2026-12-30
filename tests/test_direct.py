@@ -59,6 +59,65 @@ class DirectFixture(SSHFixture):
 
 
 class SingleDesktop(DirectFixture):
+    async def test_recover_checkout_only_on_same_account_and_directory(self):
+        folder = self.home/"my project"
+        project_fixture(folder)
+        row = await self.grant("full", minutes=0)
+        old = await self.web("attach", grant=row["id"], target=row["target"], folder=str(folder))
+        remembered, = (await self.web("list"))["targets"][0]["grants"][0]["projects"]
+        self.assertRegex(remembered["entry"], "^[a-f0-9]{32}$")
+        pointer = self.home/".cache/boardduet"/remembered["entry"]/"run.py"
+        self.assertTrue(pointer.is_file())
+        self.assertNotIn(str(folder), json.dumps(await self.web("list")))
+
+        async def reconnect():
+            self.ssh.conn.abort()
+            await self.wait("retrying")
+            await self.wait("online")
+            self.connection = self.link.status()["program_link"]["connection"]
+            return (await self.web("list"))["targets"][0]["grants"][0]
+
+        first = await reconnect()
+        self.assertTrue(first["restored"])
+        self.assertNotEqual(first["id"], row["id"])
+        runner, = first["projects"]
+        self.assertTrue(runner["remembered"])
+        self.assertNotEqual(runner["id"], old["project"])
+        self.assertEqual(runner["entry"], remembered["entry"])
+        for cwd in (self.home, folder):
+            proc = await asyncio.create_subprocess_exec(sys.executable, "-I", "-B", str(pointer),
+                "hardware", "doctor", "--json", cwd=cwd, stdout=-1, stderr=-1)
+            out, err = await asyncio.wait_for(proc.communicate(), 6)
+            if cwd == self.home:
+                self.assertNotEqual(proc.returncode, 0)
+            else:
+                self.assertEqual(proc.returncode, 0, err)
+                self.assertEqual(json.loads(out)["program_id"], first["id"])
+        self.assertFalse((folder/"calls").exists())
+        p = dict(grant=first["id"], target=first["target"], project=runner["id"])
+        self.assertEqual((await self.web("check", **p))["code"], "OK")
+        web = self.link.direct.routes[first["id"]][0]
+        web.projects[runner["id"]].close()
+        web.prune()
+        await asyncio.to_thread(self.link.direct.run, self.link.direct.restore_checkout, first["id"])
+        new, = (await self.web("list"))["targets"][0]["grants"][0]["projects"]
+        self.assertNotEqual(new["id"], runner["id"])
+        with self.assertRaises(Fault):
+            await self.web("forget", **p)
+        folder.rename(self.home/"old")
+        project_fixture(folder)
+        changed = await reconnect()
+        self.assertEqual(changed["restore_error"], "PROJECT_CHANGED")
+        self.assertFalse(changed["projects"] or (folder/"calls").exists())
+        self.assertFalse(pointer.exists())
+        await self.web("forget", grant=changed["id"], target=changed["target"], project="")
+        after = await reconnect()
+        self.assertNotIn("restore_error", after)
+        self.assertFalse(after["projects"])
+        self.assertTrue(after["restored"])
+        self.manage("revoke", after)
+        self.assertFalse(self.b.programs.saved.rows)
+
     async def test_preview_control_matches_grant_and_never_accepts_remote_paths(self):
         from boardduet.simulator import attached, feedback
         project_fixture(self.home)
@@ -139,6 +198,10 @@ class SingleDesktop(DirectFixture):
         with self.assertRaises(ReplyError) as denied:
             await asyncio.to_thread(client.call, "pgs.attach", compiler="connected", connection=self.connection, **p)
         self.assertEqual(denied.exception.response["code"], "DENIED")
+        for op in ("pgs.signing", "pgs.forget", "ui.development", "ui.app.info", "ui.app.save", "ui.app.build"):
+            with self.assertRaises(ReplyError) as denied:
+                await asyncio.to_thread(client.call, op, compiler="connected", connection=self.connection, **p)
+            self.assertEqual(denied.exception.response["code"], "DENIED")
         for changes in ({"target": "local"}, {"connection": "stale"}, {"folder": "/tmp/../etc"}, {"argv": []}):
             with self.assertRaises(Fault):
                 await self.web("attach", **dict(p, **changes))

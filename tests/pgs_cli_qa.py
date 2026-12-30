@@ -295,11 +295,13 @@ os.execl({str(self.cli.with_name("pgs-pkg"))!r},"pgs-pkg","--root",{str(board)!r
         pick = "install:"+digest
         args = ("--pick", pick)
         await self.run_device(grant, "deploy-plan", *args, error="UNTRUSTED_SOURCE")
-        source = json.loads((app.parent/"index.json").read_text())["source"]
+        index = json.loads((app.parent/"index.json").read_text())
+        source = index["source"]
         self.assertNotEqual(source, "official")
         config = board/"etc/pgs/sources.json"
         config.parent.mkdir(parents=True)
         config.write_text(json.dumps(dict(sources=[dict(id=source, public_key=key.read_text(), enabled=True,
+                                                       apps=[index["apps"][0]["manifest"]["id"]],
                                                        priority=1, url="/offline/index.json")])))
         await self.run_device(grant, "deploy-plan", *args, error="MISSING_RUNTIME")
         for runtime in app.parent.glob("*.pgslib"):
@@ -348,6 +350,157 @@ os.execl({str(self.cli.with_name("pgs-pkg"))!r},"pgs-pkg","--root",{str(board)!r
 
 @unittest.skipUnless(os.getenv("ESCREEN_TEST_CLI"), "set ESCREEN_TEST_CLI")
 class DirectCLI(DirectFixture):
+    async def test_workspace_edits_only_the_bound_manifest(self):
+        from boardduet import workspace
+        cli = Path(os.environ["ESCREEN_TEST_CLI"]).resolve(strict=True)
+        folder = self.home/"checkout"
+        (folder/"tools").mkdir(parents=True)
+        shutil.copyfile(cli, folder/"tools/escreen")
+        for lib in ("escreen_cli", "pgs_pkg"):
+            shutil.copytree(cli.parent/lib, folder/"tools"/lib)
+        src = cli.parent.parent/"apps/template/base/info.json"
+        dst = folder/"apps/template/base/info.json"
+        dst.parent.mkdir(parents=True)
+        shutil.copyfile(src, dst)
+        for scope in ("read", "full"):
+            row = await self.grant(scope)
+            route = dict(grant=row["id"], target=row["target"])
+            target = await self.web("attach", **route, folder=str(folder))
+            base = dict(board=row["board"], connection=self.connection, grant=row["id"], policy=scope,
+                        project=target["project"], app="template")
+            async def invoke(action, **extra):
+                return await asyncio.to_thread(workspace.request, self.desktop, "ui.app."+action, dict(base, **extra))
+            if scope == "read":
+                with self.assertRaises(Fault):
+                    await invoke("save", changes={})
+                self.manage("revoke", row)
+                continue
+            view = await invoke("info")
+            changes = dict(view, name_zh="我的时钟", version="1.2.3", author="Developer")
+            for extra in (dict(folder="/tmp"), dict(app="../menu"), dict(connection="old"), dict(policy="ask"),
+                          dict(changes=dict(changes, token="private"))):
+                with self.assertRaises(Fault):
+                    await invoke("save", **dict({"changes":changes}, **extra))
+            self.assertEqual(src.read_bytes(), dst.read_bytes())
+            saved = await invoke("save", changes=changes)
+            self.assertEqual(saved, await invoke("info"))
+            self.assertEqual(json.loads(dst.read_bytes())["name"]["zh-cn"], "我的时钟")
+            with self.assertRaises(Fault) as stale:
+                await invoke("save", changes=changes)
+            self.assertEqual(stale.exception.code, "MANIFEST_CHANGED")
+            self.assertEqual(json.loads(dst.read_bytes())["version"], "1.2.3")
+            self.assertNotEqual(src.read_bytes(), dst.read_bytes())
+
+    @unittest.skipUnless(os.getenv("ESCREEN_TEST_WORKSPACE"), "needs the ARM SDK")
+    async def test_workspace_compiles_stages_and_submits_only_the_matching_app(self):
+        from boardduet import workspace
+        cli = Path(os.environ["ESCREEN_TEST_CLI"]).resolve(strict=True)
+        board = self.home/"stage-board"
+        inbox = board/"tmp/boardduet"
+        inbox.mkdir(mode=0o700, parents=True)
+        (board/"usr/lib/pgs/apps").mkdir(parents=True)
+        row = await self.grant("full")
+        route = dict(grant=row["id"], target=row["target"])
+        route.update(await self.web("attach", **route, folder=str(cli.parent.parent)))
+        check = await self.web("check", **route)
+        self.assertEqual(check["sdk"], "OK")
+        params = dict(board=row["board"], connection=self.connection, grant=row["id"], policy="full",
+                      project=route["project"], app="template")
+        meta = await asyncio.to_thread(workspace.request, self.desktop, "ui.app.info", params)
+        task = dict(params, request_id="f"*32, version=meta["version"], installed="", manifest=meta["revision"])
+        with self.assertRaises(Fault):
+            await asyncio.to_thread(workspace.request, self.desktop, "ui.app.build", task)
+        key = json.loads(subprocess.check_output([cli, "developer-key", "--challenge="+"1"*32, "--prepare", "--json"],
+                         env=dict(os.environ, HOME=str(self.home))))["result"]
+        pin = key["proof"]["fingerprint"]
+        self.b.programs.approval(row["id"], self.link.direct.parent, signer=pin)
+        def send(tool, receipt, path, cancel):
+            shutil.copyfile(path, inbox/Path(receipt["path"]).name)
+            return path.stat().st_size, hashlib.sha256(path.read_bytes()).hexdigest()
+        self.b.file_runner = send
+        calls = []
+        version = meta["version"].removesuffix("-dev")+"-dev"
+        def device(tool, adb, command):
+            calls.append(command)
+            if command["action"] == "plan":
+                digest = command["pick"].split(":")[1]
+                self.assertEqual(hashlib.sha256((inbox/(digest+".pgsapp")).read_bytes()).hexdigest(), digest)
+                import zipfile
+                with zipfile.ZipFile(inbox/(digest+".pgsapp")) as bundle:
+                    self.assertEqual(json.loads(bundle.read("info.json"))["version"], version)
+                return dict(app="template", version=version, current="", publisher=pin, sha256=digest,
+                            name="Template", token="a"*64, source="dev-"+pin[:24],
+                            core="libpgs_core_0123456789abcdef.so.0.1.1", required=1,
+                            install_runtime=False, risks=["unofficial"], pick=command["pick"])
+            return dict(token=command["token"], version=version, verified="installed")
+        with patch("boardduet.deployment.exchange", side_effect=device):
+            reply = await asyncio.to_thread(workspace.request, self.desktop, "ui.app.build", task)
+            self.assertEqual(reply["state"], "building")
+            with self.assertRaises(Fault):
+                await asyncio.to_thread(workspace.request, self.desktop, "ui.app.build", task)
+            for _ in range(3600):
+                grant, = self.b.programs.summary()
+                if grant["workspace_task"]["state"] in ("failed", "submitted") and not self.b.programs.worker:
+                    break
+                await asyncio.sleep(.1)
+            self.assertEqual(grant["workspace_task"]["state"], "submitted", (grant["workspace_task"],
+                             grant.get("file",{}).get("state"), [r["action"] for r in calls]))
+            self.assertEqual(grant["deployment"]["verified"], "installed")
+            self.assertEqual([item["action"] for item in calls], ["plan", "apply"])
+            self.assertTrue(calls[-1]["consume"])
+
+    async def test_first_run_developer_enrollment_binds_ssh_key_and_physical_grant(self):
+        cli = Path(os.environ["ESCREEN_TEST_CLI"]).resolve(strict=True)
+        root = self.home/"test-root"
+        (root/"usr/lib/pgs/apps").mkdir(parents=True)
+        row = await self.grant("full")
+        p = dict(grant=row["id"], target=row["target"])
+        p.update(await self.web("attach", **p, folder=str(cli.parent.parent)))
+        self.assertTrue((await self.web("check", **p))["signing"])
+        config = root/"etc/pgs/sources.json"
+
+        def device(op, request):
+            self.assertEqual(op, "shell")
+            self.assertEqual(request["args"][:3], ["/usr/bin/pgs-pkg", "source", "developer"])
+            cmd = [cli.with_name("pgs-pkg"), "--root", root, *request["args"][1:]]
+            result = subprocess.run(cmd, text=True, capture_output=True, timeout=10)
+            if result.returncode:
+                raise Fault("TOOL_FAILED", result.stderr)
+            return dict(text=result.stdout)
+
+        with patch.object(self.b, "adb", side_effect=device):
+            first = await self.web("signing", **p)
+            self.assertEqual(first["state"], "missing")
+            self.assertFalse(config.exists())
+            self.assertNotIn("public_key", first)
+            confirm = {k: first[k] for k in ("fingerprint", "previous", "revision", "apps", "system")}
+            with self.assertRaises(Fault):
+                await self.web("signing", **p, confirm=dict(confirm, fingerprint="0"*64))
+            with self.assertRaises(Fault):
+                await self.web("signing", **p, confirm=dict(confirm, system=["menu"]))
+            self.assertFalse(config.exists())
+            result = await self.web("signing", **p, confirm=confirm)
+            self.assertEqual(result["state"], "trusted")
+            self.assertEqual(result["previous"], first["fingerprint"])
+            original = config.read_bytes()
+            self.assertEqual(result, await self.web("signing", **p))
+            key = self.home/".config/escreen/development/developer-v1.key"
+            key.rename(key.with_suffix(".backup"))
+            with self.assertRaises(Fault) as missing:
+                await self.web("signing", **p)
+            self.assertEqual(missing.exception.code, "KEY_MISSING")
+            self.assertFalse(key.exists())
+            subprocess.run([cli, "developer-key", "--challenge="+"1"*32, "--prepare", "--json"],
+                           env=dict(os.environ, HOME=str(self.home)), capture_output=True, check=True)
+            changed = await self.web("signing", **p)
+            self.assertTrue(changed["changed"])
+            self.assertNotEqual(changed["fingerprint"], first["fingerprint"])
+            self.assertEqual(config.read_bytes(), original)
+            self.manage("revoke", row)
+            with self.assertRaises(Fault):
+                await self.web("signing", **p, confirm=confirm)
+            self.assertEqual(config.read_bytes(), original)
+
     async def device(self, *args, error=None):
         cli = Path(os.environ["ESCREEN_TEST_CLI"]).resolve(strict=True)
         entry = program_socket(self.row["handle"]).parent/"run.py"
@@ -486,6 +639,68 @@ runpy.run_path(sys.argv[0],run_name="__main__")
         rollback = await deploy("rollback:"+app, "rollback-1")
         self.assertEqual(rollback["version"], plans[0]["version"])
         self.assertEqual(json.loads((apps/app/"info.json").read_text())["version"], plans[0]["version"])
+        dev = os.getenv("ESCREEN_TEST_DEVELOPMENT_PACKAGE")
+        if dev:
+            await self.device("stage", dev, "--public-key", str(pub), "--request-id", "stage-dev")
+            installed = await deploy("install:"+hashlib.sha256(Path(dev).read_bytes()).hexdigest(), "install-dev")
+            self.assertTrue(installed["version"].endswith("-dev"))
+            before = (apps/app).stat().st_ino
+            backup = await deploy(plans[1]["pick"], "refresh-release", "backed_up")
+            self.assertEqual(backup["backup_current"], plans[0]["version"])
+            self.assertEqual(backup["current"], installed["version"])
+            self.assertTrue(backup["backup_only"])
+            self.assertEqual((apps/app).stat().st_ino, before)
+            self.assertEqual((board/"menu-test").read_text(), app)
+            shutil.rmtree(inbox)
+            config.unlink()
+
+        # Shut down the compiler route and revoke its grant. The local
+        # browser now manages the same package through the device alone.
+        from boardduet.device_apps import DeviceApps
+        self.manage("revoke", self.row)
+        self.link.dispatch("station.disconnect", {})
+        await self.wait("idle")
+        self.assertFalse(self.b.programs.grants or self.link.direct)
+        self.desktop.linux_server = False
+        self.desktop.device_apps = DeviceApps(self.b)
+        login = enroll(self.desktop)
+
+        async def local(action, **fields):
+            reply = await asyncio.to_thread(request, self.desktop.server_port, "ui.device."+action, login,
+                                            params=dict(board="desk", adb="ADB1", **fields))
+            self.assertTrue(reply["ok"], reply.get("code"))
+            return reply["result"]
+
+        row, = (await local("apps"))["items"]
+        self.assertEqual(row["app"],app)
+        if dev:
+            self.assertEqual(row["version"], installed["version"])
+            self.assertEqual(row["original"]["version"], plans[1]["version"])
+            self.assertNotIn("uninstall", row)
+            review = await local("restore.review", **{k:row[k] for k in ("app", "version", "original")})
+            receipt = await local("restore", request_id=review["request_id"], accept=review["risks"])
+            for _ in range(100):
+                status = self.b.journal.operation(receipt["job_id"])
+                if status["state"] not in ("pending", "writing"):
+                    break
+                await asyncio.sleep(.03)
+            self.assertEqual(status.get("verified"), "restored")
+            row, = (await local("apps"))["items"]
+        self.assertEqual(row["version"],plans[1]["version"] if dev else rollback["version"])
+        self.assertEqual(row["uninstall"],"uninstall:"+app)
+        self.assertTrue(row["author"])
+        review = await local("review", **{k:row[k] for k in ("app","source","version","system")})
+        self.assertTrue((apps/app).is_dir())
+        receipt = await local("uninstall",request_id=review["request_id"],accept=review["risks"])
+        for _ in range(100):
+            status = self.b.journal.operation(receipt["job_id"])
+            if status["state"] not in ("pending", "writing"):
+                break
+            await asyncio.sleep(.03)
+        self.assertEqual(status.get("verified"),"removed")
+        self.assertFalse((await local("apps"))["items"])
+        self.assertFalse((apps/app).exists() or (apps/(".previous-"+app)).exists())
+        self.assertFalse(self.b.programs.grants or self.link.direct)
 
 
 if __name__ == "__main__":

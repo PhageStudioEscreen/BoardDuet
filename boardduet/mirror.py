@@ -178,6 +178,11 @@ def serve(server, ws, start):
             return (ws.connected and not server.closing.is_set() and server.auth.valid(start["code"])
                     and b.cfg is cfg and not b.active and not b.loader.worker and not b.stopping)
 
+        def interrupts_preview():
+            # A release backup never replaces the foreground executable.
+            worker = b.programs.worker
+            return worker is not None and not getattr(worker, "backup_only", False)
+
         with contextlib.ExitStack() as source:
             seq, action, read = 0, None, None
             while valid():
@@ -194,9 +199,9 @@ def serve(server, ws, start):
                     else:
                         read = source.enter_context(server.mirror_source(tool, target))
                         action = None
-                sample = read(action) if read is not None and not b.programs.worker else None
+                sample = read(action) if read is not None and not interrupts_preview() else None
                 app = None
-                if sample is None or b.programs.worker:
+                if sample is None or interrupts_preview():
                     # A task can start mid-read. Drop both that frame and its
                     # input; never run the previous command twice on resume.
                     source.close()

@@ -64,8 +64,20 @@ class ProgramGrants:
 
     def offline(self):
         live = {g.get("approval") for g in list(self.grants.values()) if g["info"]["status"] == "active"}
-        return [dict({k: v for k, v in r.items() if k != "issuer"}, status="saved", remembered=True)
+        return [dict({k: v for k, v in r.items() if k not in ("issuer", "checkout", "signer")}, status="saved", remembered=True)
                 for key, r in self.saved.rows.items() if key not in live]
+
+    def approval(self, key, parent, **changes):
+        """Resolve a live grant under the gate, never an approval ID supplied by the UI."""
+        with self.board.gate:
+            self.prune()
+            grant = self.grants.get(key)
+            require(grant and grant["parent"] is parent and grant["info"]["status"] == "active"
+                    and "approval" in grant and not self.board.stopping, "GRANT_EXPIRED", "账户授权已失效")
+            saved = grant["approval"]
+            if changes:
+                self.saved.update(self.binding(), saved, **changes)
+            return self.saved.rows[saved].copy()
 
     def forget_source(self, source):
         with self.board.gate:
@@ -238,7 +250,8 @@ class ProgramGrants:
                         and grant["info"]["board"] == p["board"] and grant["info"]["status"] == "active"
                         and grant["info"]["scope"] == p["from"] and p["from"] in access.PROFILES
                         and p["mode"] in access.PROFILES, "STALE_REQUEST", "授权已变化，请刷新")
-                require(not any(r.grant is grant for r in self.commands.values())
+                require(grant["info"].get("workspace_task", {}).get("state") not in ("building", "submitting")
+                        and not any(r.grant is grant for r in self.commands.values())
                         and not any(grant.get(k) and grant[k].row["state"] in states for k, states in
                                     (("file", transfers.PENDING), ("screen", screen.ACTIVE), ("deployment", deployment.ACTIVE))),
                         "DEVICE_BUSY", "请先处理该授权下的进行中操作，或撤销授权")
@@ -332,6 +345,13 @@ class ProgramGrants:
             params = request["params"]
             require(params.get("board") == grant["info"]["board"], "WRONG_BOARD", "程序授权与 --board 不符")
             owner = f"程序/{p['id']}/{request['session']}"
+            if request["action"] == "transfer.request" and re.fullmatch("workspace-[0-9a-f]{32}", request["session"]):
+                job = request["session"].removeprefix("workspace-")
+                task = grant["info"].get("workspace_task", {})
+                require(task.get("request_id") == job and task.get("state") == "building"
+                        and params.get("request_id") == "stage-"+job and params.get("direction") == "push"
+                        and params.get("path") == f"{adb_files.DIRECTORY}/{params.get('sha256')}.pgsapp",
+                        "STALE_REQUEST", "本次编译已结束或文件不匹配")
             preview = p.get("preview")
             if isinstance(preview, dict) and grant["info"]["scope"] in access.PROFILES:
                 # A stale browser's “submit for approval” must never become “run now”.
@@ -421,6 +441,8 @@ class ProgramGrants:
                     and phase in ("running", "failed", "packaged"), "BAD_INPUT", "无效的编译进度")
             last = info.get("build")
             if phase == "running":
+                require(info.get("workspace_task", {}).get("state") not in ("building", "submitting"),
+                        "DEVICE_BUSY", "请等待工作区任务完成")
                 require(not last or last["state"] != "running" or last["started"] < time.time()-1800,
                         "DEVICE_BUSY", "请等待本次编译完成")
                 info["build"] = dict(app=app, job=key, state=phase, started=time.time())

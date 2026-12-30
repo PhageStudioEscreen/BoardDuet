@@ -37,6 +37,7 @@ import ssl
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 
@@ -307,7 +308,7 @@ class ProgramClient(Client):
             station = self.station
             print_result(ready, machine)
             sock.settimeout(None)
-            while raw := stream.readline(1025):
+            while raw := stream.readline(16385):
                 cmd = json.loads(raw)
                 if helper and station == "local" and cmd == {"v": 1, "action": "simulate"}:
                     # The manager passes a connected socket, not code, a
@@ -324,34 +325,46 @@ class ProgramClient(Client):
                     threading.Thread(target=proc.wait, daemon=True).start()
                     continue
                 deploy = isinstance(cmd, dict) and cmd.get("action") in ("deploy-list", "deploy")
+                workspace = isinstance(cmd, dict) and cmd.get("action") in ("app-info", "app-save", "build-stage")
                 fields = {"v", "action", "session"}
+                if workspace:
+                    fields.add("workspace")
+                    data = cmd.get("workspace")
+                    extra = {"app-info": set(), "app-save": {"changes"}, "build-stage": {"manifest", "fingerprint"}}
+                    if (not isinstance(data, dict) or set(data) != {"app"} | extra[cmd["action"]]
+                            or not isinstance(data["app"], str) or not re.fullmatch("[A-Za-z_][A-Za-z_0-9]{0,99}", data["app"])
+                            or cmd["action"] == "build-stage" and not all(isinstance(data[k], str)
+                                and re.fullmatch("[a-f0-9]{64}", data[k]) for k in ("manifest", "fingerprint"))):
+                        raise ValueError("无效的工作区操作")
                 if deploy and cmd["action"] == "deploy":
                     fields.add("pick")
                     if not isinstance(cmd.get("pick"), str) or not re.fullmatch(
-                            r"install:[0-9a-f]{64}|(?:launch|rollback):[A-Za-z_][A-Za-z0-9_]{0,99}", cmd["pick"]):
+                            r"install:[0-9a-f]{64}|(?:launch|rollback|uninstall|restore):[A-Za-z_][A-Za-z0-9_]{0,99}", cmd["pick"]):
                         raise ValueError("无效的单应用选项")
-                if (len(raw) > 1024 or not raw.endswith(b"\n") or not isinstance(cmd, dict)
-                        or set(cmd) != fields or cmd["v"] != 1 or cmd["action"] not in ("status", "screenshot", "deploy-list", "deploy")
+                if (len(raw) > (16384 if workspace else 1024) or not raw.endswith(b"\n") or not isinstance(cmd, dict)
+                        or set(cmd) != fields or cmd["v"] != 1 or not workspace and cmd["action"] not in (
+                            "status", "screenshot", "deploy-list", "deploy", "developer-key", "prepare-key")
                         or not isinstance(cmd["session"], str) or not re.fullmatch(r"pgsweb-[0-9a-f]{32}", cmd["session"])):
                     raise ValueError("拒绝未定义的网页操作")
-                result = self.project_status(root, station, cmd["session"], cmd["action"], cmd.get("pick"))
+                result = self.project_status(root, station, cmd["session"], cmd["action"], cmd.get("pick"), cmd.get("workspace"))
                 sock.sendall(json.dumps(dict(result, v=1, session=cmd["session"])).encode() + b"\n")
                 del result
         return 0
 
-    def project_status(self, root, station, session, operation="status", pick=None):
+    def project_status(self, root, station, session, operation="status", pick=None, workspace=None):
         """Only fixed PGS operations as the approved UID. Never accept paths or argv."""
         cli = root / "tools/escreen"
         report = dict(version="", sdk="NOT_CHECKED", code="CLI_MISSING")
         if not cli.is_file() or cli.is_symlink() or not root.samefile("."):
             return report
 
-        def run(seconds, *argv):
+        def run(seconds, *argv, stdin=subprocess.DEVNULL):
             # A noisy or hung project must not exhaust the account's memory or
             # leave a child waiting indefinitely on a device RPC.
             with subprocess.Popen([sys.executable, "-I", "-B", str(cli), *argv, "--json"], cwd=root,
-                                  env=dict(PATH=os.defpath, LC_ALL="C.UTF-8", PGS_RKCTL_REMOTE=str(Path(__file__).resolve())),
-                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  env=dict(PATH=os.defpath, HOME=str(Path.home()), LC_ALL="C.UTF-8",
+                                           PGS_RKCTL_REMOTE=str(Path(__file__).resolve())),
+                                  stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                   start_new_session=True) as child:
                 try:
                     data = bytearray()
@@ -392,7 +405,41 @@ class ProgramClient(Client):
                     or not {"doctor --device", "device status"}.issubset(caps["commands"])):
                 return report
             report.update(version=version, code="BAD_REPLY")
+            if operation in ("app-info", "app-save"):
+                if "app-info" not in caps["commands"]:
+                    return dict(code="CLI_INCOMPATIBLE")
+                if operation == "app-save":
+                    with tempfile.TemporaryFile() as changes:
+                        changes.write(json.dumps(workspace["changes"], ensure_ascii=False).encode())
+                        changes.seek(0)
+                        _, code, data = run(10, "app-info", workspace["app"], "--update", stdin=changes)
+                else:
+                    _, code, data = run(10, "app-info", workspace["app"])
+                return dict(code=code, info=data if code == "OK" else {})
+            if operation == "build-stage":
+                if "device build-stage" not in caps["commands"]:
+                    return dict(code="CLI_INCOMPATIBLE")
+                key = session.removeprefix("pgsweb-")
+                _, code, data = run(2170, "device", "build-stage", workspace["app"],
+                                    "--manifest="+workspace["manifest"], "--fingerprint="+workspace["fingerprint"],
+                                    "--station="+station, "--board="+self.board, "--program="+self.handle,
+                                    "--session=workspace-"+key, "--request-id=stage-"+key)
+                if code != "OK":
+                    return dict(code=code)
+                if (data.get("station") != station or data.get("board") != self.board
+                        or data.get("program_id") != self.grant or data.get("session") != "workspace-"+key):
+                    return dict(code="BAD_REPLY")
+                return dict(code=code, sha256=data["transfer"]["sha256"])
             extra = []
+            if operation in ("developer-key", "prepare-key"):
+                if "developer-key" not in caps["commands"]:
+                    return dict(report, code="CLI_INCOMPATIBLE")
+                if operation == "prepare-key":
+                    extra.append("--prepare")
+                _, code, key = run(12, "developer-key", "--challenge="+session.removeprefix("pgsweb-"), *extra)
+                if code == "OK":
+                    return dict(code=code, public_key=key["public_key"], proof=key["proof"])
+                return dict(code=code)
             if operation in ("deploy-list", "deploy"):
                 if "device "+operation not in caps["commands"]:
                     return dict(report, code="CLI_INCOMPATIBLE")
@@ -418,6 +465,7 @@ class ProgramClient(Client):
                 if operation == "screenshot":
                     report["screenshot"] = device["screenshot"]
                 elif operation == "status":
+                    report["signing"] = "developer-key" in caps["commands"]
                     report["screen"] = "device screenshot" in caps["commands"] and device.get("can_request_screen") is True
                     report["deploy"] = {"device deploy", "device deploy-list"} <= set(caps["commands"]) and device.get("can_deploy") is True
             report["code"] = code

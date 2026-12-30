@@ -36,11 +36,11 @@ class FakeDeployment:
         return dict(token=params["token"], version=item["version"], verified="installed")
 
 
-def project_fixture(folder, sdk="OK", *, forged=False, pause=False):
+def project_fixture(folder, sdk="OK", *, forged=False, pause=False, signing=False):
     """A disposable host CLI speaking the real single-file program protocol."""
     path = folder/"tools/escreen"
     path.parent.mkdir(exist_ok=True, parents=True)
-    path.write_text(f"SDK={sdk!r}\nFORGE={forged!r}\nPAUSE={pause!r}\n" + r'''
+    path.write_text(f"SDK={sdk!r}\nFORGE={forged!r}\nPAUSE={pause!r}\nSIGNING={signing!r}\n" + r'''
 import json, os, subprocess, sys, time
 from pathlib import Path
 argv = sys.argv[1:]
@@ -54,10 +54,32 @@ def fail(code):
 if argv == ["capabilities","--json"]:
     reply["result"] = dict(commands=["doctor --device","device status","device screenshot","device deploy-list",
                                      "device deploy"],transport="boardduet.program.v1")
+    if SIGNING: reply["result"]["commands"].extend(["developer-key", "app-info", "device build-stage"])
+elif argv[0]=="app-info":
+    import hashlib
+    path=Path("apps")/argv[1]/"base/info.json"
+    info=json.loads(path.read_bytes())
+    if "--update" in argv:
+        data=json.load(sys.stdin)
+        if data.pop("revision")!=hashlib.sha256(path.read_bytes()).hexdigest():
+            fail("MANIFEST_CHANGED")
+        else:
+            info.update(version=data["version"],author=data["author"])
+            for k in ("name","description"):
+                info[k]={"zh-cn":data[k+"_zh"],"en":data[k+"_en"]}
+            path.write_text(json.dumps(info))
+    reply["result"]=dict(app=argv[1],revision=hashlib.sha256(path.read_bytes()).hexdigest(),
+        version=info["version"],author=info["author"],name_zh=info["name"]["zh-cn"],name_en=info["name"]["en"],
+        description_zh=info["description"]["zh-cn"],description_en=info["description"]["en"])
 elif argv == ["doctor","--device","--json"]:
     if SDK != "OK": fail(SDK)
-elif argv[0]=="device" and argv[1] in ("status","screenshot","deploy-list","deploy"):
-    flags = dict(x[2:].split("=",1) for x in argv[2:-1] if x!="--inline")
+elif argv[0]=="device" and argv[1] in ("status","screenshot","deploy-list","deploy","build-stage"):
+    flags = dict(x[2:].split("=",1) for x in argv[2:-1] if x.startswith("--") and x!="--inline")
+    if argv[1]=="build-stage":
+        import hashlib
+        path=Path("apps")/argv[2]/"base/info.json"
+        assert flags.pop("manifest")==hashlib.sha256(path.read_bytes()).hexdigest()
+        assert flags.pop("fingerprint")=="a"*64
     key = flags.pop("request-id",None)
     pick = flags.pop("pick",None)
     assert set(flags)=={"board","station","program","session"}
@@ -83,6 +105,10 @@ elif argv[0]=="device" and argv[1] in ("status","screenshot","deploy-list","depl
             query("deploy","list")
         if argv[1]=="deploy":
             query("deploy","submit","--pick="+pick,"--request-id="+key)
+        if argv[1]=="build-stage":
+            sha=hashlib.sha256(path.read_bytes()).hexdigest()
+            answer=query("adb","push",str(path),"/tmp/boardduet/"+sha+".pgsapp","--request-id="+key)
+            reply["result"]["transfer"]=answer["result"]
     if argv[1]=="screenshot":
         import base64, hashlib, struct, zlib
         assert key and "--inline" in argv

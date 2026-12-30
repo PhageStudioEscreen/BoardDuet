@@ -6,18 +6,20 @@ import subprocess
 import threading
 import time
 
+from boardduet import official_apps
 from boardduet.access import limit_expiry
 from boardduet.adb_files import binary_shell
 from boardduet.core import Fault, require
 
 FIELDS = {"deploy.list": (), "deploy.plan": ("pick",), "deploy.submit": ("pick", "request_id"),
           "deploy.receipt": ("request_id",)}
-PICK = re.compile(r"install:[0-9a-f]{64}|(?:rollback|launch):[a-zA-Z_][a-zA-Z_0-9]{0,99}")
+PICK = re.compile(r"install:[0-9a-f]{64}|(?:rollback|launch|uninstall|restore):[a-zA-Z_][a-zA-Z_0-9]{0,99}")
 HEX = re.compile("[0-9a-f]{64}")
-VERSION = re.compile(r"[0-9]{1,9}(?:\.[0-9]{1,9}){2}")
+VERSION = re.compile(r"(?=.{1,32}\Z)(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}(?:-dev)?")
 ERRORS = {"BAD_PACKAGE", "UNTRUSTED_SOURCE", "NOT_STAGED", "BAD_SELECTION", "MISSING_RUNTIME", "NO_SPACE",
           "DEVICE_BUSY", "PLAN_CHANGED", "MENU_REQUIRED", "NOT_INSTALLED", "NO_ROLLBACK", "BAD_SERVICE",
-          "VERSION_CONFLICT", "ALREADY_INSTALLED", "TOO_MANY_PACKAGES", "RESULT_UNKNOWN", "APP_RUNNING"}
+          "VERSION_CONFLICT", "ALREADY_INSTALLED", "TOO_MANY_PACKAGES", "RESULT_UNKNOWN", "APP_RUNNING",
+          "NO_ORIGINAL", "BAD_ORIGINAL", "HAS_ORIGINAL"} | official_apps.ERRORS
 ACTIVE = ("pending", "writing")
 
 
@@ -25,7 +27,7 @@ def valid_pick(value):
     return isinstance(value, str) and PICK.fullmatch(value)
 
 
-def validate(data, pick=None):
+def validate(data, pick=None, *, inventory=False):
     """Check the transport contract, not the publisher policy or package contents."""
     def check(condition):
         require(condition, "BAD_REPLY", "设备部署回执不完整")
@@ -37,37 +39,95 @@ def validate(data, pick=None):
               and VERSION.fullmatch(row["version"]) and re.fullmatch("[a-zA-Z0-9_][a-zA-Z0-9_-]{0,63}", row["source"]))
         if not row["pick"].startswith("install:"):
             check(row["pick"].split(":")[1] == row["app"])
-        return {k: row[k] for k in ("pick", "app", "name", "version", "source")}
+        result = {k: row[k] for k in ("pick", "app", "name", "version", "source")}
+        if row["pick"].startswith("launch:") and "uninstall" in row:
+            check(row["app"] != "menu" and row["uninstall"] == "uninstall:"+row["app"]
+                  and type(row.get("system")) is bool)
+            result.update(uninstall=row["uninstall"], system=row["system"])
+        if "original" in row:
+            original = row["original"]
+            check(row["pick"].startswith(("launch:", "install:")) and row["version"].endswith("-dev")
+                  and row["app"] != "menu" and "uninstall" not in row)
+            if original is None:
+                check(row["pick"].startswith("install:"))
+                result["original"] = None
+            else:
+                check(isinstance(original, dict) and VERSION.fullmatch(original["version"])
+                      and not original["version"].endswith("-dev")
+                      and re.fullmatch("[a-zA-Z0-9_][a-zA-Z0-9_-]{0,63}", original["source"]))
+                result["original"] = dict(version=original["version"], source=original["source"])
+                if row["pick"].startswith("launch:"):
+                    check(row.get("restore") == "restore:"+row["app"])
+                    result["restore"] = row["restore"]
+        if row.get("original_error") is True:
+            check(row["pick"].startswith("launch:") and "uninstall" not in row and "original" not in row)
+            result["original_error"] = True
+        if inventory:
+            check(row["pick"] == "launch:"+row["app"] and row["app"] != "menu")
+            for field, size in (("author", 128), ("name_en", 128), ("description", 512),
+                                ("description_en", 512), ("core", 32)):
+                value = row.get(field, "")
+                check(isinstance(value, str) and len(value) <= size and value.isprintable())
+                if field == "core" and value:
+                    check(VERSION.fullmatch(value))
+                result[field] = value
+        return result
 
     check(isinstance(data, dict))
     if pick is None:
         check(isinstance(data.get("items"), list) and len(data["items"]) <= 96
               and type(data["skipped"]) is int and data["skipped"] >= 0)
-        return dict(items=[item(row) for row in data["items"]], skipped=data["skipped"])
+        result = dict(items=[item(row) for row in data["items"]], skipped=data["skipped"])
+        if inventory:
+            check(len({r["app"] for r in result["items"]}) == len(result["items"]))
+        if "installed_complete" in data:
+            check(type(data["installed_complete"]) is bool)
+            result["installed_complete"] = data["installed_complete"]
+        return result
     row = item(data)
     check(row["pick"] == pick and (data["current"] == "" or VERSION.fullmatch(data["current"]))
           and HEX.fullmatch(data["sha256"]) and HEX.fullmatch(data["token"])
           and (data["publisher"] == "" or HEX.fullmatch(data["publisher"]))
           and re.fullmatch("[a-zA-Z0-9_.-]{1,128}", data["core"])
           and type(data["install_runtime"]) is bool and type(data["required"]) is int and data["required"] >= 0
-          and isinstance(data["risks"], list) and len(data["risks"]) <= 3
-          and all(v in ("unofficial", "downgrade", "replace_previous", "switch_app") for v in data["risks"])
+          and isinstance(data["risks"], list) and len(data["risks"]) <= 4
+          and all(v in ("unofficial", "downgrade", "replace_previous", "replace_release", "switch_app", "exit_app",
+                        "remove_app", "remove_system") for v in data["risks"])
           and len(set(data["risks"])) == len(data["risks"])
+          and ("exit_app" not in data["risks"] or pick.startswith(("install:", "uninstall:", "restore:", "rollback:")))
+          and len(set(data["risks"]) & {"remove_app","remove_system"}) == int(pick.startswith("uninstall:"))
           and ("switch_app" not in data["risks"] or pick.startswith("launch:")))
+    if pick.startswith("uninstall:"):
+        check(row["app"] != "menu" and row["version"] == data["current"] and not data["required"]
+              and not data["install_runtime"] and not data["publisher"])
+    if pick.startswith("restore:"):
+        check(row["app"] != "menu" and data["current"].endswith("-dev") and not row["version"].endswith("-dev")
+              and not data["required"] and not data["install_runtime"] and not data["publisher"])
     if pick.startswith("install:"):
         check(pick == "install:" + data["sha256"] and data["publisher"])
+    if pick.startswith("install:") and data["current"].endswith("-dev") and not row["version"].endswith("-dev"):
+        require(data.get("backup_only") is True, "UPGRADE_REQUIRED", "请先更新屏幕包管理器，以免正式版覆盖开发版")
+        saved = data.get("backup_current")
+        check(isinstance(saved, str) and (not saved or VERSION.fullmatch(saved) and not saved.endswith("-dev"))
+              and saved != row["version"] and bool(saved) == ("replace_release" in data["risks"])
+              and not {"replace_previous", "exit_app"}.intersection(data["risks"]))
+        row.update(backup_only=True, backup_current=saved)
+    else:
+        check("backup_only" not in data and "backup_current" not in data and "replace_release" not in data["risks"])
     row.update({k: data[k] for k in ("current", "sha256", "token", "publisher", "core", "install_runtime", "required", "risks")})
     return row
 
 
 def exchange(tool, target, params):
     """Only this recipe is executable. Arguments travel as bounded JSON, not shell text."""
-    with binary_shell(tool, target, "exec /usr/bin/pgs-pkg deploy", subprocess.PIPE, threading.Event(),
-                      45 if params["action"] == "apply" else 20) as proc:
+    action = params["action"]
+    timeout = {"official-list": 50, "official-prepare": 420, "official-apply": 45, "apply": 45}.get(action, 20)
+    with binary_shell(tool, target, "exec /usr/bin/pgs-pkg deploy", subprocess.PIPE, threading.Event(), timeout) as proc:
         proc.stdin.write(json.dumps(params, allow_nan=False).encode())
         proc.stdin.close()
-        raw = proc.stdout.read(65537)
-        require(len(raw) <= 65536, "BAD_REPLY", "设备部署回执过长")
+        limit = 2 * 1024**2 if action in ("inventory", "official-list") else 65536
+        raw = proc.stdout.read(limit+1)
+        require(len(raw) <= limit, "BAD_REPLY", "设备部署回执过长")
         code = proc.wait()
     require(raw, "PKG_UNAVAILABLE", "设备上的 pgs-pkg 不支持部署，请核对固件版本")
     try:
@@ -76,9 +136,11 @@ def exchange(tool, target, params):
             raise Fault(reply["code"], "设备未确认此次应用操作")
         require(reply["v"] == 1 and not code and reply["ok"] is True, "BAD_REPLY", "设备部署回执无效")
         result = reply["result"]
-        if params["action"] == "apply":
+        if action == "official-list":
+            return official_apps.catalog(result, VERSION, HEX)
+        if action in ("apply", "official-apply"):
             return result
-        return validate(result, params.get("pick"))
+        return validate(result, params.get("pick"), inventory=params["action"] == "inventory")
     except (KeyError, ValueError, TypeError, RecursionError) as exc:
         raise Fault("BAD_REPLY", "设备部署回执无效") from exc
 
@@ -90,7 +152,7 @@ def public(row):
 
 def invoke(board, grant, owner, action, params, preview):
     if preview is not None:
-        require(isinstance(preview, dict) and set(preview) == {"recipient", "project", "name"}
+        require(isinstance(preview, dict) and set(preview)-{"expect"} == {"recipient", "project", "name"}
                 and preview["recipient"] in ("keyboard", "compiler")
                 and re.fullmatch("[a-f0-9]{24}", preview["project"]) and re.fullmatch(r"[\w.-]{1,48}", preview["name"])
                 and action in ("deploy.list", "deploy.submit"), "BAD_INPUT", "请核对部署来源")
@@ -123,12 +185,25 @@ def invoke(board, grant, owner, action, params, preview):
         require(grant["info"]["id"] in board.programs.grants, "GRANT_EXPIRED", "预检期间授权已结束")
         if action != "deploy.submit":
             return result
+        if pick.startswith("install:") and result["version"].endswith("-dev") and result["current"]:
+            require("original" in result and (result["current"].endswith("-dev")
+                    or (result.get("original") or {}).get("version") == result["current"]),
+                    "UPGRADE_REQUIRED", "设备未确认原版保护，请先更新屏幕包管理器")
+        expected = (preview or {}).get("expect")
+        if expected is not None:
+            require(isinstance(expected, dict) and set(expected) in ({"current"}, {"current", "app", "version", "publisher"})
+                    and all(result[k] == v for k, v in expected.items()), "PLAN_CHANGED", "应用或实机版本已变化，请刷新")
         info = grant["info"]
         row = dict(kind="deployment", job_id=secrets.token_hex(16), request_id=key, owner=owner,
                    board=info["board"], user=info["user"], uid=info["uid"], target=target, plan=result,
                    project=preview["name"] if preview else "", project_id=preview["project"] if preview else "",
                    preview=preview, started=time.time(),
                    expires=limit_expiry(info, time.time()+300))
+        if expected and "publisher" in expected:
+            transfer = board.journal.operation("stage-"+key, True)
+            require(info.get("workspace_task", {}).get("request_id") == key and transfer
+                    and transfer["sha256"] == result["sha256"], "PLAN_CHANGED", "本次编译的应用包已变化")
+            row["consume"] = transfer["state"] == "succeeded"
         job = grant["deployment"] = Deployment(board, row)
         if info["scope"] == "full":
             try:
@@ -180,7 +255,9 @@ class Deployment:
             b.programs.prune()
             require(self.row["state"] == "pending", "STALE_REQUEST", "授权或方案已结束")
             self.move("writing")
-            b.programs.worker = threading.Thread(target=self.run, daemon=False)
+            worker = threading.Thread(target=self.run, daemon=False)
+            worker.backup_only = row["plan"].get("backup_only") is True
+            b.programs.worker = worker
             try:
                 b.programs.worker.start()
             except RuntimeError:
@@ -192,9 +269,14 @@ class Deployment:
         plan = row["plan"]
         state, detail = "unknown", dict(code="RESULT_UNKNOWN")
         try:
-            result = exchange(b.tools["adb"], row["target"], dict(action="apply", pick=plan["pick"],
-                              token=plan["token"], accept=plan["risks"]))
-            expected = "running" if plan["pick"].startswith("launch:") else "installed"
+            params = dict(action="apply", pick=plan["pick"], token=plan["token"], accept=plan["risks"])
+            if row.get("official"):
+                params["action"] = "official-apply"
+            if row.get("consume"):
+                params["consume"] = True
+            result = exchange(b.tools["adb"], row["target"], params)
+            expected = {"launch":"running", "uninstall":"removed", "restore":"restored"}.get(
+                plan["pick"].partition(":")[0], "backed_up" if plan.get("backup_only") else "installed")
             if result == dict(token=plan["token"], version=plan["version"], verified=expected):
                 state, detail = "succeeded", dict(verified=expected)
         except Fault as exc:

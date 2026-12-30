@@ -5,6 +5,7 @@ server owns the forwarded socket. Only this session's temporary files are remove
 """
 import base64
 import contextlib
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 
 
 # A short-lived entry point for Copilot. It binds the target without sourcing
@@ -65,11 +67,37 @@ os.execv(sys.executable, [sys.executable, '-I', '-B', *cmd])
 """
 
 
+# This short-lived pointer contains no ticket. Only an active, verified
+# checkout gets one. Never follow an arbitrary replacement in shared /tmp.
+POINTER = """
+import os, runpy, stat, sys
+from pathlib import Path
+try:
+    directory = Path(folder)
+    actual = directory.lstat()
+    current = Path.cwd().stat()
+    sock = (directory/'rpc').lstat()
+    if not (stat.S_ISDIR(actual.st_mode) and not actual.st_mode & 0o077 and
+            stat.S_ISSOCK(sock.st_mode) and actual.st_uid == sock.st_uid == os.geteuid() and
+            (actual.st_dev, actual.st_ino) == temporary and
+            (current.st_dev, current.st_ino) == checkout):
+        raise ValueError
+except (OSError, ValueError):
+    sys.exit("BoardDuet: check the project directory and SSH connection")
+if sys.argv[1:3] == ["hardware", "preview"]:
+    for i in range(3, len(sys.argv)-1):
+        if sys.argv[i:i+2] == ["--project", "current"]:
+            sys.argv[i+1] = project
+runpy.run_path(str(directory/'run.py'), run_name='__main__')
+"""
+
+
 class Folder:
     def __init__(self, handle, board, target, client):
         self.handle, self.board = handle, board
         self.root = Path("/tmp") / ("boardduet-" + handle.replace(":", "-"))
         self.children = []
+        self.pointer = None
         self.root.mkdir(mode=0o700)
         self.identity = self.root.lstat()
         try:
@@ -88,8 +116,55 @@ class Folder:
                 and info.st_uid == sock.st_uid == os.geteuid() and not info.st_mode & 0o077
                 and stat.S_ISSOCK(sock.st_mode))
 
-    def attach(self, folder):
+    @staticmethod
+    @contextlib.contextmanager
+    def locked(folder):
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield
+        finally:
+            os.close(fd)
+
+    def unpublish(self):
+        if self.pointer:
+            path, identity = self.pointer
+            self.pointer = None
+            with contextlib.suppress(OSError), self.locked(path.parent):
+                if os.path.samestat(path.lstat(), identity):
+                    path.unlink()
+
+    def publish(self, alias, project, checkout):
+        self.unpublish()
+        if not re.fullmatch("[0-9a-f]{32}", alias) or not re.fullmatch("[0-9a-f]{24}", project):
+            return {}
+        parent = Path.home()
+        for part in (".cache", "boardduet", alias):
+            parent /= part
+            parent.mkdir(mode=0o700, exist_ok=True)
+            info = parent.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+                return {}
+        if info.st_mode & 0o077:
+            return {}
+        path = parent/"run.py"
+        root = (self.identity.st_dev, self.identity.st_ino)
+        source = (f"folder={str(self.root)!r}\ntemporary={root!r}\nproject={project!r}\n"
+                  f"checkout={(checkout['device'], checkout['inode'])!r}\n" + POINTER)
+        with tempfile.TemporaryDirectory(dir=parent) as tmp:
+            new = Path(tmp)/"run.py"
+            new.write_text(source, encoding="utf-8")
+            with self.locked(parent):
+                new.replace(path)
+                self.pointer = path, path.lstat()
+        return dict(entry=alias)
+
+    def attach(self, folder, expected):
         path = Path(folder).resolve(strict=True)
+        info = path.stat()
+        checkout = dict(root=str(path), device=info.st_dev, inode=info.st_ino)
+        if expected is not None and checkout != expected:
+            return {"code": "PROJECT_CHANGED"}
         cli = path/"tools/escreen"
         if not cli.is_file() or cli.is_symlink() or not cli.resolve().is_relative_to(path):
             return {"code": "CLI_MISSING"}
@@ -101,7 +176,7 @@ class Folder:
         # explicit web action before running any project code.
         proc = subprocess.Popen([sys.executable, "-I", "-B", "-u", str(self.root/"rkctl-remote.py"),
                                  "web", "serve", "--project="+name, "--program="+self.handle,
-                                 "--board="+self.board, "--json"], cwd=path, env={"PATH": os.defpath},
+                                 "--board="+self.board, "--json"], cwd=path, env={"PATH": os.defpath, "HOME": str(Path.home())},
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         try:
             if not select.select([proc.stdout], [], [], 6)[0]:
@@ -109,8 +184,10 @@ class Folder:
             ready = json.loads(proc.stdout.readline(4096))
             if not ready.get("ok"):
                 return {"code": ready.get("code", "PROJECT_OFFLINE")}
+            if not os.path.samestat(info, Path(f"/proc/{proc.pid}/cwd").stat()):
+                return {"code": "PROJECT_CHANGED"}
             self.children.append(proc)
-            return {"project": ready["result"]["id"], "root": str(path)}
+            return {"project": ready["result"]["id"], "checkout": checkout}
         finally:
             proc.stdout.close()
             if proc not in self.children:
@@ -118,6 +195,7 @@ class Folder:
                 proc.wait(timeout=2)
 
     def close(self):
+        self.unpublish()
         for proc in self.children:
             if proc.poll() is None:
                 proc.terminate()
@@ -164,14 +242,19 @@ def main():
                 folder = folders.pop(key, None)
                 if folder:
                     folder.close()
-            elif op in ("verify", "attach"):
+            elif op in ("verify", "attach", "publish", "unpublish"):
                 if not folders[key].secure():
                     break
                 if op == "attach":
                     try:
-                        result = folders[key].attach(data["folder"])
+                        result = folders[key].attach(data["folder"], data.get("expected"))
                     except (OSError, ValueError, subprocess.TimeoutExpired):
                         result = {"code": "CLI_MISSING"}
+                elif op == "publish":
+                    with contextlib.suppress(OSError):
+                        result = folders[key].publish(data["entry"], data["project"], data["checkout"])
+                elif op == "unpublish":
+                    folders[key].unpublish()
             else:
                 break
             print(json.dumps(result), flush=True)

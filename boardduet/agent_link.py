@@ -138,7 +138,15 @@ class SSHConnection:
         retry = not install and bool(self.saved)
         while not self.stopping:
             try:
-                async with asyncssh.connect(host, port, username=user, password=password,
+                options = {}
+                if cfg.get("direct") and self.saved.get("dedicated") and all(
+                        self.saved.get(k) == cfg[k] for k in ("host", "port", "fingerprint")):
+                    from boardduet.ssh_identity import key_path
+                    path = key_path(self.backend.state, cfg)
+                    if path.is_file():
+                        options["client_keys"] = [str(path)]
+                        cfg["dedicated"] = True
+                async with asyncssh.connect(host, port, username=user, password=password, **options,
                         known_hosts=([key], [], []), agent_forwarding=False, connect_timeout=15,
                         keepalive_interval=15, keepalive_count_max=3) as conn:
                     async with contextlib.AsyncExitStack() as stack:

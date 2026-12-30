@@ -3,6 +3,7 @@ import hashlib
 import json
 import math
 import os
+from pathlib import PurePosixPath
 import re
 import secrets
 import time
@@ -29,9 +30,22 @@ def valid_account(user, uid):
             and type(uid) is int and 0 < uid < 2**32-1 and uid != 65534)
 
 
+def valid_checkout(folder):
+    if not isinstance(folder, dict) or set(folder) != {"root", "device", "inode"}:
+        return False
+    root = folder["root"]
+    return (isinstance(root, str) and root.startswith("/") and not root.startswith("//")
+            and len(root) <= 1024 and str(PurePosixPath(root)) == root and ".." not in PurePosixPath(root).parts
+            and root.isprintable() and all(type(folder[k]) is int and 0 <= folder[k] < 2**64
+                                           for k in ("device", "inode")))
+
+
 def _valid(row):
     minutes, expires = row["minutes"], row["expires"]
-    return (set(row) == {*FIELDS, "id", "issuer"} and re.fullmatch("[a-f0-9]{32}", row["id"])
+    return (set(row) - {"checkout", "signer"} == {*FIELDS, "id", "issuer"}
+            and ("checkout" not in row or valid_checkout(row["checkout"]))
+            and ("signer" not in row or re.fullmatch("[a-f0-9]{64}", row["signer"]))
+            and re.fullmatch("[a-f0-9]{32}", row["id"])
             and re.fullmatch("[a-f0-9]{64}", row["issuer"])
             and valid_account(row["user"], row["uid"]) and row["scope"] in access.SCOPES
             and isinstance(row["source"], str) and isinstance(row["board"], str)
@@ -45,7 +59,7 @@ class ApprovalStore:
         self.path = board.state / "program-approvals.json"
         self.rows = {}
         try:
-            raw = read_private(self.path, 256 * 1024)
+            raw = read_private(self.path, 2 * 1024 * 1024)
             if raw is None:
                 return
             doc = json.loads(raw)
@@ -56,7 +70,18 @@ class ApprovalStore:
             if doc["binding"] != identity(*binding):
                 self.clear()
                 return
-            self.rows = {r["id"]: r for r in rows}
+            # Keep the v1 approval rows readable by an older desktop. A missing
+            # or invalid checkout is not evidence that the user revoked access.
+            contexts = doc.get("development", {})
+            for row in rows:
+                context = contexts.get(row["id"]) if isinstance(contexts, dict) else None
+                if isinstance(context, dict):
+                    if valid_checkout(context.get("checkout")):
+                        row["checkout"] = context["checkout"]
+                    pin = context.get("signer")
+                    if isinstance(pin, str) and re.fullmatch("[a-f0-9]{64}", pin):
+                        row["signer"] = pin
+                self.rows[row["id"]] = row
         except (OSError, Fault, KeyError, TypeError, ValueError, OverflowError):
             board.journal.add("error", "无法核对已保存的程序授权，本次不恢复。")
 
@@ -69,7 +94,17 @@ class ApprovalStore:
             self.clear()
             return
         require(len(rows) <= MAX_SAVED, "TOO_MANY", "请先撤销不再使用的已记住授权")
-        atomic_json(self.path, dict(version=1, binding=identity(*binding), approvals=list(rows.values())))
+        approvals, contexts = [], {}
+        for key, row in rows.items():
+            public = row.copy()
+            context = {k: public.pop(k) for k in ("checkout", "signer") if k in public}
+            if context:
+                contexts[key] = context
+            approvals.append(public)
+        doc = dict(version=1, binding=identity(*binding), approvals=approvals)
+        if contexts:
+            doc["development"] = contexts
+        atomic_json(self.path, doc)
         self.rows = rows
 
     def save(self, binding, issuer, info, key=None):
@@ -81,9 +116,19 @@ class ApprovalStore:
                     and other["user"] == info["user"] and (other["scope"] == info["scope"]
                         or other["scope"] in access.PROFILES and info["scope"] in access.PROFILES)):
                 raise Fault("ALREADY_GRANTED", "这个账户已有同类授权。请在原授权上切换模式，或撤销后重新申请。")
-        row = dict(id=key, issuer=issuer, **{k: info[k] for k in FIELDS})
+        row = dict(self.rows.get(key, {}), id=key, issuer=issuer, **{k: info[k] for k in FIELDS})
         self._write(binding, {**self.rows, key: row})
         return key
+
+    def update(self, binding, key, **changes):
+        require(key in self.rows and set(changes) <= {"checkout", "signer"},
+                "GRANT_EXPIRED", "当前账户授权已失效")
+        row = dict(self.rows[key], **changes)
+        if row.get("checkout") is None:
+            row.pop("checkout", None)
+        require(_valid(row), "BAD_INPUT", "无法核对项目或签名")
+        if row != self.rows[key]:
+            self._write(binding, {**self.rows, key: row})
 
     def remove(self, binding, keys):
         if keys:

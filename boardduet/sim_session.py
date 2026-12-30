@@ -31,7 +31,7 @@ def fail(code):
     raise SystemExit(1)
 
 
-def catalog(root):
+def catalog(root, detail=None):
     """Include unfinished application folders, but never run project code."""
     directory = root/"apps"
     if directory.is_symlink() or not directory.is_dir() or not (root/"tools/escreen").is_file():
@@ -41,6 +41,8 @@ def catalog(root):
     for folder in sorted(directory.iterdir(), key=lambda path: path.name.casefold()):
         app = folder.name
         if not re.fullmatch("[A-Za-z_][A-Za-z0-9_]{0,99}", app):
+            continue
+        if detail is not None and app != detail:
             continue
         if len(apps)+len(reserved) >= 512:
             fail("APP_LIMIT")
@@ -53,11 +55,28 @@ def catalog(root):
             continue
         try:
             with meta.open("rb") as f:
-                info = json.loads(f.read(32768))
+                raw = f.read(65537)
+                if len(raw) > 65536:
+                    continue
+                info = json.loads(raw)
             if info["id"] != app:
                 continue
-            metadata[app] = {key: value.strip()[:limit] for key, limit in (("version", 32), ("author", 60))
+            metadata[app] = {key: value.strip()[:limit] for key, limit in (("version", 32), ("author", 128 if detail else 60))
                              if isinstance(value := info.get(key), str) and value.isprintable() and value.strip()}
+            if detail:
+                # A focused comparison is read-only even for an unfinished
+                # project. Never execute its CLI or return arbitrary JSON.
+                for field, prefix, limit in (("name", "name", 128), ("description", "description", 512)):
+                    values = info.get(field)
+                    if isinstance(values, dict):
+                        for lang, suffix in (("zh-cn", ""), ("en", "_en")):
+                            value = values.get(lang)
+                            if isinstance(value, str):
+                                metadata[app][prefix+suffix] = " ".join(value.split())[:limit]
+                deps = info.get("dependencies")
+                core = deps.get("pgs_core") if isinstance(deps, dict) else None
+                if isinstance(core, dict) and isinstance(core.get("version"), str):
+                    metadata[app]["core"] = core["version"][:32]
             name = info["name"].get("zh-cn") or info["name"].get("en")
             if isinstance(name, str) and name.isprintable() and name.strip():
                 apps[app] = name.strip()[:60]
@@ -214,8 +233,12 @@ def main(*, attached=False):
     params = json.loads(sys.stdin.buffer.readline(8192))
     root = Path.cwd() if attached else Path(params["folder"]).resolve(strict=True)
     os.chdir(root)
+    if params.get("checkout"):
+        current = os.stat(".")
+        if params["checkout"] != dict(root=str(root), device=current.st_dev, inode=current.st_ino):
+            fail("PROJECT_OFFLINE")
     if params.get("catalog") is True:
-        report(**catalog(root))
+        report(**catalog(root, params.get("detail")))
         return
     apps, metadata = projects(root)
     app = params["app"]

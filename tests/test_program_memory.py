@@ -58,6 +58,28 @@ class Decisions(unittest.TestCase):
             self.assertFalse(current.grants or current.offline())
             self.assertFalse(self.start().programs.restorable(self.issuer))
 
+    def test_approval_keeps_only_checkout_identity_and_public_pin_on_restart(self):
+        item = self.approve()["info"]
+        programs = self.board.programs
+        checkout = dict(root="/home/user/项目", device=3, inode=4201)
+        saved = programs.approval(item["id"], self.parent, checkout=checkout, signer="a"*64)
+        programs.saved.save(programs.binding(), self.issuer, dict(item, scope="ask"), saved["id"])
+        after = self.start().programs
+        row, = after.restorable(self.issuer)
+        self.assertEqual((row["scope"], row["checkout"], row["signer"]), ("ask", checkout, "a"*64))
+        public, = after.offline()
+        self.assertNotIn("checkout", public)
+        self.assertNotIn("signer", public)
+        with self.assertRaises(Fault):
+            programs.approval(item["id"], self.parent, checkout=dict(checkout, root="/etc/../tmp"))
+        self.assertEqual(programs.saved.rows[saved["id"]]["checkout"], checkout)
+        doc = json.loads(programs.saved.path.read_text())
+        doc["development"][saved["id"]]["checkout"]["root"] = "/../wrong"
+        atomic_json(programs.saved.path, doc)
+        recovered, = self.start().programs.restorable(self.issuer)
+        self.assertNotIn("checkout", recovered)
+        self.assertEqual(recovered["signer"], "a"*64)
+
     def test_password_removal_keeps_policy_dormant_until_github_sign_in(self):
         approved = self.approve()["info"]
         legacy_password(self.root, "old-password")
