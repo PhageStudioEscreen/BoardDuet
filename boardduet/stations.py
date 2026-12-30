@@ -73,9 +73,6 @@ class Stations(SSHConnection):
         self.listener = None
         self.sessions = {}
         self.program_bridge = ProgramBridge(backend.state)
-        if self.auth is not None and self.auth.setup:
-            # A reset management password must not inherit unattended control.
-            self.backend.programs.saved.clear()
         self.direct = None
         self.outgoing = None
         if self.file.is_file():
@@ -374,7 +371,7 @@ class Stations(SSHConnection):
         if action == "peer.program_offer":
             return self._accept_program_route(token, access, p)
         if action == "peer.program_request":
-            require(not self.auth.setup, "SETUP_REQUIRED", "请先为 Linux 工作台设置管理密码")
+            require(not self.auth.setup, "SETUP_REQUIRED", "请先在 Linux 工作台完成首次登录")
             # A connected desktop can only ask for its OWN keyboard. Never
             # accept a station, UID, or broker handle chosen by the peer.
             restore = p.pop("restore", None)
@@ -559,7 +556,7 @@ class Stations(SSHConnection):
         if self.direct:
             direct = self._direct(p.get("connection"))
             require(set(p) == {"board", "connection", "user", "scope", "minutes"}, "BAD_INPUT", "程序申请参数错误")
-            require(not self.auth.setup, "SETUP_REQUIRED", "请先为管理工作台设置登录密码")
+            require(not self.auth.setup, "SETUP_REQUIRED", "请先在管理工作台完成首次登录")
             return direct.run(direct.request, p)
         with self.lock:
             current = self._connection(p)
@@ -586,7 +583,7 @@ class Stations(SSHConnection):
         with self.lock:
             current = self._connection(p)
             enable = p.get("enabled")
-            require(not enable or not self.auth.setup, "SETUP_REQUIRED", "请先为本机工作台设置管理密码")
+            require(not enable or not self.auth.setup, "SETUP_REQUIRED", "请先在本机工作台完成首次登录")
             require(isinstance(enable, bool) and not current["shared_token"]
                     and enable != bool(current.get("program_token")), "BAD_INPUT", "请刷新并核对当前共享状态")
             conn, loop = self.connection, self.task.get_loop()

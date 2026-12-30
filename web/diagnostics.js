@@ -1,7 +1,88 @@
 "use strict";
 
-// Only fixed descriptions and counts may enter a handoff. Tool output, identifiers,
-// paths, notices, firmware names and free-form errors stay on the workstation.
+// Shared by the home page, account cards and project panel. Only approved
+// routing fields are interpolated into commands, never form text or tool output.
+const copilot=(()=>{
+  const scopes={full:"完全接管",ask:"每次询问",read:"只读",version:"单次版本",files:"逐笔文件",propose:"仅方案",screen:"逐次截图",deploy:"单应用部署"};
+  function needsAttach(g,view){
+    return !!g&&!g.direct&&!g.projects?.length&&
+      !(view?.account?.id===g.id&&(view?.runner||view?.account?.projects?.length));
+  }
+  const setupLabel=(g,view)=>needsAttach(g,view)?"复制接入说明":"复制检查说明";
+  function context(g,view){
+    if(!g||g.status!=="active"||!Object.hasOwn(scopes,g.scope)||
+       !/^\d{1,10}:[a-f0-9]{32}$/.test(g.handle)||!/^[-_a-zA-Z0-9]{1,64}$/.test(g.board)||
+       !/^(local|(?:program|shared|server)-[a-f0-9]{64})$/.test(g.target)||
+       (g.expires!==null&&!grantInTime(g)))return null;
+    const selected=view?.account&&view.account.id===g.id;
+    const project=selected&&view.runner?.id;
+    const args=" --program "+g.handle+" --board="+g.board;
+    const entry='python3 -I -B "$BD_DIR"/run.py';
+    const hardware=g.direct?entry+" hardware":"rkctl-remote"+args+" --session=pgs";
+    const checks=[
+      "在可信的 EScreen 根目录核对连接（"+g.user+" · "+g.board+" · "+scopes[g.scope]+"）：",
+      g.direct?"BD_DIR=/tmp/boardduet-"+g.handle.replace(":","-"):"rkctl-remote capabilities --json",
+      hardware+" doctor --json",
+      g.direct?entry+" device status --json":"tools/escreen device status --station="+g.target+args+" --session=pgs --json"
+    ];
+    const preview=combinedScope(g.scope)&&(g.direct||g.target==="local")&&/^[a-f0-9]{24}$/.test(project)?project:"";
+    return {checks:checks.join("\n"),preview,hardware,entry,args,direct:g.direct,scope:g.scope};
+  }
+  const safety="仅用本次入口，不输出凭据。断线或授权失效时停止设备操作。";
+  function setup(g,view){
+    const ctx=context(g,view);
+    if(!ctx)return "";
+    const attach=needsAttach(g,view);
+    const purpose=attach?"接入当前 EScreen 项目":"核对当前 EScreen 连接";
+    const lines=["【任务】"+purpose+"，不要修改代码或设备。",ctx.checks];
+    if(attach)lines.push("确认 Python ≥ 3.10 且客户端支持 web=1。仅在项目尚未接入时运行并保持：\nrkctl-remote web serve"+ctx.args+" --project EScreen");
+    lines.push("用简短中文说明连接是否正常，失败时给出下一步。"+safety);
+    return lines.join("\n\n");
+  }
+  function development(ctx,uncertain,app){
+    if(!app)return "请先选择一个应用。";
+    const appId=app.create?"APP_ID":app.id;
+    const root="apps/"+appId, docs=root+"/docs/", device=ctx&&combinedScope(ctx.scope)&&!uncertain;
+    const preview=device&&ctx.preview;
+    const lines=[
+      (app.create?
+        "【新建应用】"+(app.name?"名称参考："+JSON.stringify(app.name)+"。":"")+
+        "根据需求生成简短的中英文应用名称和一个不重名的英文目录名（小写字母开头，可含数字和下划线，最多 64 位）。用该目录名替换下文所有 APP_ID，不要直接使用占位符。核对 apps 下没有重名后，参照 docs/new-app.md 从 apps/template 创建，更新应用标识和双语名称。"+
+        (state.github_login?"在 base/info.json 中将 author 设为 "+state.github_login+"。":""):
+        "【继续开发】仅修改 "+root+"/，先读其说明和代码，保留已有改动与作者。目录不存在时先核对工程，不另建同名应用。")+
+        "不改其他应用或公共框架。",
+      "【开发计划】先分析需求，补齐交互、异常和验收标准。三份文档只放在 "+docs+"：GOAL.md 写目标与验收，TODO.md 写分步计划，DONE.md 记录结果与证据。先写计划再执行，复用并持续更新已有记录，不在其他目录创建副本。",
+      "【执行方式】"+(device&&ctx.scope==="full"?
+        "本次已完全授权，开发优先。可以直接退出屏幕上的游戏或前台应用、停止或重启占用的模拟器，继续构建、安装和测试。常规操作自行决定，不要逐步请求同意。仅在关键开发决策需要取舍时提问。":
+        device?"按现有「每次询问」权限提交敏感操作，避免在聊天中重复确认。其余开发事项自行推进。":
+        "在现有权限内自行推进开发和模拟，仅在需要关键开发决策时提问。"),
+      "【开发流程】用简短中文报告阶段结果。\n1. 模拟：实现需求，展示画面，按验收标准测试界面、按键、触控和音效，修复后回归。未通过不安装。\n"+
+      (device?"2. 实机：切回实时画面，只打包、暂存、预检和安装 "+appId+"。核对版本、启动及实际交互，修复后复测。\n"+
+        "3. 验收：实机通过后发送操作步骤、预期效果和已知限制，"+(preview?"提示音只发一次，":"")+"等我验收。":
+        "2. 实机与验收：本次先完成能做的模拟测试，不安装、不发验收提示音。说明还缺什么，实机结果标为未验证。"),
+      "【如需图标】以 apps/icon.png 为只读母版。保留外框、圆角、留白及透明边缘，中央叠加原创透明图形。参照同级应用调整视觉大小，输出 "+root+"/base/icon.png（96×96 RGBA PNG），文件名全部小写。"
+    ];
+    if(!ctx)return lines.concat("未附设备入口，请在聊天中报告进展。").join("\n\n");
+    lines.push("【操作范围】"+safety+(device?"不刷机、不自动信任新签名；结果不明只查原请求。":""));
+    const commands=[ctx.checks];
+    if(preview){
+      commands.push("PROJECT="+preview,"确认 doctor 支持 preview.set。按阶段将以下子命令接在 "+ctx.hardware+" 后：",
+        '模拟：preview simulator '+appId+' --project "$PROJECT" --json',
+        '实机：preview live --project "$PROJECT" --json',
+        "进度：notify --text '实际进展或验收步骤' --json",
+        '验收：preview ready --project "$PROJECT" --json',
+        "queued 只表示排队。用 doctor 的 program.preview 核对显示状态，不能代替测试。");
+    }else commands.push("进度："+ctx.hardware+" notify --text '实际进展' --json");
+    if(device){
+      commands.push("打包："+(ctx.direct?ctx.entry+" build":"tools/escreen dev-package")+" "+appId+" --out NEW_DIRECTORY",
+        "部署：用上面的 device 入口执行 stage、deploy-list、deploy-plan、deploy；每次写入使用新请求号，按原号查 deploy-receipt。先核对 installed，再单独提交 launch:"+appId+" 并核对 running。switch_app 表示设备会自动退出原应用并切换，不要另发按键或结束进程。");
+    }
+    lines.push("【本次连接与命令】\n"+commands.join("\n"));
+    return lines.join("\n\n");
+  }
+  return {context,setup,setupLabel,development,scopes,safety};
+})();
+
 const diagnostics=(()=>{
   const statusNames={unauthorized:"待授权",offline:"离线",recovery:"恢复模式",sideload:"侧载模式",device:"可连接"};
   const jobLabels={queued:"已排队",running:"正在执行",cancelling:"正在取消",cancelled:"已取消",
@@ -130,100 +211,178 @@ const diagnostics=(()=>{
 
   const goals={
     connect:"请帮我检查键盘和屏幕的连接。先确认 USB 数据线连接键盘、VIA → 通用配置 → USB HUB 已开启，再区分驱动、授权和设备模式。屏幕无需单独接线。",
-    develop:"我想实现：【在这里写希望看到的效果】。请先复述目标，尽量在模拟器验证，给出预览和验收方法。需要更新设备时只准备方案，等我确认。",
+    develop:"我想新建一个屏幕应用：【描述用途】。",
     failure:"请解释失败发生在哪一步、设备是否可能被改动，以及接下来能安全检查什么。证据不足时请明确说明。",
     boot:"请帮我分别核对写入、启动、运行版本与功能是否符合预期。不要把写入完成当作启动成功。",
-    revise:"目前看到的效果：【填写】。我希望改成：【填写】。请基于原来的修改继续，先展示变化和验证结果，不要直接安装。"
+    revise:"我希望把这个应用改成：【描述期望效果】。"
   };
   function selectedGrant(){
-    if(station||!directory?.program_link?.direct)return null;
-    const grants=state.programs.filter(g=>g.direct&&g.board===state.board&&g.status==="active"&&grantInTime(g));
-    const selected=compilerPanel.selected?.();
-    return grants.find(g=>g.id===selected)||(!selected&&grants.length===1?grants[0]:null);
+    if(station)return null;
+    const id=compilerPanel.selected?.();
+    const route=compilerPanel.setup?.().view;
+    const direct=route?.source?route.connected&&directory?.program_link?.direct:directory?.program_link?.direct;
+    const grants=state.programs.filter(g=>g.board===state.board&&g.status==="active"&&grantInTime(g)&&
+      (direct?g.direct:g.target==="local"));
+    return grants.find(g=>g.id===id)||(!id&&grants.length===1?grants[0]:null);
   }
-  function summary(job,problem){
-    const check=connection(), online=state.link?.phase==="online", v=job?.verification;
-    const direct=!station&&directory?.program_link?.direct;
-    const grant=selectedGrant();
-    const lines=[
-      "我正在用 BoardDuet，请用简单中文说明，一次给我一个能做的步骤。",
-      "设备型号："+(connectedModel()==="PhageStudio EScreen 1.91"?state.profile.model:"待核对")+"。",
-      "USB 调试："+check.badge+"；串口："+(state.serial.open?"已连接":"未连接")+"；下载设备："+check.mode+"。",
-      station?"当前操作远程站点的设备。本机 Agent 通道不代表已获远端设备权限。":
-        direct?"使用 BoardDuet 直连编译机，设备操作由接键盘的电脑授权。":
-        "本机 Agent 通道："+(online?"SSH 已连接":"未连接")+"；Agent 权限："+pairedAccess()+"；自动烧录："+(state.agent_parts.join("、")||"未授权")+"。",
-    ];
-    if(job!==null)lines.push("烧录任务："+(job?jobLabels[job.state]||"状态未知":"无记录")+"；启动验证："+(v?.ok===true?"通过":v?.ok===false?"未通过":"未验证")+"。");
-    if(problem)lines.push(problem.title+"。"+problem.impact+problem.next);
-    if(direct)lines.push(grant&&compilerPanel.instructions?compilerPanel.instructions(grant):
-      "请先核对程序授权，只使用我复制的入口和指定设备。");
-    else if(!station&&programAccess.activity())lines.push("已批准受限程序。请使用此次申请的 --program 和 --board 参数执行 doctor --json，核对授权后可用 notify 发送进度或预览图。请保持当前连接。");
-    else if(!station&&online&&state.link.client?.notify)lines.push("若在已配对的编译机上，先用 rkctl-remote doctor --json 只读核对，核实板卡别名后可用 notify 发送进度或预览图。");
-    lines.push("不要索要或输出凭据，不要自动配对、重启、执行写入或重试烧录。");
-    return lines.join("\n");
+  function diagnosis(topic,ctx,job,problem){
+    const check=connection();
+    const facts=["设备："+(connectedModel()==="PhageStudio EScreen 1.91"?state.profile.model:"型号待核对")+"；ADB："+check.badge+
+      "；串口："+(state.serial.open?"已连接":"未连接")+"；下载模式："+check.mode+"。"];
+    if(topic!=="connect"&&job){
+      const verified=job.verification?.ok;
+      facts.push("烧录："+(jobLabels[job.state]||"状态未知")+"；启动验证："+(verified===true?"通过":verified===false?"未通过":"未验证")+"。");
+    }
+    if(problem&&(topic!=="connect"||job?.state==="unknown"))facts.push(problem.title+"。"+problem.impact+problem.next);
+    if(station)facts.push("当前在查看远程站点，请勿操作本机设备。");
+    else if(!ctx&&state.link?.phase==="online"&&state.link.client?.notify)
+      facts.push("仅在已配对的编译机上使用 rkctl-remote doctor --json 核对状态。");
+    return ["【只读排查】"+goals[topic],"【当前情况】\n"+facts.join("\n"),ctx?"【连接检查】\n"+ctx.checks:"",
+      "用简短中文给出结论和下一步。不要写入、重启或重新配对。"+(ctx?copilot.safety:"不要索要密码或原始日志。")].filter(Boolean).join("\n\n");
   }
   function handoff(topic,job=state.jobs.find(j=>j.board===state.board),problem=outcome(job)){
     if(guest)return;
-    const goal=$("handoffGoal"), input=$("handoffText"), drafts=new Map();
+    const goal=$("handoffGoal"), input=$("handoffText"), dialog=$("handoffDialog");
     const request=$("requestText"), details=$("handoffDetails"), copy=$("copyHandoff"), status=$("copyStatus");
-    const facts=summary(job,problem), grant=selectedGrant();
-    let current=topic||(problem?"failure":connection().kind!=="ready"?"connect":"develop");
-    goal.value=current;
-    $("handoffScope").textContent=grant?
-      "将附上本次授权的临时命令和设备状态。只发到你信任的工程，断线后需重新复制。":
-      "只附上诊断摘要，不会自动连接、授权，也不包含密码或原始日志。";
+    const grant=selectedGrant(), view=compilerPanel.setup?.().view, project=view?.id;
+    const ctx=copilot.context(grant,view);
+    const uncertain=job?.state==="unknown";
+    let copying=false;
+    function feedback(message="",kind=""){
+      status.textContent=message;
+      status.classList.toggle("error",kind==="error");
+      copy.classList.toggle("copied",kind==="success");
+      copy.querySelector("span").textContent=kind==="success"?"✓ 已复制到剪贴板":kind==="busy"?"正在复制…":"复制给 Copilot";
+    }
+    const examples={
+      develop:[
+        ["专注时钟","做一个专注时钟，默认专注 25 分钟，确认键开始或暂停，到点轻声提醒。"],
+        ["喝水提醒","每隔 45 分钟提醒我喝水，按确认键记录一次，显示今天喝了几杯。"],
+        ["桌面时钟","大字显示时间和日期，左右键切换浅色和深色，记住我的选择。"]
+      ],
+      revise:[
+        ["换个外观","保留现有功能，改成深色背景和亮色重点，放大主要信息，保证小屏上看得清。"],
+        ["优化按键","支持左右键切换选项，按确认键执行，返回键回上一级。选中项需要清晰高亮。"],
+        ["记住偏好","增加应用内设置，保存上一次的选择，退出后再打开也能恢复。"]
+      ]
+    };
+    let current=topic||(problem?"failure":connection().kind!=="ready"?"connect":"customize");
+    if(current==="customize")current=view?.runner||appWorkspace.selected?"revise":"develop";
+    let stale=false, copied="", custom=false;
+    const edit=()=>current==="develop"||current==="revise";
+    const dirty=()=>dialog.open&&input.value!==copied&&
+      (custom||edit()&&(request.value.trim()||$("appNameInput").value.trim()));
+    function beforeLeave(event){
+      if(dirty()){event.preventDefault();event.returnValue="";}
+    }
+    function leave(action){
+      if(!dirty())return action();
+      $("discardConfirm").onclick=()=>{
+        $("discardRequest").close();
+        action();
+      };
+      $("discardRequest").showModal();
+    }
+    for(const button of dialog.querySelectorAll("[data-leave]"))button.onclick=()=>leave(()=>dialog.close());
+    dialog.oncancel=e=>{e.preventDefault();leave(()=>dialog.close());};
+    window.addEventListener("beforeunload",beforeLeave);
     function compose(){
-      const text=request.value.trim();
-      const intro=current==="develop"&&text?"我想实现："+text+"。请先做模拟预览并说明怎么验收，不要直接安装。":
-        current==="revise"&&text?"请继续修改："+text+"。请先展示变化和验证结果，不要直接安装。":goals[current];
-      input.value=intro+"\n\n"+facts;
-      status.textContent="";
-      copy.disabled=["develop","revise"].includes(current)&&!text;
+      const text=request.value.trim(), target=appWorkspace.read();
+      if(edit()){
+        const goalText=text?(current==="revise"?"请继续修改：":"我想实现：")+text:goals[current];
+        const warning=uncertain?"上次写入结果未知。不要重启或重复烧录，先按原请求号核实。":"";
+        input.value=["【需求】"+goalText,warning,copilot.development(ctx,uncertain,target)].filter(Boolean).join("\n\n");
+      }else input.value=diagnosis(current,ctx,job,problem);
+      $("handoffScope").textContent=(edit()?(ctx&&combinedScope(ctx.scope)&&!uncertain?
+        ctx.scope==="full"?"完全接管 · 开发优先，可中断当前游戏或模拟。仅关键决策会询问你。":"每次询问 · 涉及设备操作时按授权确认。":
+        "本次只开发和模拟，不安装到键盘。"):"只读排查，不改动代码或设备。")+
+        (ctx?" 临时入口仅发给可信工程。":"");
+      feedback();
+      copy.disabled=stale||edit()&&(!target||!text);
     }
     function fill(){
-      const draft=drafts.get(current), edit=["develop","revise"].includes(current);
-      $("requestLabel").hidden=!edit;
-      $("useExample").hidden=current!=="develop";
-      request.placeholder=current==="revise"?"现在是什么样？你希望改成什么样？":"例如：做一个 25 分钟的专注时钟，按确认键开始或暂停。";
-      request.value=draft?.request||"";
-      request.disabled=$("useExample").disabled=!!draft?.custom;
+      goal.value=current;
+      copied="";custom=false;
+      $("handoffTitle").lastChild.textContent=edit()?(current==="develop"?"新建应用":"继续开发"):"排查设备问题";
+      $("handoffGuide").textContent=edit()?"复制说明，粘贴到同一工程的 VS Code 内置 Copilot 并发送。":"将只读检查说明粘贴给 Copilot。";
+      $("requestLabel").hidden=$("appExamples").hidden=!edit();
+      $("requestHeading").textContent=current==="revise"?"这个应用想怎么改？":"新应用要做什么？";
+      request.placeholder=current==="revise"?"例如：把剩余时间放大，按下旋钮暂停，再按一次继续。":"例如：提醒我定时休息。大字显示倒计时，结束时响一声。";
+      request.value="";request.disabled=$("pickApp").disabled=false;
+      $("appNameInput").disabled=false;
+      if(edit())for(const [index,button] of Array.from($("appExamples").querySelectorAll("button")).entries()){
+        const [label,text]=examples[current][index];
+        button.textContent=label;
+        button.disabled=request.disabled;
+        button.onclick=()=>{
+          const prior=request.value.trim();
+          const previous=examples[current].find(row=>row[1]===prior);
+          request.value=prior&&!previous?prior+"\n"+text:text;
+          compose();request.focus();
+        };
+      }
       compose();
-      if(draft?.custom){input.value=draft.custom;copy.disabled=false;}
-      details.open=!!draft?.custom||!edit;
+      details.open=!edit();
     }
     goal.onchange=()=>{
-      drafts.set(current,{request:request.value,custom:request.disabled?input.value:null});
-      current=goal.value;fill();
+      const next=goal.value;
+      goal.value=current;
+      if(next!==current)leave(()=>{current=next;appWorkspace.setMode(current);fill();});
     };
     request.oninput=compose;
-    $("useExample").onclick=()=>{
-      request.value="用工程的 focus 示例做一个 25 分钟的专注时钟，按确认键开始、暂停，用左右键调节时长";
-      compose();request.focus();
-    };
     input.oninput=()=>{
-      request.disabled=$("useExample").disabled=true;
-      status.textContent="已切换到手动编辑，复制时以完整说明为准。";
-      copy.disabled=!input.value.trim();
+      custom=true;
+      $("pickApp").disabled=true;
+      $("appNameInput").disabled=request.disabled=true;
+      for(const button of $("appExamples").querySelectorAll("button"))button.disabled=true;
+      feedback("已切换到手动编辑，复制时以完整说明为准。");
+      copy.disabled=stale||!input.value.trim()||edit()&&!appWorkspace.read();
     };
     copy.onclick=async()=>{
-      const now=selectedGrant();
-      if(grant&&(now?.id!==grant.id||now.scope!==grant.scope||!$("online").classList.contains("on"))){
-        status.textContent="本次连接或权限已变化。请关闭后重新准备说明。";return;
+      if(copying)return;
+      const now=selectedGrant(), text=input.value;
+      if(stale||grant&&(now?.id!==grant.id||now.scope!==grant.scope||project!==compilerPanel.setup?.().view?.id||!$("online").classList.contains("on"))){
+        feedback("连接、项目或权限已变化。请关闭后重新准备说明。","error");return;
       }
+      if(edit()&&!appWorkspace.read())return feedback("请先选择应用。","error");
+      copying=true;feedback("","busy");
+      const currentText=()=>$("handoffDialog").open&&input.value===text&&input.oninput===editor;
+      const editor=input.oninput;
       try{
-        await navigator.clipboard.writeText(input.value);
-        status.textContent="已复制。下一步：在 VS Code 的 Copilot 聊天框粘贴并发送。";
+        await navigator.clipboard.writeText(text);
+        if(currentText()){
+          copied=text;
+          feedback("到 VS Code 的 Copilot 聊天框粘贴并发送。","success");
+        }
       }catch{
-        details.open=true;input.select();
-        status.textContent="已选中文字，请手动复制。";
+        if(!currentText())return;
+        details.open=true;input.focus();input.select();
+        feedback("未能写入剪贴板，已选中全文。请按 Ctrl+C 或 ⌘C 手动复制。","error");
+      }finally{copying=false;}
+    };
+    input.oncopy=()=>{
+      if(input.selectionStart===0&&input.selectionEnd===input.value.length)copied=input.value;
+    };
+    dialog.onclose=()=>{
+      if(dialog.open)return;
+      window.removeEventListener("beforeunload",beforeLeave);
+      appWorkspace.end(current==="develop"&&!!copied&&!stale);
+      request.value=input.value="";goal.onchange=input.oncopy=input.oninput=request.oninput=copy.onclick=null;
+      for(const button of $("appExamples").querySelectorAll("button"))button.onclick=null;
+    };
+    appWorkspace.begin(current,event=>{
+      if(event==="stale"){
+        stale=true;copy.disabled=true;
+        feedback("工程已切换，请关闭后重新准备需求。","error");return;
       }
-    };
-    $("handoffDialog").onclose=()=>{
-      request.value=input.value="";goal.onchange=input.oninput=request.oninput=copy.onclick=$("useExample").onclick=null;
-    };
+      if(stale||!edit())return;
+      if(event==="select"&&custom)fill();
+      else if(!custom)compose();
+    });
     fill();
     $("handoffDialog").showModal();
-    if(!$("requestLabel").hidden)request.focus();
+    if(edit()&&appWorkspace.read())request.focus();
+    else if(edit())goal.focus();
   }
   $("handoff").onclick=()=>handoff();
   function problemCard(problem,job){

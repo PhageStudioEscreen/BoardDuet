@@ -11,7 +11,7 @@ import asyncssh
 from boardduet.agent_link import Link
 from boardduet.core import Fault
 from tests.fakes import PARAMETER, FakeTools
-from tests.fixtures import SSHFixture, listener
+from tests.fixtures import SSHFixture, enroll, listener
 from tests.test_workstation import request
 
 
@@ -180,9 +180,7 @@ class Firmware(SSHFixture):
             self.assertEqual(reply["code"], "DENIED")
         with listener(self.b) as service:
             service.link = self.link
-            password = self.ssh.password
-            token = await asyncio.to_thread(service.auth.unlock, "127.0.0.1",
-                                            dict(password=password, confirm=password, setup=True))
+            token = enroll(service)
             response = await asyncio.to_thread(request, service.server_port, "firmware.scan", token, params=self.p)
             self.assertTrue(response["ok"], response)
             self.p["version"] = response["result"]["version"]

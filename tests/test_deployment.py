@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from boardduet.backend import Backend
 from boardduet.core import Fault
+from boardduet.deployment import validate
 from boardduet.events import Journal
 from tests.fakes import FakeDeployment, FakeTools
 from tests.test_programs import request
@@ -41,6 +42,26 @@ class Deployment(unittest.TestCase):
         fields = dict(board="test", id=self.auth["id"], job=row["job_id"], request_id=row["request_id"],
                       token=row["plan"]["token"], accept=row["plan"]["risks"] if yes else [])
         return self.b.programs.manage("program.approve_deploy" if yes else "program.reject_deploy", dict(fields, **extra))
+
+    def test_last_hundred_receipts_are_scoped_before_limiting(self):
+        journal = self.b.journal
+        for i in range(230):
+            journal.save_operation(dict(job_id=str(i), request_id="r"+str(i), board="test", started=i,
+                                        target="other" if i % 2 else "ADB1", kind="deployment",
+                                        state="succeeded", plan=dict(app="demo", version="1", pick="launch")))
+        rows = journal.app_receipts("test", "ADB1")
+        self.assertEqual([row["started"] for row in rows], list(range(228, 28, -2)))
+        self.assertEqual(journal.operation("r0", by_request=True)["state"], "succeeded")
+
+    def test_switch_risk_is_launch_only(self):
+        plan = self.device(None, "ADB1", dict(action="plan", pick=self.device.pick))
+        plan["risks"] = ["switch_app"]
+        with self.assertRaises(Fault):
+            validate(plan, self.device.pick)
+        plan["pick"] = "launch:clock"
+        self.assertEqual(validate(plan, "launch:clock")["risks"], ["switch_app"])
+        with self.assertRaises(Fault):
+            validate(dict(plan, risks=["switch_app"]*2), "launch:clock")
 
     def test_isolated_scope_no_implicit_commit_no_paths(self):
         for scope in ("files", "version", "propose", "screen", "read"):

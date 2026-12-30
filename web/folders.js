@@ -40,6 +40,12 @@
     const found=current.parameter&&(!field||field.name==="source");
     info.className=found?"found":"";
     info.textContent=found?"发现分区表 · "+current.parameter:names.length+" 个文件夹";
+    if(field===$("flowFolder")){
+      const looksLikeProject=["apps","tools"].every(dir=>current.folders.includes(dir));
+      info.className=looksLikeProject?"found":"";
+      info.textContent=looksLikeProject?"这里有 apps 和 tools。若与 VS Code 打开的是同一目录，点「选择此目录」。":
+        "逐层打开文件夹，找到同时包含 apps 和 tools 的 EScreen 项目目录。";
+    }
   }
 
   function showLocation(){
@@ -94,7 +100,7 @@
   function openPicker(input=null){
     field=input;
     const sim=field===$("simFolder");
-    const project=field===$("projectFolder")||sim&&!!$("simHost").value;
+    const project=field===$("projectFolder")||field===$("flowFolder")||sim&&!!$("simHost").value;
     projectConnection=project?directory.program_link.connection:"";
     const saved=directory?.saved;
     server=project?[saved.host,saved.port,saved.fingerprint]:
@@ -119,6 +125,9 @@
   $("pickProject").onclick=()=>{
     if(directory?.program_link?.direct)openPicker($("projectFolder"));
   };
+  $("flowPick").onclick=()=>{
+    if(directory?.program_link?.direct)openPicker($("flowFolder"));
+  };
   for(const button of document.querySelectorAll("[data-folder]")){
     button.onclick=()=>openPicker(form[button.dataset.folder]);
   }
@@ -131,6 +140,7 @@
         picker.close();notify("编译机已重新连接，请重新选择工程。");return;
       }
       field.value=path;
+      if(field===$("flowFolder"))$("flowManual").open=false;
       if(projectConnection||field===$("simFolder"))field.dispatchEvent(new Event("input"));
       picker.close();
       return;

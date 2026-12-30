@@ -82,6 +82,22 @@ class Project:
         self.deploy_request = self.deploy_result = None
         self.preview = self.frame_sha = None
         self.pending_screen = None
+        self.local_sim = False
+        self.sim_folder = None
+
+    def start_local_sim(self, peer):
+        require(self.local_sim and hasattr(socket, "send_fds"), "SIM_CLIENT", "请更新项目账户的单文件客户端")
+        require(self.busy.acquire(False), "CHECK_BUSY", "项目正在检查，请稍候")
+        try:
+            self.sock.settimeout(5)
+            self.sock.sendall(b'{"v":1,"action":"simulate"}\n')
+            require(self.sock.recv(1) == b"S", "PROJECT_OFFLINE", "模拟通道未建立")
+            socket.send_fds(self.sock, [b"S"], [peer.fileno()])
+        except (OSError, Fault) as exc:
+            self.close()
+            raise Fault("PROJECT_OFFLINE", "项目连接已断开") from exc
+        finally:
+            self.busy.release()
 
     def close(self):
         with contextlib.suppress(OSError):
@@ -236,7 +252,8 @@ class WebGrant:
         p = request.get("params")
         require(set(request) == {"v", "action", "params", "session"} and request["v"] == PROTOCOL
                 and isinstance(request["session"], str) and re.fullmatch(r"[\w-]{1,64}", request["session"])
-                and isinstance(p, dict) and set(p) == {"board", "project"} and p["board"] == self.info["board"]
+                and isinstance(p, dict) and set(p) in ({"board", "project"}, {"board", "project", "sim"})
+                and p["board"] == self.info["board"]
                 and isinstance(p["project"], str) and re.fullmatch(r"[\w.-]{1,48}", p["project"]),
                 "BAD_INPUT", "请核对板卡和项目名，项目名只使用文字、数字、点、横线或下划线")
         self.approved()
@@ -245,6 +262,7 @@ class WebGrant:
             require(all(pr.name != p["project"] for pr in self.projects.values()),
                     "PROJECT_EXISTS", "该授权已有同名项目，请先结束原进程或另取项目名")
             project = Project(p["project"], client)
+            project.local_sim = p.get("sim") is True and self.info["target"] == "local"
             try:
                 ready = dict(v=PROTOCOL, ok=True, station=self.info["target"], board=self.info["board"],
                              program_id=self.info["id"], result=dict(id=project.id, project=project.name))

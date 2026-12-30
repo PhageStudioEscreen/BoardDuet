@@ -40,7 +40,10 @@ class Protocol(unittest.TestCase):
         info = {"name":"测试", "version":"0.2.1", "author":"Alice"}
         prefix = b"BD2 APP " + json.dumps(info).encode() + b"\r\n"
         self.assertEqual(mirror.frame(io.BytesIO(prefix+wire(jpg)))[3], info)
+        identified = b"BD2 APP " + json.dumps(dict(info,id="demo")).encode() + b"\n"
+        self.assertEqual(mirror.frame(io.BytesIO(identified+wire(jpg)))[3]["id"], "demo")
         for bad in [prefix+b"BD2 WAIT\n", b"BD2 APP {}\n"+wire(jpg),
+                    identified.replace(b"demo",b"../demo")+wire(jpg),
                     prefix.replace(b"Alice", b"X"*49)+wire(jpg)]:
             with self.assertRaises(Fault):
                 mirror.frame(io.BytesIO(bad))

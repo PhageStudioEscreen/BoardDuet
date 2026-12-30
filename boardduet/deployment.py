@@ -51,7 +51,9 @@ def validate(data, pick=None):
           and re.fullmatch("[a-zA-Z0-9_.-]{1,128}", data["core"])
           and type(data["install_runtime"]) is bool and type(data["required"]) is int and data["required"] >= 0
           and isinstance(data["risks"], list) and len(data["risks"]) <= 3
-          and all(v in ("unofficial", "downgrade", "replace_previous") for v in data["risks"]))
+          and all(v in ("unofficial", "downgrade", "replace_previous", "switch_app") for v in data["risks"])
+          and len(set(data["risks"])) == len(data["risks"])
+          and ("switch_app" not in data["risks"] or pick.startswith("launch:")))
     if pick.startswith("install:"):
         check(pick == "install:" + data["sha256"] and data["publisher"])
     row.update({k: data[k] for k in ("current", "sha256", "token", "publisher", "core", "install_runtime", "required", "risks")})

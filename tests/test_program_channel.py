@@ -13,8 +13,7 @@ from boardduet.core import ROOT, Fault
 from boardduet.stations import Stations
 from rkctl_remote import Client, ProgramClient, ReplyError
 from tests.fakes import FakeFiles, FakeTools
-from tests.fixtures import SSHFixture
-from tests.test_programs import enroll
+from tests.fixtures import SSHFixture, enroll
 from tests.test_station_cli import cli
 
 
@@ -53,6 +52,35 @@ class ProgramChannel(SSHFixture):
 
     async def agent(self, *args, expected=0):
         return await asyncio.to_thread(cli, self.home, *args, expected=expected, remote=True)
+
+    async def test_reviewer_returns_decision_to_requesting_workstation(self):
+        from tests.test_workstation import request
+        await self.connect()
+        await self.toggle(True)
+        broker = self.server.stations.program_bridge
+        token = enroll(self.desktop)
+        remote = enroll(self.server)
+        with self.account():
+            for action, expected in (("reject", "rejected"), ("approve_ask", "active")):
+                row = await self.apply("full")
+                self.assertEqual(broker.decision(row["id"])["status"], "pending")
+                decision = await asyncio.to_thread(request, self.desktop.server_port, "program."+action, token,
+                                                   params=dict(board=self.alias, id=row["id"]))
+                self.assertTrue(decision["ok"], decision)
+                for _ in range(100):
+                    result = broker.decision(row["id"])
+                    if result["status"] != "pending":
+                        break
+                    await asyncio.sleep(.05)
+                self.assertEqual(result["status"], expected)
+                returned = await asyncio.to_thread(request, self.server.server_port, "program.decision", remote,
+                                                   params=dict(board=self.alias, id=row["id"]))
+                self.assertEqual(returned["result"], result)
+                if expected == "active":
+                    self.assertEqual(result["scope"], "ask")
+                    with self.assertRaises(ReplyError):
+                        await asyncio.to_thread(self.manager.call, "program.reject", id=row["id"])
+                    self.assertEqual(self.b.programs.summary()[0]["status"], "active")
 
     async def test_reuse_and_end_to_end(self):
         await self.connect()

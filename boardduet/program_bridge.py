@@ -45,6 +45,7 @@ class ProgramBridge:
         self.lock = threading.Lock()
         self.sockets = {}
         self.web = {}
+        self.rejected = {}
         self.closing = threading.Event()
 
     def request(self, p, send, *, peer=None):
@@ -113,6 +114,11 @@ class ProgramBridge:
                     try:
                         web.refresh()
                     except Fault as exc:
+                        if exc.code == "GRANT_REJECTED":
+                            with self.lock:
+                                if len(self.rejected) >= MAX_GRANTS:
+                                    self.rejected.pop(next(iter(self.rejected)))
+                                self.rejected[auth["id"]] = True
                         if exc.code in ("UNSAFE_STATE", "UNSAFE_ACCOUNT", "UNKNOWN_ACCOUNT"):
                             with contextlib.suppress(Fault):
                                 send("program.release", auth)
@@ -167,6 +173,15 @@ class ProgramBridge:
             # Do not disclose paths, RPC envelopes or the broker's own credentials.
             return dict(v=1, ok=False, code="BAD_REQUEST", error="程序请求失败，请检查参数和工作台状态")
 
+    def decision(self, request_id):
+        with self.lock:
+            if request_id in self.rejected:
+                return {"status": "rejected"}
+            for web in self.web.values():
+                if web.info["id"] == request_id:
+                    return {"status": web.info["status"], "scope": web.info["scope"]}
+        return {"status": "ended"}
+
     def projects(self, target, peer, check=None, recipient=None):
         with self.lock:
             routes = [g for g in self.web.values() if g.peer is peer and g.info["target"] == target]
@@ -198,6 +213,16 @@ class ProgramBridge:
 def invoke_program(web, request):
     """Both transports bind a single request to an existing grant, never ordinary RPC."""
     preview = None
+    if request.get("action") == "preview.set":
+        params = request.get("params")
+        require(isinstance(params, dict), "BAD_INPUT", "请指定预览")
+        with web.lock:
+            key = params.get("project")
+            if key == "" and len(web.projects) == 1:
+                key = next(iter(web.projects))
+            require(isinstance(key, str) and key in web.projects and web.projects[key].connected(),
+                    "PROJECT_OFFLINE", "请先接入项目，多项目时使用 --project 指定编号")
+            params["project"] = key
     if WEB_SESSION.fullmatch(str(request.get("session", ""))):
         if request.get("action") in ("screen.take", "deploy.list", "deploy.submit"):
             preview = web.preview_for(request)

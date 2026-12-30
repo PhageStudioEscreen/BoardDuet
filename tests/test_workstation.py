@@ -19,12 +19,13 @@ import asyncssh
 
 from boardduet.agent_link import Link, settings
 from boardduet.backend import Backend
+from boardduet.pairing import client_program
 from boardduet.core import ROOT, Fault, commands, instance_lock, rock_targets, tool_paths
 from boardduet.server import Handler, Listener
 from rkctl import reopen
 from rkctl_remote import Client, ReplyError
 from tests.fakes import PARAMETER, FakeTools
-from tests.fixtures import SSHFixture, listener
+from tests.fixtures import SSHFixture, enroll, github_device, legacy_password, listener
 
 
 def request(port, action, code="", host=None, origin=True, params=None):
@@ -91,7 +92,13 @@ class Workstation(unittest.TestCase):
                                 dict(v=1, setup=True, password=password), dict(credentials, confirm="mismatch"),
                                 dict(credentials, password="short", confirm="short")):
                     self.assertFalse(json.loads(send("POST", "/unlock", invalid, headers)[1])["ok"])
-                status, raw = send("POST", "/unlock", credentials, headers)
+                self.assertFalse(json.loads(send("POST", "/unlock", credentials, headers)[1])["ok"])
+                first = dict(v=1, github="start")
+                self.assertEqual(json.loads(send("POST", "/unlock", first, headers)[1])["code"], "DENIED")
+                enroll(srv)  # Initial enrollment is restricted to the local workstation.
+                with github_device(srv):
+                    step = json.loads(send("POST", "/unlock", first, headers)[1])["result"]
+                    status, raw = send("POST", "/unlock", dict(v=1, github="poll", challenge=step["challenge"]), headers)
                 self.assertEqual(status, 200)
                 self.assertFalse(json.loads(send("GET", "/role")[1])["setup"])
                 self.assertFalse(json.loads(send("POST", "/unlock", credentials, headers)[1])["ok"])
@@ -102,30 +109,22 @@ class Workstation(unittest.TestCase):
             finally:
                 srv.shutdown()
 
-    def test_password_hash_only_and_session_expiry(self):
+    def test_github_owner_only_and_session_expiry(self):
         legacy = self.root / "web-code.txt"
         legacy.write_bytes(secrets.token_urlsafe(24).encode()+b"\n")
-        password = "  工作台 " + secrets.token_urlsafe(24) + " "
-        path = self.root / "web-password.hash"
+        legacy_password(self.root, "test-only")
         with listener(self.b) as srv:
-            self.assertFalse(legacy.exists())
+            self.assertFalse(legacy.exists() or (self.root / "web-password.hash").exists())
             self.assertTrue(srv.auth.setup)
-            old = srv.auth.unlock("test", dict(setup=True, password=password, confirm=password))
+            old = enroll(srv)
             self.assertFalse(srv.auth.setup)
             self.assertTrue(srv.auth.valid(old))
+            path = srv.auth.account_path
             if os.name != "nt":
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             record = path.read_text()
-            self.assertTrue(record.startswith("$argon2id$"))
-            self.assertNotIn(password, record)
-            self.assertFalse(legacy.exists())
             self.assertNotIn(old, record)
-            for _ in range(10):
-                with self.assertRaisesRegex(Fault, "不正确"):
-                    srv.auth.unlock("test", dict(password=password.strip()))
-            with self.assertRaisesRegex(Fault, "稍后"):
-                srv.auth.unlock("test", dict(password=password))
-            new = srv.auth.unlock("another", dict(password=password))
+            new = enroll(srv)
             self.assertNotEqual(new, old)
             srv.auth.logout(new)
             self.assertFalse(srv.auth.valid(new))
@@ -135,31 +134,32 @@ class Workstation(unittest.TestCase):
         with listener(self.b) as srv:
             self.assertFalse(srv.auth.setup)
             self.assertFalse(request(srv.server_port, "doctor", old)["ok"])
-            session = srv.auth.unlock("test", dict(password=password))
+            session = enroll(srv)
             self.assertTrue(request(srv.server_port, "doctor", session)["ok"])
             self.assertEqual(path.read_text(), record)
-        path.write_text("invalid")
-        with self.assertRaisesRegex(Fault, "哈希"):
+        path.write_text("{}")
+        with self.assertRaisesRegex(Fault, "账号记录无效"):
             Listener(self.b, 0)
 
     def test_concurrent_setup_is_single_use(self):
         from concurrent.futures import ThreadPoolExecutor
         with listener(self.b) as srv:
-            def enroll(secret):
-                try:
-                    srv.auth.unlock("test", dict(setup=True, password=secret, confirm=secret))
-                    return True
-                except Fault as exc:
-                    self.assertEqual(exc.code, "ALREADY_SET")
-                    return False
+            ready = threading.Barrier(2, timeout=5)
+            def approve(origin, key):
+                ready.wait()
+                return dict(id=key, login=f"owner{key}")
 
-            passwords = [secrets.token_urlsafe(24) for _ in range(2)]
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                outcomes = list(pool.map(enroll, passwords))
-            self.assertEqual(sum(outcomes), 1)
-            srv.auth.unlock("test", dict(password=passwords[outcomes.index(True)]))
-            with self.assertRaises(Fault):
-                srv.auth.unlock("test", dict(password=passwords[outcomes.index(False)]))
+            def finish(key):
+                try:
+                    return srv.auth.github_login(srv.launch_url(), dict(github="poll", challenge=key), False)
+                except Fault as exc:
+                    self.assertEqual(exc.code, "GITHUB_OWNER")
+                    return None
+
+            with patch.object(srv.auth.github, "poll", approve), ThreadPoolExecutor(max_workers=2) as pool:
+                outcomes = list(pool.map(finish, [1, 2]))
+            self.assertEqual(outcomes.count(None), 1)
+            self.assertTrue(srv.auth.valid(outcomes[srv.auth.account["id"] - 1]))
 
     def test_platform_tools(self):
         # Explicit settings work; dropping binaries beside the launcher is not configuration.
@@ -269,8 +269,7 @@ class Workstation(unittest.TestCase):
         with listener(self.b) as server:
             port = server.server_port
             self.assertFalse(request(port, "ui.usb", params={"name": "70-boardduet.rules"})["ok"])
-            password = secrets.token_urlsafe(18)
-            token = server.auth.unlock("test", dict(password=password, confirm=password, setup=True))
+            token = enroll(server)
             for name in ("adb", "../../VERSION", "SHA256SUMS"):
                 result = request(port, "ui.usb", token, params={"name": name})
                 self.assertEqual(result["code"], "BAD_TOOL")
@@ -278,8 +277,7 @@ class Workstation(unittest.TestCase):
     def test_update_needs_local_manager_and_idle_device(self):
         with listener(self.b) as server, patch("boardduet.updater.prepare") as prepare:
             port = server.server_port
-            password = secrets.token_urlsafe(18)
-            token = server.auth.unlock("test", dict(password=password, confirm=password, setup=True))
+            token = enroll(server)
             self.assertFalse(request(port, "ui.upgrade")["ok"])
             with self.assertRaises(ReplyError) as exc:
                 Client(dict(port=port, token=server.secret), True).call("ui.upgrade")
@@ -307,13 +305,12 @@ class Workstation(unittest.TestCase):
         with listener(self.b) as server, patch("boardduet.server.check_update", return_value={"newer": False}) as check:
             self.assertFalse(request(server.server_port, "ui.update")["ok"])
             check.assert_not_called()
-            password = secrets.token_urlsafe(18)
-            token = server.auth.unlock("test", dict(password=password, confirm=password, setup=True))
+            token = enroll(server)
             result = request(server.server_port, "ui.update", token)
             self.assertEqual(result["result"], {"newer": False})
             check.assert_called_once_with()
 
-    def test_launcher_cannot_bypass_password(self):
+    def test_launcher_cannot_bypass_github(self):
         with listener(self.b) as server:
             port = server.server_port
             self.assertFalse(request(port, "doctor")["ok"])
@@ -325,15 +322,11 @@ class Workstation(unittest.TestCase):
                 self.assertTrue(reopen(self.root))
                 browser.assert_called_once_with(server.launch_url())
             self.assertTrue(server.auth.setup)
-            password = secrets.token_urlsafe(20)
-            credentials = dict(password=password, confirm=password, setup=True)
-            session = server.auth.unlock("test", credentials)
+            session = enroll(server)
             self.assertTrue(request(port, "doctor", session)["ok"])
             self.assertTrue(request(port, "ui.logout", session)["ok"])
             self.assertFalse(request(port, "doctor", session)["ok"])
             self.assertFalse(request(port, "doctor", server.secret)["ok"])
-            with self.assertRaisesRegex(Fault, "已经设置"):
-                server.auth.unlock("test", credentials)
 
     @unittest.skipUnless(sys.platform == "linux", "Linux PTY")
     def test_native_serial(self):
@@ -378,13 +371,13 @@ class Workstation(unittest.TestCase):
                 self.b.dispatch("flash.browse", dict(folder=folder))
 
     def test_guest_privileges(self):
-        with listener(self.b, 18765) as s:
+        with listener(self.b, 29193) as s:
             s.secret = secrets.token_urlsafe(24)
             def call(action, **kw):
-                return request(s.server_port, action, s.secret, host=18765, **kw)
-            self.assertFalse(request(s.server_port, "doctor", host=18765)["ok"])
+                return request(s.server_port, action, s.secret, host=29193, **kw)
+            self.assertFalse(request(s.server_port, "doctor", host=29193)["ok"])
             self.assertFalse(call("doctor", origin=False)["ok"])
-            self.assertFalse(request(s.server_port, "doctor", s.secret, host=8765)["ok"])
+            self.assertFalse(request(s.server_port, "doctor", s.secret, host=29191)["ok"])
             self.assertTrue(call("doctor")["ok"])
             self.assertNotIn("source", call("workspace.info")["result"])
             for action in ("service.stop", "ui.update", "ui.upgrade", "link.status", "link.code", "link.revoke",
@@ -405,7 +398,7 @@ class Workstation(unittest.TestCase):
 
     def test_validate(self):
         for p in (dict(host="-R"), dict(host="server && exit"), dict(host="a", port=-1),
-                  dict(host="user@host", web=18766)):
+                  dict(host="user@host", web=29194)):
             with self.assertRaises(Fault):
                 settings(p)
 
@@ -560,7 +553,7 @@ class Connection(SSHFixture):
         status = await asyncio.to_thread(self.link.manage_client, True, dict(confirm=refreshed["check_id"]))
         self.assertTrue(status["client"]["current"] and status["client"]["notify"])
         self.assertFalse(status["client"]["can_update"])
-        self.assertEqual(program.read_bytes(), (ROOT / "rkctl_remote.py").read_bytes())
+        self.assertEqual(program.read_bytes(), client_program())
         self.assertEqual(program.stat().st_mode & 0o777, 0o700)
         self.assertEqual(saved, {p: (p.stat().st_ino, p.read_bytes()) for p in saved})
         self.assertEqual(guest_code, self.link.dispatch("link.code", {})["code"])

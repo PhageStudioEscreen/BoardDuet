@@ -1,5 +1,6 @@
 """Local workstation UI plus optional, separately authenticated RPC listener."""
 import contextlib
+import errno
 import hashlib
 import hmac
 import json
@@ -7,22 +8,39 @@ import secrets
 import socket
 import ssl
 import sys
+import tempfile
 import threading
 import time
 import webbrowser
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 from boardduet import mirror, simulator, updater
 from boardduet.agent_link import FirmwareSSH, Link
 from boardduet.backend import Backend
-from boardduet.core import ROOT, TOOL_DIRS, USB_SUPPORT, Fault, atomic_json, instance_lock, require
+from boardduet.core import ROOT, SSH_RPC_PORT, TOOL_DIRS, USB_SUPPORT, WEB_PORT, Fault, atomic_json, instance_lock, require
 from boardduet.pairing import client_program, profile
 from boardduet.stations import Stations
 from boardduet.updates import VERSION, check_update
 from boardduet.web_assets import WEB_FILES
 from boardduet.access import grant_minutes
 from boardduet.web_auth import DEFAULT_REMEMBER, MAX_COOKIE_SECONDS, WebAuth
+
+
+def web_ports(state):
+    """Reuse the browser origin across restarts; skip the three Agent/SSH ports."""
+    try:
+        saved = json.loads((state / "web-port.json").read_text("utf-8"))
+    except (OSError, ValueError, RecursionError):
+        saved = None
+    if type(saved) is int and SSH_RPC_PORT < saved <= 65535:
+        yield saved
+    yield WEB_PORT
+    for port in range(SSH_RPC_PORT + 1, SSH_RPC_PORT + 6):
+        if port != saved:
+            yield port
+    yield 0  # Let the OS allocate a free port if all the preferred ones are busy.
 
 
 class Listener(ThreadingHTTPServer):
@@ -35,10 +53,16 @@ class Listener(ThreadingHTTPServer):
         require(listen == "127.0.0.1" or (listen == "0.0.0.0" and sys.platform == "linux" and not remote),
                 "BAD_BIND", "仅 Linux 管理服务支持全接口监听")
         require(not guest or remote, "BAD_ROLE", "远端网页必须使用远程权限")
+        self.auto_port = port is None and not remote and listen == "127.0.0.1"
+        if port is None:
+            port = WEB_PORT
         self.guest = guest
         self.link = None
+        self.restore_pending = False
         self.bridge = remote
         self.update_work = None
+        self.reset_enabled = self.reset_requested = False
+        self.reset_challenge = None
         self.instance = secrets.token_hex(12)
         self.closing = threading.Event()
         self.station_rpc = None
@@ -64,6 +88,22 @@ class Listener(ThreadingHTTPServer):
             self.tls.load_cert_chain(backend.state / "server.pem", backend.state / "key.pem")
         super().__init__((listen, port), Handler)
 
+    def server_bind(self):
+        if not self.auto_port:
+            return super().server_bind()
+        # Bind directly, without a separate availability probe: another process
+        # could claim the port between a probe and the real bind.
+        for port in web_ports(self.backend.state):
+            self.server_address = ("127.0.0.1", port)
+            try:
+                return super().server_bind()
+            except OSError as error:
+                # Windows may report WSAEACCES for an exclusive/reserved port.
+                if not port or (error.errno != errno.EADDRINUSE and getattr(error, "winerror", None) not in (10013, 10048)):
+                    raise
+                self.socket.close()
+                self.socket = socket.socket(self.address_family, self.socket_type)
+
     def service_actions(self):
         if self.private_ui:
             self.backend.prune_console()
@@ -87,6 +127,41 @@ class Listener(ThreadingHTTPServer):
 
     def launch_url(self):
         return f"http://127.0.0.1:{self.server_port}/"
+
+    def restore_connections(self):
+        # An upgrade to GitHub-only login must neither discard approved SSH
+        # policies nor activate them before the first owner has signed in.
+        with self.auth.session_lock:
+            if not self.restore_pending or self.auth.setup:
+                return
+            self.restore_pending = False
+        # A failed automatic SSH connection must not invalidate a successful
+        # GitHub login. The owner can fix the connection from the workbench.
+        services = (self.stations,) if self.bridge else (self.stations, self.link)
+        for service in services:
+            try:
+                service.restore()
+            except (Fault, OSError) as exc:
+                self.backend.journal.add("error", f"自动连接未恢复 · {getattr(exc, 'code', 'IO_ERROR')}")
+
+    def reset(self, action, params, token):
+        b = self.backend
+        with b.exclusive(allow_lease=True):
+            require(self.reset_enabled and self.auth.valid(token) and not self.auth.setup,
+                    "DENIED", "请在接板电脑登录后操作")
+            require(params.get("board") == b.cfg["board"], "WRONG_BOARD", "设备已变化，请重新确认")
+            require(not b.storage.uploads and not b.downloading.locked() and not updater.busy.locked(),
+                    "DEVICE_BUSY", "请先等待文件传输或软件更新结束")
+            if action == "ui.reset.prepare":
+                nonce = secrets.token_urlsafe(24)
+                self.reset_challenge = (token, b.cfg, nonce)
+                return {"challenge": nonce}
+            challenge, self.reset_challenge = self.reset_challenge, None
+            require(challenge and challenge[0] == token and challenge[1] is b.cfg
+                    and params.get("challenge") == challenge[2] and params.get("confirm") is True,
+                    "CONFIRM_REQUIRED", "请重新确认清除全部配置")
+            self.reset_requested = b.stopping = True
+            return {"restarting": True}
 
     def get_request(self):
         sock, addr = super().get_request()
@@ -195,7 +270,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/role":
             return self.send_content(json.dumps({"remote": self.server.remote, "private": self.server.private_ui,
-                                                 "version": VERSION, "instance": self.server.instance, "setup": bool(self.server.auth and self.server.auth.setup)}).encode())
+                                                 "version": VERSION, "instance": self.server.instance,
+                                                 "github": self.server.private_ui,
+                                                 "local": self.server.private_ui and not self.lan,
+                                                 "setup": bool(self.server.auth and self.server.auth.setup)}).encode())
         if self.path in ("/mirror", "/sim") and (self.lan or not self.server.private_ui or not self.server.auth):
             return self.send_error(403)
         if self.path in ("/stream", "/mirror", "/sim") and self.local_origin() and self.headers.get("Upgrade", "").lower() == "websocket":
@@ -277,8 +355,10 @@ class Handler(BaseHTTPRequestHandler):
     def web_session(self, body, headers):
         auth = self.server.auth
         origin = self.headers["Origin"]
+        require(not {"password", "setup", "confirm", "passcode"}.intersection(body),
+                "GITHUB_REQUIRED", "请使用 GitHub 登录")
+        require(self.management_ui(), "DENIED", "请从管理网页登录")
         if body.get("resume") is True or body.get("logout") is True:
-            require(self.management_ui(), "DENIED", "只能在管理网页操作登录状态")
             cookies = SimpleCookie()
             try:
                 cookies.load(self.headers.get("Cookie", ""))
@@ -295,10 +375,12 @@ class Handler(BaseHTTPRequestHandler):
                 headers["Set-Cookie"] = self.device_cookie(verifier)
             return token
         remember = body.get("remember") is True
-        require(not remember or self.management_ui(), "DENIED", "只能在管理网页记住设备")
         if remember:
             minutes = grant_minutes(body.get("rememberMinutes", DEFAULT_REMEMBER))
-        token = auth.unlock(self.client_address[0], body)
+        token = auth.github_login(origin, body, self.lan)
+        if isinstance(token, dict):
+            return token
+        self.server.restore_connections()
         if remember:
             try:
                 selector, cookie = auth.remember(token, origin, minutes)
@@ -324,6 +406,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def describe_workstation(self, result, station, manager, paired_cli):
         if manager:
+            auth = self.server.auth
+            result["github_login"] = auth.account["login"] if auth.account else ""
             result["simulator"] = bool(not station and not self.lan and self.server.private_ui)
             result["mirror"] = bool(not station and not self.lan and self.server.mirror_source)
             result["notice_head"] = self.server.backend.notices.head()
@@ -352,6 +436,9 @@ class Handler(BaseHTTPRequestHandler):
             result["can_notify"] = True
         if self.server.auth and not station:
             result["usb_support"] = USB_SUPPORT.get(sys.platform, ())
+            if manager and not self.lan:
+                result["loader"] = self.server.backend.loader.status
+                result["can_reset"] = self.server.reset_enabled
         result["remote_enabled"] = bool(getattr(self.server, "bridge", self.server.remote))
         if self.server.link and not station:
             result["link"] = self.server.link.status()
@@ -378,6 +465,7 @@ class Handler(BaseHTTPRequestHandler):
             require(isinstance(body, dict) and body.get("v") == 1, "BAD_VERSION", "需要协议 v1")
             p = body.get("params", {})
             backend = self.server.backend
+            require(not self.server.reset_requested, "STOPPING", "正在清除配置，请等待工作台重新启动")
             if self.server.guest and not self.authorized():
                 raise Fault("UNAUTHORIZED", "连接已失效")
             station = body.get("station", "")
@@ -387,6 +475,24 @@ class Handler(BaseHTTPRequestHandler):
             paired_cli = self.server.tls and not self.server.station_rpc and not station
             if unlock:
                 result = self.web_session(body, headers)
+            elif action == "ui.apps":
+                require(manager and not station and not self.lan and not self.server.auth.setup,
+                        "DENIED", "仅接板电脑的本机管理网页可读取应用列表")
+                result = simulator.list_apps(self.server, p)
+            elif action == "ui.preview":
+                require(manager and not station and not self.lan and not self.server.auth.setup,
+                        "DENIED", "仅本机管理网页可确认预览状态")
+                result = simulator.feedback(backend, p)
+            elif action in ("ui.reset.prepare", "ui.reset", "ui.bind_loader"):
+                require(manager and not station and not self.lan and not self.server.auth.setup,
+                        "DENIED", "只能在接板电脑的本机管理页面确认")
+                if action == "ui.bind_loader":
+                    result = backend.loader.start(p)
+                else:
+                    result = self.server.reset(action, p, self.web_token())
+                    if action == "ui.reset":
+                        headers["Set-Cookie"] = self.device_cookie()
+                        stop_after_reply = True
             elif action == "notify":
                 require(paired_cli, "DENIED", "仅已配对的 Agent 客户端可发送提示")
                 with backend.gate:
@@ -450,9 +556,12 @@ class Handler(BaseHTTPRequestHandler):
                               "program.mode", "program.approve_ask", "program.approve_command", "program.reject_command"):
                     require(manager and not self.server.auth.setup, "DENIED", "请在接板端管理网页确认本次操作")
                 if action in ("program.request", "program.request_connected", "program.approve", "program.approve_file"):
-                    require(not self.server.auth.setup, "SETUP_REQUIRED", "请先为管理工作台设置登录密码")
+                    require(not self.server.auth.setup, "SETUP_REQUIRED", "请先在管理工作台完成首次登录")
                 if action == "program.request":
                     result = self.server.stations.request_program(p)
+                elif action == "program.decision":
+                    require(manager and isinstance(p.get("id"), str), "DENIED", "仅管理网页可核对授权结果")
+                    result = self.server.stations.program_bridge.decision(p["id"])
                 elif action == "program.request_connected":
                     result = self.server.stations.request_connected(p)
                 elif action == "program.targets":
@@ -507,10 +616,49 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.shutdown()
 
 
+# Configuration only. Never recurse through RKCTL_HOME, user-selected paths,
+# the artifact cache, or the job history used to reconcile previous writes.
+RESET_FILES = ("station.json", "connection.json", "sftp.json", "paired.json", "program-approvals.json",
+               "board.json", "web-devices.json", "key.pem", "server.pem", "web-password.hash", "web-github.json",
+               "web-port.json")
+
+
+def clear_configuration(state):
+    with tempfile.TemporaryDirectory(dir=state) as tmp:
+        moved = []
+        try:
+            for name in RESET_FILES:
+                path = state / name
+                if path.is_symlink() or path.is_file():
+                    moved.append((path, path.rename(Path(tmp) / name)))
+                elif path.exists():
+                    raise OSError("配置路径不是文件：" + name)
+        except OSError:
+            for path, saved in reversed(moved):
+                saved.rename(path)
+            raise
+
+
 def serve(state, port, bridge, browser, listen="127.0.0.1"):
-    with instance_lock(), contextlib.ExitStack() as stack:
+    with instance_lock():
+        while True:
+            local = _serve_once(state, port, bridge, browser, listen)
+            if not local.reset_requested:
+                return
+            # All old listeners, tunnels and grants have been closed. Keep
+            # the same port but never expose fresh enrollment on the LAN.
+            port, bridge, browser, listen = local.server_port, None, False, "127.0.0.1"
+            try:
+                clear_configuration(state)
+            except OSError as exc:
+                print("清除配置失败，请检查配置目录权限：", exc, flush=True)
+
+
+def _serve_once(state, port, bridge, browser, listen):
+    with contextlib.ExitStack() as stack:
         backend = Backend(state)
         local = stack.enter_context(Listener(backend, port, listen=listen))
+        local.reset_enabled = True
         local.bridge = bridge
         local.link = Link(backend)
         stack.callback(local.link.close)
@@ -520,13 +668,14 @@ def serve(state, port, bridge, browser, listen="127.0.0.1"):
             threading.Thread(target=remote.serve_forever, daemon=True).start()
             stack.callback(remote.shutdown)
         url = local.launch_url()
+        if local.auto_port:
+            atomic_json(state / "web-port.json", local.server_port)
         atomic_json(state / "local.json", {"port": local.server_port, "token": local.secret,
-                                            "private_ui": local.private_ui, "listen": listen})
+                                            "instance": local.instance, "private_ui": local.private_ui, "listen": listen})
         label = f"HTTPS {listen}:{local.server_port}" if local.lan_tls else "仅本机"
         print(f"BoardDuet · {url} · {label}" + (f" · 远程 TLS {bridge}" if bridge else ""), flush=True)
-        local.stations.restore()
-        if not bridge:
-            local.link.restore()
+        local.restore_pending = True
+        local.restore_connections()
         if browser:
             webbrowser.open(url)
         try:
@@ -537,7 +686,7 @@ def serve(state, port, bridge, browser, listen="127.0.0.1"):
             backend.stopping = True
             if bridge:
                 remote.shutdown()
-            while backend.active:
+            while backend.active or backend.loader.worker:
                 time.sleep(0.2)
             backend.prune_plans(clear=True)
             backend.close_console()
@@ -545,3 +694,4 @@ def serve(state, port, bridge, browser, listen="127.0.0.1"):
             (state / "local.json").unlink(missing_ok=True)
             if local.update_work:
                 (local.update_work / "go").touch()
+        return local

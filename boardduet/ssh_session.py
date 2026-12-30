@@ -110,7 +110,7 @@ class Folder:
             if not ready.get("ok"):
                 return {"code": ready.get("code", "PROJECT_OFFLINE")}
             self.children.append(proc)
-            return {"project": ready["result"]["id"]}
+            return {"project": ready["result"]["id"], "root": str(path)}
         finally:
             proc.stdout.close()
             if proc not in self.children:

@@ -275,7 +275,11 @@ class DirectSession:
         await asyncio.to_thread(web.approved)
         result = await self.command("attach", id=p["grant"], folder=str(path))
         await asyncio.to_thread(web.approved)
-        require(result["project"] in web.projects, "PROJECT_OFFLINE", "工程未成功接入")
+        with web.lock:
+            project = web.projects.get(result["project"])
+            require(project, "PROJECT_OFFLINE", "工程未成功接入")
+            # Keep the canonical checkout only on the authenticated desktop.
+            project.sim_folder = str(firmware.directory_path(result.pop("root"), remote=True))
         return result
 
     async def monitor(self):

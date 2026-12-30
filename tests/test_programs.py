@@ -15,16 +15,12 @@ from boardduet.backend import Backend
 from boardduet.core import Fault, atomic_json
 from rkctl_remote import Client, ProgramClient, ReplyError, program_socket
 from tests.fakes import FakeDeployment, FakeTools
-from tests.fixtures import SSHFixture, listener
+from tests.fixtures import SSHFixture, enroll, listener
 from tests.test_station_cli import cli
 
 
 def request(board, scope="read", *, uid=20001):
     return dict(board=board, user="builder" if uid == 20001 else "other", uid=uid, scope=scope, minutes=1440)
-
-
-def enroll(service):
-    service.auth.unlock("127.0.0.1", dict(setup=True, password="test-only", confirm="test-only"))
 
 
 class Grants(unittest.TestCase):

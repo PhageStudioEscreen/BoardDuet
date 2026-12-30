@@ -16,9 +16,8 @@ from unittest.mock import patch
 from boardduet.core import ROOT, Fault
 from rkctl_remote import Client, program_socket
 from tests.fakes import FakeDeployment, FakeFiles, FakeTools, fake_frame
-from tests.fixtures import SSHFixture
+from tests.fixtures import SSHFixture, enroll
 from tests.test_direct import DirectFixture
-from tests.test_programs import enroll
 from tests.test_workstation import request
 
 
@@ -122,7 +121,7 @@ class PgsCLI(SSHFixture):
                 await asyncio.sleep(.02)
             self.assertEqual((await web("pgs.deploy", **submit))["deployment"]["state"], "succeeded")
             self.assertEqual(len(device.applied), 1)
-        token = self.desktop.auth.unlock("127.0.0.1", dict(password="test-only"))
+        token = enroll(self.desktop)
         def decide(action, **data):
             reply = request(self.desktop.server_port, "program."+action, token, params=dict(board=self.alias, **data))
             self.assertTrue(reply["ok"], reply)
@@ -310,7 +309,7 @@ os.execl({str(self.cli.with_name("pgs-pkg"))!r},"pgs-pkg","--root",{str(board)!r
         self.assertEqual(plan["sha256"], digest)
         self.assertFalse((board/"userdata").exists())
         denied = (await self.run_device(grant, "deploy", *args, "--request-id", "agent-reject"))["deployment"]
-        token = self.desktop.auth.unlock("127.0.0.1", dict(password="test-only"))
+        token = enroll(self.desktop)
         def decide(row, allow):
             data = dict(board=self.alias, id=grant["id"], job=row["job_id"], request_id=row["request_id"],
                         token=row["plan"]["token"], accept=row["plan"]["risks"] if allow else [])

@@ -5,7 +5,7 @@
 #views button:hover{color:var(--green)}
 .stepButtons{display:flex;flex-direction:column;align-items:center;gap:10px}
 
-.home .wrap{max-width:1260px}
+.home .wrap{max-width:none}
 .home main.wrap{display:flex;flex-direction:column;gap:18px;height:auto;padding-block:clamp(18px,3vh,34px)}
 .home .workspace{grid-template-columns:minmax(0,1.8fr) minmax(325px,1fr);gap:18px}
 .home #channels,.home #timeline,.home #firmwareSide,.home #terminalPanel>.tabbar,.home #detect{display:none}
@@ -18,19 +18,37 @@
 #deviceHome.mirroring #deviceIntro{width:100%}
 #simOpen{margin-top:15px;color:#93edd6;gap:7px;padding:0;height:26px;font-size:13px}
 #simOpen:hover{background:none;text-decoration:underline}
-#simDialog{width:min(750px,96vw)}
-#simDialog .title{gap:12px}
-#simDialog .title .badge{margin-right:auto;color:#087765;background:#e0f8f2}
-#simDialog .actions,#simKeys{flex-wrap:wrap}
-#simDialog .row input{min-width:0;flex:1}
-#simDialog .stack{gap:10px}
-#simDialog .link{justify-self:start}
-#simDialog #simCanvas{aspect-ratio:536/240;background:#101d25;border-radius:9px;overflow:hidden;touch-action:none}
+#previewDock{min-width:0;margin:16px clamp(14px,2vw,28px) 16px 0}
+#previewDock #mirror{margin:0}
+#previewBar{margin-bottom:6px;gap:5px}
+#previewSwitch{display:flex;gap:3px;border:1px solid #43636c;background:#0a242e;border-radius:9px;padding:3px}
+#previewSwitch label{cursor:pointer;font-size:13px;font-weight:550;padding:5px 14px;border-radius:6px;color:#c5d9df;position:relative}
+#previewSwitch input{position:absolute;opacity:0;inset:0;width:100%;height:100%;margin:0;cursor:pointer}
+#previewSwitch label:has(:checked){color:#083e3b;background:#71e5cb}
+#previewSwitch label:focus-within{outline:2px solid #9bf5e4}
+#previewSound,#simPanel button:not(.primary),#screenChime{font-size:12px;height:30px;padding-inline:9px;background:#102b3580;color:#d7efef;border:1px solid #557681}
+#simPanel button:not(.primary):hover,#previewSound:hover,#screenChime:hover{background:#24535a}
+#previewSound[aria-pressed=true]{color:#84efd4;border-color:#448a81}
+#simPanel,#simPanel label{min-width:0;color:#e4f5f5}
+#simPanel .stack{gap:10px}
+#simPanel input,#simPanel select{min-width:0;width:100%;color:var(--ink)}
+#simPanel .link{justify-self:start}
+#simPanel label{align-items:stretch;flex-direction:column}
+#simPanel .simToolbar{min-height:38px}
+#simName{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#simIntro,#simState,#previewFeedback{color:#c2dce0;line-height:1.55;font-size:13px;overflow-wrap:anywhere}
+#simState,#previewFeedback{margin-top:8px}
+#previewFeedback{font-weight:600;color:#89ecd7;margin:8px 0}
+#simState.error{color:#ffc799}
+#simSetup{padding:14px 16px;border:1px solid #3b626a;background:#0c2631b3;border-radius:12px}
+#simStart{background:#68e2c4;color:#073d37;border:0}
+#simCanvas{width:100%;aspect-ratio:536/240;background:#040e13;border-radius:10px;overflow:hidden;touch-action:none;border:3px solid #06191c}
 #simCanvas canvas{outline:none;display:block}
-#simKeys{justify-content:center;gap:6px;margin-top:14px}
-#simKeys button{min-width:36px;padding-inline:10px}
-#simState{font-size:14px;line-height:1.65;padding:12px;background:#eff7f6;border-radius:8px;overflow-wrap:anywhere}
-#simState.error{background:#fff3e6;color:#874212}
+#simCanvas:focus-within{box-shadow:0 0 0 1.5px #6fe1c4}
+#simKeys{justify-content:center;flex-wrap:wrap;gap:6px;margin-top:10px}
+#simKeys button{min-width:34px}
+@media(max-width:780px){#previewDock{margin:6px 16px 14px}}
+@media(max-width:420px){#previewSwitch label{padding:5px 9px;font-size:12px}#previewDock{margin-inline:12px}}
 @media(max-width:380px){
  #simKeys{gap:4px}
  #simKeys button{min-width:30px;padding-inline:7px}
@@ -132,7 +150,10 @@
 #journey button:not(:last-child){flex:1;padding-right:0}
 #journey button:not(:last-child):after{content:"";height:1px;flex:1;background:#dce6e8;margin-inline:7px}
 #journey b{display:grid;place-items:center;width:25px;height:25px;border-radius:50%;background:#edf3f5;font-size:13px}
-#journey [aria-current=step],#journey button:hover{color:#007466;font-weight:650}
+#journey .done b{background:#dff6ef;color:#007466}
+#journey .done:not(:last-child):after{background:#92d5c5}
+#journey button:disabled{opacity:1;cursor:default}
+#journey [aria-current=step],#journey button:not(:disabled):hover{color:#007466;font-weight:650}
 #journey [aria-current=step] b{color:white;background:#007d6e;box-shadow:0 0 0 4px #e5f6f1}
 #pgsRoute[data-tone=ok] #pgsOpen,#pgsReport[data-tone=ok]{color:#086958;background:#ebf9f5;border-color:#bee9dd}
 #pgsRoute[data-tone=warn] #pgsOpen,#pgsReport[data-tone=warn]{color:#88490c;background:#fff7e8;border-color:#eed6ac}
@@ -150,13 +171,7 @@
 #pgsOptions,#healthDialog .actions,#pgsDialog .actions{flex-wrap:wrap}
 #pgsOptions button{font-size:12px}
 #pgsText{width:100%;padding:10px;border:1px solid var(--edge);border-radius:8px;font:inherit}
-#screenPanel{display:grid;gap:10px;grid-template-columns:minmax(0,1fr);border-top:1px solid var(--edge);padding-top:15px;scroll-margin:68px}
-#screenPanel .row,.screenReview .row{flex-wrap:wrap}
-.screenReview .row{justify-content:flex-end}
-#screenPanel button{font-size:12px;padding-inline:10px}
-#screenStart{color:var(--green);border-color:#acdcd1;background:#effaf7}
-#screenImage{width:100%;height:auto;display:block;border-radius:8px;background:#102636;scroll-margin:76px}
-#screenStatus:not(.error){color:#50697a}
+.screenReview .row{flex-wrap:wrap;justify-content:flex-end}
 #deployPanel{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;border-top:1px solid var(--edge);padding-top:14px}
 #deployPanel button{font-size:12px;flex:none}
 #deployPanel .deployChoice select{flex:1;min-width:0}
@@ -191,6 +206,10 @@
 .home #agentState{font-size:12px}
 .home .agentBar:has(#assistConnect:disabled) #assistConnect{display:none}
 .home #health{border:0;color:#516b77;padding:0 4px}
+#workspaceSwitch{margin:14px 22px 0;padding:0 14px;min-height:40px;flex:none;border-color:#cce8e2;color:#056b5e;background:#eff9f6;justify-content:flex-start}
+#workspaceSummary{overflow:hidden;text-overflow:ellipsis;min-width:0}
+#switchLabel{font-weight:500;font-size:12px;flex:none}
+@media(max-width:640px){#workspaceSwitch{margin:12px 12px 0;gap:6px;padding-inline:10px}}
 .home .assistFoot{padding:13px 24px}
 .home #agentFeed{flex:1 1 auto;max-height:clamp(275px,45vh,560px);padding:18px 24px}
 .home .assistFoot p{margin-right:auto}
@@ -333,4 +352,121 @@
  #homeStep .stepButtons{gap:12px}
  #homeStep #stepAction{min-width:92px;padding:0 12px}
  .home .agentBar,.home .assistFoot,#homeGoals,.home #agentFeed{padding-inline:13px}
+}
+
+/* A single tree moves into the picker on small screens and in the composer. */
+#appRail{display:flex;flex-direction:column;min-width:0;min-height:0;padding:18px 14px;gap:14px;overflow:hidden}
+.treeHeading{padding-inline:5px}
+.treeHeading h2{font-size:16px}
+#treeNew{background:#effaf7;color:#086c60;border:1px solid #abdcd2;flex:none;height:38px}
+#appTree{overflow:auto;overscroll-behavior:contain;min-height:0;flex:1;scrollbar-width:thin}
+#homeGoals>h2{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#treeRoot:focus-visible{outline:none}
+#treeRoot:focus-visible #treeRootRow{outline:2px solid #62b8ad;outline-offset:-2px;border-radius:7px}
+#treeRootRow{font-size:13px;cursor:pointer;gap:7px;padding:8px 5px}
+#treeRootRow span{display:flex}
+#treeRootRow svg,#appNodes svg{width:16px;height:16px;color:#617e87}
+#treeRoot[aria-expanded=false] #treeRootRow span:first-child{transform:rotate(-90deg)}
+#appCount{color:var(--dim);padding:1px 7px;border-radius:5px;background:#eef3f5}
+#appNodes{border-left:1px solid #d9e6e8;margin:2px 0 0 13px;padding-left:10px;display:grid;gap:3px;grid-template-columns:minmax(0,1fr)}
+#appNodes>button{height:39px;border:0;position:relative;justify-content:flex-start;gap:9px;padding-inline:10px;background:transparent;color:#354f5c}
+#appNodes>button:before{content:"";position:absolute;width:10px;left:-10px;top:50%;border-top:1px solid #d9e6e8}
+#appNodes>button span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+#appNodes>button svg:last-child{margin-left:auto;transform:rotate(-90deg);color:#81969c}
+#appNodes>button[aria-expanded=true] svg:last-child{transform:none}
+#appNodes>button:hover{background:#f4f8f9}
+#appNodes>button[aria-selected=true]{color:#006e60;background:#def5ef;font-weight:650}
+#appNodes>button[aria-selected=true] svg{color:currentColor}
+#appNodes [aria-selected=true] svg:first-child{fill:#b6e8dd}
+#appNodes>button[aria-expanded=true]{border-radius:8px 8px 0 0}
+#treeDetails{display:grid;gap:7px;margin:-3px 0 6px;border:1px solid #cae7e1;border-top:0;border-radius:0 0 8px 8px;background:#f5fbfa;padding:8px}
+#treeDetails table{width:100%;table-layout:fixed;border-collapse:collapse;line-height:1.5;font-size:12px}
+#treeDetails th,#treeDetails td{padding:4px 1px;text-align:left;vertical-align:top}
+#treeDetails th{font-weight:400;width:56px;color:#56717b}
+#treeDetails td{font-weight:550;text-align:right;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+#treeInstalled[data-different=true]{color:#99550b}
+#treeDetails button{height:33px;padding:0 4px;font-size:12px;border-color:#d3e3e4;gap:6px}
+#treeDetails button svg{color:currentColor;width:15px;height:15px}
+#treeDetails #treeSim{color:#066e61;border-color:#a8d9cf}
+#treeFeedback{color:#516e76;font-size:12px;line-height:1.55;margin:1px;overflow-wrap:anywhere}
+#treeFeedback.error{color:#a34629}
+#treeStatus{font-size:13px;line-height:1.65;padding:8px;overflow-wrap:anywhere}
+#treeContinue{flex:none;height:40px}
+#appPicker{width:min(380px,94vw)}
+#appPicker #appRail{max-height:74dvh;border:0;box-shadow:none;padding-top:10px}
+#appPicker #appTree{flex:auto}
+#appPicker .treeHeading h2{display:none}
+#appPicker .treeHeading{position:absolute;right:56px;top:16px;z-index:2}
+@media(min-width:1150px){
+ .home main:has(> #appRail:not([hidden])){display:grid;grid-template-columns:clamp(218px,16vw,320px) minmax(0,1fr)}
+ .home main:has(> #appRail:not([hidden]))>:not(#appRail){grid-column:2}
+ #appRail{grid-column:1;grid-row:1/-1}
+}
+@media(min-width:926px) and (min-height:630px){
+ .home main.wrap{--space:clamp(10px,1.35dvh,22px);height:calc(100dvh - 65px);padding-block:var(--space);gap:var(--space);display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1.13fr) auto minmax(0,1fr)}
+ .home main.wrap:has(#shareNotice:not([hidden])){grid-template-rows:minmax(0,1.13fr) auto auto minmax(0,1fr)}
+ .home main.wrap:has(> #appRail:not([hidden])){grid-template-columns:clamp(218px,16vw,320px) minmax(0,1fr)}
+ .home main.wrap:has(#pgsRoute[hidden]):not(:has(#shareNotice:not([hidden]))){grid-template-rows:minmax(0,1.13fr) minmax(0,1fr)}
+ .home main.wrap>.workspace{min-height:0;gap:var(--space);grid-template-rows:minmax(0,1fr)}
+ #deviceHome{container-type:size;display:grid;align-items:center;min-height:0}
+ #deviceHome.mirroring{grid-template-columns:minmax(0,38fr) minmax(0,62fr);gap:0}
+ #deviceHome:not(.mirroring) #deviceIntro{width:52%}
+ #deviceIntro{max-height:100cqh;min-height:0;overflow:auto;scrollbar-width:thin;padding:clamp(16px,2vw,44px)}
+ #previewDock{width:min(calc(100% - 26px),max(280px,calc((100cqh - 154px)*2.2333)));justify-self:center;margin:0;max-height:100cqh;overflow:auto;scrollbar-width:thin}
+ #previewDock:has(#simPanel:not([hidden])){width:min(calc(100% - 26px),max(275px,calc((100cqh - 178px)*2.2333)))}
+ #previewDock:has(#simSetup:not([hidden])):not(:has(#simPanel[hidden])){width:min(96%,620px)}
+ #previewDock:has(#previewFeedback:not([hidden])){width:min(calc(100% - 26px),max(270px,calc((100cqh - 192px)*2.2333)))}
+ #previewDock .mirrorGlass{margin-inline:4px}
+ #previewDock #simCanvas{width:calc(100% - 6px);margin-inline:3px}
+ #overview{min-height:0;gap:var(--space);overflow:auto;overscroll-behavior:contain}
+ #overview .panel:first-child{min-height:90px;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+ #overview .panel:first-child>*{flex-shrink:0}
+ #overview .panel:first-child>.homeHeading{position:sticky;top:-2px;background:white;padding-bottom:6px;z-index:1}
+ #moreTools{flex:none}
+ #overview .panel{padding:14px 20px}
+ .home #assist{overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+ .home #assist>.agentBar,.home #assist>.assistFoot{flex:none;padding-block:12px}
+ .home #agentFeed{max-height:none;min-height:84px;overscroll-behavior:contain}
+ .home #homeGoals{padding-block:14px;align-content:center;flex:1 0 auto}
+ #pgsRoute{padding-block:8px}
+ .home #taskSummary{flex:1 0 auto}
+ #homeStep #stepTitle{font-size:clamp(21px,2.05vw,38px)}
+ #homeStep #stepHint{font-size:clamp(13px,.86vw,17px)}
+}
+@media(min-width:926px) and (min-height:630px) and (max-height:940px){
+ .home main.wrap{grid-template-rows:minmax(0,1.08fr) auto minmax(0,1fr)}
+ #deviceIntro{padding:14px 20px}
+ #homeStep #assistStart{margin-top:8px}
+ #homeStep #stepHint{line-height:1.5;margin-top:4px}
+ #homeStep #stepTitle{font-size:23px}
+ #homeStep .stepButtons{margin-top:12px;gap:10px}
+ #previewDock{width:min(calc(100% - 26px),max(275px,calc((100cqh - 132px)*2.2333)))}
+ #previewBar{margin-bottom:2px}
+ #previewSwitch label{padding-block:3px}
+ .home .mirrorBar{min-height:31px}
+ #previewDock:has(#simPanel:not([hidden])){width:min(calc(100% - 26px),max(270px,calc((100cqh - 132px)*2.2333)))}
+ #simKeys{margin-top:4px}
+ #simPanel .simToolbar{min-height:33px}
+ #simState{font-size:12px;margin:4px 0}
+ .home #assist>.agentBar,.home #assist>.assistFoot{padding:8px 16px}
+ .home #homeGoals{padding:9px 16px}
+ #homeGoals>p{display:none}
+ .goalChoices{margin-top:8px;gap:8px}
+ .goalChoices button{padding:9px;display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;column-gap:9px}
+ .goalChoices .sym{width:27px;height:27px;grid-row:span 2}
+ .goalChoices b{margin:0;font-size:13px}
+ .goalChoices small{font-size:11px}
+ #overview .panel{padding:10px 16px}
+ #appProgress,#taskSummary{margin-top:6px;padding:10px 12px}
+ #pgsRoute{padding:5px 12px}
+ #journey button{font-size:13px;padding-inline:6px}
+ .shortcuts button{height:48px;gap:2px}
+ #workspaceSwitch{margin-top:6px;min-height:32px}
+}
+@media(min-width:1150px) and (max-height:629px){
+ .home main:has(> #appRail:not([hidden])){grid-template-rows:auto auto auto}
+ #appRail{max-height:calc(100dvh - 85px);position:sticky;top:10px}
+}
+@media(max-width:925px){
+ #overview .panel:first-child{max-height:60dvh;overflow:auto}
 }

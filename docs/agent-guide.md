@@ -1,8 +1,16 @@
 # BoardDuet · Agent 命令手册
 
+先看本次说明的任务。接入只负责连接，排查只读，只有明确的开发需求才进入模拟、实机与验收流程。命令示例不是待执行清单。
+
+## 应用开发任务
+
+以说明中的 `apps/<id>/` 为临时工作区。已有应用就地修改；新建时按用途生成中英文名称和唯一英文目录名，用实际目录名替换所有 `APP_ID`。按说明中的 GitHub 用户名填写新应用作者，保留已有应用的作者。再按工程的 `docs/new-app.md` 复制模板。只在 `apps/<id>/docs/` 维护 `GOAL.md`、`TODO.md` 和 `DONE.md`，不在项目根或应用根另建副本。母版是 `apps/icon.png`，目标是 `apps/<id>/base/icon.png`，大小写不可混用。
+
+完全接管时优先完成开发。需要占用屏幕或模拟器时，可直接退出前台游戏、结束旧模拟，继续构建、安装目标应用和测试。不等待用户手动退出，也不逐步询问。仅在关键开发取舍时提问。其他授权仍按实际权限执行，不把模拟成功当作实机验收。
+
 ## 直连编译机
 
-若用户从「复制给 Copilot」提供了临时入口，请在 VS Code 的远程终端、指定 Linux 账户和可信 EScreen 工程根目录使用它。**直接使用复制的完整命令**，无需安装 Copilot CLI、Linux 工作台、持久客户端或执行下方独立配对。以下 `ENTRY` 表示用户提供的本次 `run.py` 绝对路径，不搜索其他会话目录。
+若用户提供了本次临时入口，请在 VS Code 的远程终端、指定 Linux 账户和可信 EScreen 工程根目录使用它。**直接使用复制的完整命令**，无需安装 Copilot CLI、Linux 工作台、持久客户端或执行下方独立配对。以下 `ENTRY` 表示本次入口的绝对路径（`$BD_DIR/run.py`），不搜索其他会话目录。
 
 ```sh
 python3 -I -B "$ENTRY" hardware doctor --json
@@ -15,12 +23,24 @@ python3 -I -B "$ENTRY" device status --json
 
 ### 模拟与开发打包
 
-模拟预览由接板人从首页选择可信工程与应用，不需要打开 5900、6080 或再启动一套 VNC。不要把模拟结果写成实机验收。
+在直连 SSH 或本机独立开发账户下，先核对 `doctor` 包含 `preview.set`，授权为 `ask` 或 `full`，项目已在当前工作台接入。使用用户复制的当前项目编号，**分阶段**执行，不能一次全部发送。命令中的 APP 是应用 ID，不是路径。只有一个已接入项目时可省略 `--project`。本机独立账户使用 `rkctl-remote --program "$HANDLE" --board="$BOARD" --session=pgs` 替代下例的 `python3 -I -B "$ENTRY" hardware`。
+
+```sh
+# 模拟阶段：重新发起可显示修复后的版本。
+python3 -I -B "$ENTRY" hardware preview simulator "$APP" --project "$PROJECT" --json
+# 模拟测试通过后、实机安装前。
+python3 -I -B "$ENTRY" hardware preview live --project "$PROJECT" --json
+# 实机测试通过后，先发具体步骤，再邀请用户验收。
+python3 -I -B "$ENTRY" hardware notify --text "$CHECK_STEPS" --json
+python3 -I -B "$ENTRY" hardware preview ready --project "$PROJECT" --json
+```
+
+`queued` 是接收请求，不是测试通过。保持本机首页打开，通过 `hardware doctor --json` 的 `result.program.preview` 核对请求编号及显示状态。关闭模拟会清理本次进程。不要另开 VNC 端口、传路径、从普通图文解析指令，或把模拟画面当作实机证据。验收提示音由工作台按授权和静音状态处理，不改设备音量。
 
 用户明确要求打包时，核对工程支持 `dev-package`（PGS CLI 0.5.0）且本次 `doctor` 返回 `build.progress`。例如在工程根目录使用：
 
 ```sh
-python3 -I -B "$ENTRY" build focus --out ./out-focus-01
+python3 -I -B "$ENTRY" build pomodoro --out ./out-pomodoro-01
 ```
 
 入口调用工程的打包工具，只上报当前应用和编译状态；输出目录须为空或不存在。首次使用会在 Linux 开发账户创建该应用的私有签名，**不自动改变键盘信任**。独立核对公钥指纹后再处理首次信任。暂存、安装、启动、截图、回滚各有独立操作和回执。断线后核对原输出及原请求号，不推断失败或重发。
@@ -72,7 +92,7 @@ ESCREEN 1.91‘ 已连接到键盘，**不要要求用户单独接屏幕**。在
 
 ## 独立程序授权
 
-开发版使用同一个单文件客户端，不重配、不覆盖既有客户端。**程序账户不运行管理命令。** Linux 编译端已运行可信工作台，程序使用不同的非特权系统账户；先按[安全说明](https://github.com/PhageStudioEscreen/BoardDuet/blob/main/SECURITY.md#实板与-agent)隔离管理凭据、可执行文件和直接设备访问。两端先设置好管理密码。Linux 本机接板可直接选 `local`；Windows 接板时，先在 Windows 管理网页选择「连接管理 → 本机程序授权 → 开启受限通道」，无需再登录 SSH 或选择高权限共享。只有 SFTP 时无法接入设备。
+开发版使用同一个单文件客户端，不重配、不覆盖既有客户端。**程序账户不运行管理命令。** Linux 编译端已运行可信工作台，程序使用不同的非特权系统账户；先按[安全说明](https://github.com/PhageStudioEscreen/BoardDuet/blob/main/SECURITY.md#实板与-agent)隔离管理凭据、可执行文件和直接设备访问。两端先完成工作台首次登录。Linux 本机接板可直接选 `local`；Windows 接板时，先在 Windows 管理网页选择「连接管理 → 本机程序授权 → 开启受限通道」，无需再登录 SSH 或选择高权限共享。只有 SFTP 时无法接入设备。
 
 1. **管理者**可在[接板端网页](https://github.com/PhageStudioEscreen/BoardDuet/blob/main/docs/user-guide.md#本机程序授权)选已连接的 Linux 编译电脑、填独立账户并申请。也可在 Linux 工作台执行以下管理命令。替换示例账户和别名，跨机时把 `local` 换成 `program targets` 的完整目标 ID。优先使用 `program-…`，这种仅限程序的目标不会出现在 `station list` 或普通设备选择器里。新申请默认 `full`、永久。`--minutes` 取 `0`（永久）、`1440`、`10080`、`43200` 或 `525600`（1、7、30、365 天）。限时从申请时算起。下面的示例显式限定为只读；使用 `--scope ask` 可逐次确认。
 
@@ -115,7 +135,7 @@ ESCREEN 1.91‘ 已连接到键盘，**不要要求用户单独接屏幕**。在
 
 开发版的业务入口在 **EScreen 工程**，不是 BoardDuet 安装目录。Linux 下使用 `tools/escreen`；已经加载该工程的 `env.sh` 时，也可以写作 `pgs device …`。不要求编译端本机连接 USB，不手工转发 ADB 端口。单文件客户端从 PATH 或默认安装位置查找；使用独立下载的新版时，把 `PGS_RKCTL_REMOTE` 设为该可信 Python 文件的绝对路径。
 
-以下变量来自接板端「复制给 AI」或创建授权的管理者。**STATION 是 Linux 编译端看到的站点**，同机为 `local`，Windows 接板且只开受限通道时为完整的 `program-…`。它也可从已授权的 `rkctl-remote --program "$HANDLE" --board "$BOARD" doctor --json` 响应顶层 `station` 核对。不要给单文件客户端传 `--station`。
+以下变量来自接板端的接入或检查说明，或创建授权的管理者。**STATION 是 Linux 编译端看到的站点**，同机为 `local`，Windows 接板且只开受限通道时为完整的 `program-…`。它也可从已授权的 `rkctl-remote --program "$HANDLE" --board "$BOARD" doctor --json` 响应顶层 `station` 核对。不要给单文件客户端传 `--station`。
 
 ```bash
 tools/escreen capabilities --json
@@ -145,7 +165,7 @@ rkctl-remote web serve --program "$HANDLE" --board="$BOARD" --project EScreen
 
 ### 单应用部署
 
-开发版需两端工作台、`rkctl-remote capabilities --json` 的 `deploy=1`、编译端 PGS CLI 0.3.0 的部署命令及板端支持 `pgs-pkg deploy` 的固件。旧固件不会自动更新；启动还依赖配套键盘桌面，不能直接从 ADB 启动应用进程。
+开发版需两端工作台、`rkctl-remote capabilities --json` 的 `deploy=1`、编译端 PGS CLI 0.3.0 的部署命令及板端支持 `pgs-pkg deploy` 的固件。旧固件不会自动更新。配套设备端可通过同一笔 `launch:<id>` 自动切换，预检中的 `switch_app` 表示执行时会退出当前应用，未保存进度可能丢失。不要另外发按键、终止进程或直接从 ADB 运行应用。
 
 安装时先用 `full`、`ask` 或 `files` 入口及独立核对的公钥，在工程中执行下面的暂存命令。为每一步生成独立请求号。若设备没有精确版本的运行库，也没有匹配的本地缓存，按[逐次文件传输](#逐次文件传输)另行发送配套的 `.pgslib` 至同一交换目录，保留签名清单指定的文件名。
 
@@ -171,7 +191,7 @@ tools/escreen device deploy-receipt "${TARGET[@]}" --request-id "$REQUEST_ID" --
 
 复用 `full` / `ask`，也可单独申请 `--scope screen`。`full` 直接取图，其他两种逐张审批。仅有只读或文件授权不能截图。核对单文件客户端 `capabilities --json` 返回 `screen=1`、EScreen 工程的 `tools/escreen capabilities --json` 包含 `device screenshot`、本次 `device status` 的 `can_request_screen=true`。
 
-- **仅网页查看**：照上节保持 `web serve` 运行即可。请用户在「编译与设备」中点「立即截图」或「申请一次截图」，不要另外向 Agent 索取画面。
+- **仅网页查看**：在首页实时画面上方点「截屏」即可本地下载，不另发 Agent 请求。
 - **用户明确要交给 Agent**：在可信工程根目录，沿用上文的 `TARGET`，每次生成新请求号及新文件名。逐次核对时请接板人确认「编译端程序 / Agent」及请求号。
 
 ```bash

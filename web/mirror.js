@@ -2,7 +2,7 @@
 
 // Local, authenticated device view. Never share frames with a project or Agent.
 window.screenMirror=(()=>{
-  const host=$("deviceHome"), panel=$("mirror"), canvas=$("mirrorFrame"), dialog=$("mirrorDialog");
+  const panel=$("mirror"), canvas=$("mirrorFrame"), dialog=$("mirrorDialog");
   const pause=$("mirrorPause"), expand=$("mirrorExpand");
   const message=$("mirrorMessage"), status=$("mirrorStatus");
   // Keep these references when the panel is adopted by the pop-out document.
@@ -55,7 +55,7 @@ window.screenMirror=(()=>{
   const ctx=canvas.getContext("2d",{alpha:false}), image=ctx.createImageData(536,240);
   const pixels=image.data, keys=["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Enter","Escape","Backspace"];
   let socket=null, paused=false, controlling=false, flags=0, painted=false, retry=0;
-  let lastFrame=0, queue=[], frozenBinding=null;
+  let lastFrame=0, queue=[], frozenBinding=null, foreground=null;
   let gesture=null, child=null, waiting=0, clearFrame=0;
   const errors={
     PREVIEW_BUSY:"另一窗口正在预览", FRAME_MODE:"屏幕型号或格式不匹配",
@@ -65,20 +65,20 @@ window.screenMirror=(()=>{
     TOOL_UNAVAILABLE:"未找到 ADB 工具", ADB_UNAUTHORIZED:"请先确认 USB 调试授权"
   };
   function allowed(){
-    return homeView.active&&!$("simDialog").open&&state.mirror&&cfg.adb&&!guest&&!station&&!stopped&&!changing&&!lost&&code&&
+    return homeView.active&&!window.simulator?.active&&state.mirror&&cfg.adb&&!guest&&!station&&!stopped&&!changing&&!lost&&code&&
       !state.active&&!$("login").open&&$("online").classList.contains("on");
   }
   function eligible(){return allowed()&&!(child||window).document.hidden;}
   function visible(show){
     panel.hidden=!show;
-    $("keyboardArt").hidden=show;
-    host.classList.toggle("mirroring",show);
+    window.simulator?.layout(show);
   }
   function button(el,id,label){
     el.replaceChildren(icon(id));
     el.title=label;el.setAttribute("aria-label",label);
   }
   function showApp(app){
+    foreground=app?.id?app:null;
     appName.title=appName.textContent=app?.name||"实机屏幕";
     version.hidden=!app?.version;
     version.textContent=app?.version?"v"+app.version:"";
@@ -143,7 +143,7 @@ window.screenMirror=(()=>{
   }
   function restore(){
     controls(false);
-    host.append(panel);
+    $("previewDock").append(panel);
     button(expand,"expand","放大预览");
   }
   function stop(){
@@ -274,6 +274,14 @@ window.screenMirror=(()=>{
   }
   function render(check){
     if(!allowed()){stop();return;}
+    if(state.loader?.busy){
+      clearTimeout(retry);retry=0;
+      if(!paused){
+        if(socket)disconnect("");
+        waitForScreen(128);
+      }
+      return;
+    }
     const binding=socket?.binding||frozenBinding;
     if(binding&&binding!==JSON.stringify([cfg.board,cfg.adb]))stop();
     if((child||window).document.hidden){
@@ -314,7 +322,7 @@ window.screenMirror=(()=>{
     if(options.open)options.close();
     $("mirrorReturn").hidden=true;
     child=null;controls(false);
-    host.append(panel);expand.hidden=false;
+    $("previewDock").append(panel);expand.hidden=false;
     button(more,"monitor","独立窗口");
     $("mirrorNotice").hidden=true;
     if(!popup.closed)popup.close();
@@ -394,5 +402,6 @@ window.screenMirror=(()=>{
   window.addEventListener("blur",()=>controls(false));
   window.addEventListener("pagehide",stop);
   document.addEventListener("visibilitychange",()=>{if(!child)render(diagnostics.connection());});
-  return {render,stop};
+  return {render,stop,get receiving(){return !paused&&panel.classList.contains("receiving");},
+    get foreground(){return this.receiving&&painted?foreground:null;}};
 })();

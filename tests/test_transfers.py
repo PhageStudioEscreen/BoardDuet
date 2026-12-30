@@ -18,8 +18,8 @@ from boardduet.backend import Backend
 from boardduet.core import ROOT, Fault, atomic_json
 from boardduet.storage import CHUNK
 from tests.fakes import FakeFiles, FakeTools
-from tests.fixtures import listener
-from tests.test_programs import enroll, request
+from tests.fixtures import enroll, listener
+from tests.test_programs import request
 from tests.test_station_cli import cli
 
 

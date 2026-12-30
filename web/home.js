@@ -8,7 +8,7 @@ const homeView=(()=>{
 
   function layout(home){
     active=home;
-    if(!home)window.screenMirror?.stop();
+    if(!home){window.simulator?.close();window.screenMirror?.stop();}
     document.body.classList.toggle("home",home);
     $("homeTab").setAttribute("aria-pressed",String(home));
     $("proTab").setAttribute("aria-pressed",String(!home));
@@ -67,7 +67,7 @@ const homeView=(()=>{
   $("localReviews").onclick=()=>chooseStation("");
 
   const steps=Array.from($("journey").children);
-  steps.forEach((button,i)=>button.onclick=()=>guide.open(i===0?0:i+1));
+  steps.forEach((button,i)=>button.onclick=()=>setupFlow.open(i));
   function plan(check){
     const review=()=>programAccess.open();
     const jobs=()=>firmwarePanel.showJobs();
@@ -76,8 +76,12 @@ const homeView=(()=>{
       return setup(state.active?"正在更新设备":"先核实上次更新","请保持供电，核对原任务的执行情况。不要重启或重复提交。","查看任务记录",jobs,3);
     }
     if(state.pending.length)return setup("有固件方案等你确认","请核对目标设备和要写入的分区，确认后才会开始烧录。","核对方案",jobs,3);
-    if(!station&&state.home_programs)return setup("需要你确认一项操作","先查看申请账户和操作内容。只有确认是你刚发起的请求，才允许它继续。","查看申请",review,1);
+    const flow=setupFlow.home(check);
+    if(!station&&state.home_programs&&!setupFlow.pending())return setup("需要你确认一项操作","先查看申请账户和操作内容。只有确认是你刚发起的请求，才允许它继续。","查看申请",review,1);
+    const simulation=window.simulator?.summary();
+    if(simulation)return simulation;
     if(check.kind!=="ready"){
+      if(flow)return flow;
       if(["error","partial","download","candidate","multiple","mismatch"].includes(check.kind))
         return setup(check.title,check.hint,check.candidates.length?"核对设备":"查看检测结果",()=>guide.open(1));
       return setup(check.title,check.hint,check.kind==="start"?"检测屏幕":"重新检测",()=>$("detect").click());
@@ -85,24 +89,23 @@ const homeView=(()=>{
     if(station)return setup("已检测到远程屏幕","你在查看另一台电脑的设备。开发前请核对项目和接键盘的电脑。","核对开发设置",()=>$("pgsOpen").click(),1);
     const progress=application();
     if(progress)return setup(progress.title,progress.hint,progress.label,progress.action,3);
+    if(flow)return flow;
     return compilerPanel.next?.()||setup("已检测到绑定的屏幕","现在可以查看实机画面。开发应用请连接开发电脑。","开发设置",()=>$("pgsOpen").click(),1);
   }
   function advance(check){
     if(!active||!$("online").classList.contains("on"))return;
-    const {title,hint,label,action,stage}=plan(check);
+    const {title,hint,label,action}=plan(check);
+    const current=setupFlow.progress(check);
     const help=$("helpVia");
     help.hidden=!!state.active;
-    help.textContent=stage?"查看这一步":"如何打开 USB HUB？";
-    help.onclick=()=>guide.open(stage?stage+1:0);
+    help.textContent=current===4?"如何验收？":current?"查看连接步骤":"如何打开 USB HUB？";
+    help.onclick=()=>guide.open(current===4?6:0);
     $("stepTitle").textContent=title;
     $("stepHint").textContent=hint;
     $("stepAction").textContent=scanning?"正在检测…":label;
     $("stepAction").disabled=scanning;
     $("stepAction").onclick=action;
-    steps.forEach((button,index)=>{
-      button.setAttribute("aria-current",index===stage?"step":"false");
-      button.querySelector("b").textContent=index===0&&check.kind==="ready"?"✓":String(index+1);
-    });
+    setupFlow.paintSteps($("journey"),current);
   }
   function application(){
     if(station)return null;
@@ -129,12 +132,12 @@ const homeView=(()=>{
     }
     if(!job)return null;
     if(job.state==="succeeded"&&job.verified==="running")return show("已收到启动回执","请看键盘的实际画面，试试按键和操作。应用启动不代表效果一定正确。",3,false,"反馈实际效果",()=>diagnostics.handoff("revise"));
-    if(job.state==="succeeded")return show("已核对安装版本","还没有验证启动。回到键盘桌面，打开这个应用，再对照预期效果。",3,false,"查看应用",()=>$("pgsOpen").click());
+    if(job.state==="succeeded")return show("已核对安装版本","还没有验证启动。在应用工作区点「在实机上启动」，再对照预期效果。",3,false,"查看应用",()=>$("pgsOpen").click());
     return show("应用操作未完成","查看这次的回执和处理建议。不要直接刷整机。",2,true);
   }
   function renderProgress(){
     const progress=application();
-    const rows=state.app_receipts||[], history=$("appReceipts");
+    const rows=(state.app_receipts||[]).slice(0,100), history=$("appReceipts");
     $("appHistory").hidden=!rows.length;
     const signature=JSON.stringify(rows);
     if(history.dataset.items!==signature){
@@ -239,6 +242,7 @@ const homeView=(()=>{
     task("idle",diagnostics.jobLabels[recent.state]||"任务状态待核实","请到任务记录核实执行情况。","查看任务");
   }
   function offline(){
+    window.simulator?.close();
     window.screenMirror?.stop();
     if(!active||lost)return;
     $("stepTitle").textContent="暂时无法连接工作台";

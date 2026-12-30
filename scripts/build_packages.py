@@ -9,16 +9,17 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from boardduet.core import ROOT, TOOL_DIRS, USB_SUPPORT
+from boardduet.pairing import client_program
 from boardduet.updates import VERSION
 from boardduet.web_assets import WEB_FILES
 
 OUT = ROOT / "dist" / "release"
 COMMON = """
 boardduet/__init__.py boardduet/__main__.py boardduet/backend.py boardduet/core.py
-boardduet/events.py boardduet/serial_port.py boardduet/storage.py boardduet/server.py
+boardduet/events.py boardduet/serial_port.py boardduet/storage.py boardduet/server.py boardduet/loader.py
 boardduet/programs.py boardduet/program_memory.py boardduet/program_bridge.py boardduet/pgs.py boardduet/adb_files.py boardduet/transfers.py
 boardduet/screen.py boardduet/drm_reader.py boardduet/deployment.py boardduet/access.py
-boardduet/direct.py boardduet/ssh_session.py
+boardduet/direct.py boardduet/ssh_session.py boardduet/github_login.py
 boardduet/mirror.py boardduet/mirror_device.py boardduet/simulator.py boardduet/sim_session.py
 boardduet/agent_link.py boardduet/pairing.py boardduet/stations.py boardduet/web_assets.py boardduet/web_auth.py
 boardduet/updates.py boardduet/updater.py boardduet/adb_console.py boardduet/firmware.py boardduet/notices.py VERSION
@@ -203,7 +204,7 @@ def build(folder):
         if system == LINUX and shutil.which("dpkg-deb"):
             packages.append(debian_package(system, archive))
     with ZipFile(OUT / "rkctl-remote.zip", "w", ZIP_DEFLATED) as z:
-        executable(z, "rkctl-remote", (ROOT / "rkctl_remote.py").read_bytes().replace(b"\r\n", b"\n"))
+        executable(z, "rkctl-remote", client_program())
         z.write(ROOT / "docs/agent-guide.md", "AGENT_GUIDE.md")
         z.write(ROOT / "integrations/skills/boardduet/SKILL.md", "boardduet/SKILL.md")
         z.write(ROOT / "LICENSE", "LICENSE")

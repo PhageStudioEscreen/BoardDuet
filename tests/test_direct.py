@@ -9,8 +9,7 @@ from unittest.mock import patch
 from boardduet.core import Fault
 from rkctl_remote import ProgramClient, ReplyError, program_socket
 from tests.fakes import FakeDeployment, FakeFiles, FakeTools, fake_frame, project_fixture
-from tests.fixtures import SSHFixture, listener
-from tests.test_programs import enroll
+from tests.fixtures import SSHFixture, enroll, listener
 
 
 @unittest.skipUnless(sys.platform == "linux" and os.geteuid() != 0, "Linux non-root SSH login")
@@ -60,6 +59,50 @@ class DirectFixture(SSHFixture):
 
 
 class SingleDesktop(DirectFixture):
+    async def test_preview_control_matches_grant_and_never_accepts_remote_paths(self):
+        from boardduet.simulator import attached, feedback
+        project_fixture(self.home)
+        for scope in ("read", "ask", "full"):
+            row = await self.grant(scope)
+            args = dict(grant=row["id"], target=row["target"])
+            pid = (await self.web("attach", **args, folder=str(self.home)))["project"]
+            client = ProgramClient(row["handle"], row["board"])
+            def send(**fields):
+                return client.call("preview.set", **dict(dict(mode="simulator", app="demo", project=pid), **fields))
+            with self.assertRaises(ReplyError):
+                await asyncio.to_thread(send, app="../demo")
+            with self.assertRaises(ReplyError):
+                await asyncio.to_thread(send, project="0"*24)
+            with self.assertRaises(ReplyError):
+                await asyncio.to_thread(send, folder="/tmp")
+            if scope == "read":
+                with self.assertRaises(ReplyError):
+                    await asyncio.to_thread(send)
+                self.manage("revoke", row)
+                continue
+            _, project = await asyncio.to_thread(attached, self.desktop, self.link.direct, row["id"], pid)
+            self.assertEqual(project.sim_folder, str(self.home))
+            event = (await asyncio.to_thread(send))["result"]
+            report = dict(board=row["board"], grant=row["id"], id=event["id"], state="running")
+            feedback(self.b, report)
+            status = await asyncio.to_thread(client.call,"doctor")
+            self.assertEqual(status["result"]["program"]["preview"]["state"], "running")
+            ready = (await asyncio.to_thread(send, mode="ready", app=""))["result"]
+            with self.assertRaises(Fault):
+                feedback(self.b, report)
+            report.update(id=ready["id"], state="chime")
+            with patch("boardduet.simulator.screen_chime") as play:
+                if scope == "ask":
+                    with self.assertRaises(Fault):
+                        feedback(self.b, report)
+                    report["confirm"] = True
+                feedback(self.b, report)
+                with self.assertRaises(Fault):
+                    feedback(self.b, report)
+                play.assert_called_once()
+            self.manage("revoke", row)
+        self.assertFalse(self.b.run.writes)
+
     async def test_serial_loopback_and_private_cursor(self):
         from serial import serial_for_url
         port = dict(port="test-uart", hwid="sample")

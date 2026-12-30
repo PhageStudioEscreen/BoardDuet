@@ -22,6 +22,8 @@ client.json
 local.json
 web-code.txt
 web-password.hash
+web-github.json
+web-port.json
 web-devices.json
 paired.json
 *.rkpair.json

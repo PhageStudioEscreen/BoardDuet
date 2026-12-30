@@ -31,6 +31,8 @@ header{background:white;border-bottom:1px solid var(--edge)}
 .target:hover,.target:focus-within{background:#eff6f5}
 .target:focus-within{outline:2px solid #45bfae}
 #board{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:600 15px var(--mono)}
+#board:has(.modelMark){font:650 15px/1.25 "Segoe UI",Arial,sans-serif;letter-spacing:.01em}
+#board .modelMark{font:italic 700 1.23em/1 Georgia,"Times New Roman",serif;vertical-align:-.1em;margin-left:.04em;letter-spacing:0}
 #access{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:20vw;flex:none}
 #station{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
 #subtitle{display:none}
@@ -233,16 +235,17 @@ details[open]>summary{margin-bottom:12px}
 #programChannel .state{flex:none}
 #programRows code,#programResult code{font:12px/1.5 var(--mono);color:#526873}
 #programForm :is(select,input){max-width:100%;min-width:0}
-#programTerm{min-width:0;border:0;margin:0;padding:0}
-#programTerm legend{font-size:13px;font-weight:550;padding:0;margin-bottom:7px}
-#programTerm>div{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:7px}
-#programTerm label{flex-direction:row;align-items:center;justify-content:center;gap:6px;min-height:38px;font-weight:500;color:#4c6371;background:#fff;border:1px solid var(--edge);border-radius:8px;cursor:pointer;white-space:nowrap}
-#programTerm label:has(:checked){background:#eaf9f4;color:#006657;border-color:#74c7b7;font-weight:650}
-#programTerm input[type=radio]{width:14px;height:14px;accent-color:var(--green);margin:0;padding:0;cursor:pointer}
+:is(#programTerm,#flowTerm){min-width:0;border:0;margin:0;padding:0}
+:is(#programTerm,#flowTerm) legend{font-size:13px;font-weight:550;padding:0;margin-bottom:7px}
+:is(#programTerm,#flowTerm)>div{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:7px}
+:is(#programTerm,#flowTerm) label{flex-direction:row;align-items:center;justify-content:center;gap:6px;min-height:38px;font-weight:500;color:#4c6371;background:#fff;border:1px solid var(--edge);border-radius:8px;cursor:pointer;white-space:nowrap}
+:is(#programTerm,#flowTerm) label:has(:checked){background:#eaf9f4;color:#006657;border-color:#74c7b7;font-weight:650}
+:is(#programTerm,#flowTerm) input[type=radio]{width:14px;height:14px;accent-color:var(--green);margin:0;padding:0;cursor:pointer}
 #programTermHint{margin-top:7px;font-size:12px;color:#506977}
 #programRows .grantTerm{color:#176457;font-weight:600}
+#programRows [data-grant]:focus{outline:2px solid #45bfae;outline-offset:2px}
 #programRows .savedGrant{background:#f4f6f7}
-@media(max-width:520px){#programTerm>div{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:520px){:is(#programTerm,#flowTerm)>div{grid-template-columns:repeat(3,minmax(0,1fr))}}
 #programResult{overflow-wrap:anywhere;grid-template-columns:minmax(0,1fr)}
 #programRows .row{justify-content:flex-end;margin-top:5px}
 .programFile{display:grid;gap:7px;grid-template-columns:minmax(0,1fr);border:1px solid var(--edge);background:white;border-radius:8px;padding:12px;margin-top:6px}
@@ -264,7 +267,6 @@ body.locked > :is(header,main,#unavailable){visibility:hidden}
 #login{width:min(380px,92vw)}
 #login .body{padding:24px;gap:14px}
 #login h2{font-size:18px}
-#login h2 svg{color:var(--green);width:22px;height:22px}
 #login input[type=password],#login button{height:44px;font-size:15px}
 #rememberLabel{font-size:13px;cursor:pointer;min-height:26px;gap:8px}
 #rememberDevice{width:16px;height:16px}
@@ -273,6 +275,16 @@ body.locked > :is(header,main,#unavailable){visibility:hidden}
 #loginError{margin-top:-6px}
 #login button:disabled{opacity:.75;cursor:wait}
 #login::backdrop{background:transparent;backdrop-filter:none}
+#githubFlow{width:min(420px,94vw)}
+#githubFlow .stack{gap:14px}
+#githubCode{font-size:23px;letter-spacing:2px;font-weight:650;color:var(--green);user-select:all}
+#githubSteps .row{justify-content:space-between;flex-wrap:wrap}
+#githubSteps a{display:block;padding:11px 8px;text-align:center;border-radius:8px;background:var(--green);color:white;text-decoration:none;font-weight:600}
+#githubSteps a:hover{background:#08695f}
+#ownerAccount{border:1px solid var(--edge);border-radius:8px;padding:12px 14px}
+#ownerName{overflow-wrap:anywhere}
+#ownerInfo{margin:4px 0 0}
+#githubSteps p,#githubHint,#loginHint,#ownerInfo{line-height:1.65;color:#526a7b}
 @media(max-width:600px){#login input{font-size:16px}}
 #fileRows{max-height:230px;overflow:auto}
 #fileRows select{max-width:42%}#fileRows input{min-width:0}
@@ -329,14 +341,71 @@ input[type=file]{padding:5px;font-size:12px}
 #releaseNotes p{white-space:pre-wrap;overflow-wrap:anywhere;max-height:14em;overflow:auto}
 #updateLinks a{font-size:13px;overflow-wrap:anywhere}
 
-/* Self-paced first-run guide, also accessible after devices are bound. */
-#guide{width:min(620px,94vw)}
+/* Keep the progress and primary action in view while only the step scrolls. */
+#guide[open]{display:flex;flex-direction:column;height:min(642px,92dvh);max-height:92dvh;overflow:hidden}
+#guide>.title,#guide>.actions,#guideSteps{flex:none}
+#guide>.body{flex:1;overflow:auto;align-content:start;grid-template-columns:minmax(0,1fr);gap:14px;padding:18px 22px}
+#guide>.body:has(#viaHelp:not([hidden])){gap:10px;padding-block:13px}
+#guide>.actions,#guide>.title{padding-block:12px}
+#guide .actions{gap:8px;flex-wrap:wrap}
+#guide .actions .primary{min-width:155px;height:42px;font-weight:650;font-size:14px;padding-inline:18px}
+#guide .actions .primary:after{content:"";height:6px;width:6px;border:solid currentColor;border-width:1.5px 1.5px 0 0;transform:rotate(45deg);margin-left:3px}
+.setupPrompt{width:min(470px,94vw)}
+.setupPrompt .body>strong{font-size:17px;line-height:1.45}
+.setupPrompt p,.serialNote,#setupLoader p{color:#516875;line-height:1.65}
+.setupPrompt .error{color:#a53627}
+.setupPrompt ul,.setupPrompt ol{margin:0;padding:14px 16px 14px 34px;background:#f3f7f8;line-height:1.6;border-radius:9px;font-size:13px}
+.setupPrompt li+li{margin-top:8px}
+.setupPrompt li::marker{color:var(--green);font-weight:650}
+.setupPrompt .actions{flex-wrap:wrap}
+.setupPrompt .actions button{min-height:40px}
+#loaderSteps li[aria-current=step]{color:#006b5e;font-weight:650}
+#loaderSteps li.done{color:#43776e}
+#loaderSteps .done::marker{content:"✓  "}
+#loaderDevice,#loaderTarget{overflow-wrap:anywhere}
+#guideLoader{justify-self:start;font-size:13px}
+.serialNote{font-size:12px}
+#setupLoader{border-top:1px solid var(--edge);padding-top:14px;gap:12px;flex-wrap:wrap}
+#setupLoader p{flex:1 1 210px}
+#resetConfig{padding:6px 8px;color:#a44034}
+#resetConfig:hover{background:#fff3ef;color:#932e27}
+#resetFinal{background:#ae3629;border-color:#ae3629;color:white}
+#resetFinal:hover{background:#922d22;color:white}
+@media(max-width:500px){
+ .setupPrompt .body{padding:12px 14px;gap:10px}
+ .setupPrompt ul,.setupPrompt ol{padding:9px 10px 9px 28px}
+ .setupPrompt .policyNote{padding:8px 10px}
+}
+#guideError{margin:0;padding:10px 22px;background:#fff3f0;overflow:auto;max-height:18vh;overflow-wrap:anywhere}
 #guideList{margin:0;padding:14px 16px 14px 34px;line-height:1.7;background:#f3f7f8;border-radius:10px}
 #guideList li+li{margin-top:9px}
 #guideList li::marker{color:#087868;font-weight:bold}
-#guideSteps{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px}
-#guideSteps button{border:0;border-radius:5px;background:#f0f4f6;color:#596e79;font-size:12px;padding:0}
-#guideSteps [aria-current=step]{background:#def5ef;color:#066b60;font-weight:650}
+#guideSteps{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;padding:14px 22px 0}
+#guideSteps button{font-size:13px;height:41px;border:none;background:#f2f6f7;color:#536974;padding:0;gap:6px;transition:none}
+#guideSteps b{display:grid;place-items:center;width:20px;height:20px;border-radius:50%;font-size:12px;background:white}
+#guideSteps button:disabled{opacity:1;cursor:default}
+#guideSteps button.done{background:#edf8f5;color:#066b60}
+#guideSteps button[aria-current=step]{background:#d8f4ec;color:#045d52;box-shadow:inset 0 0 0 1px #81cebc;font-weight:650}
+#guideSteps [aria-current=step] b{background:var(--green);color:white}
+#flowSsh #serverModeField,#flowSsh #serverHint,#flowSsh #stationForm>.row{display:none}
+#flowContent .link{justify-self:start}
+#flowContent .check{font-size:13px}
+#flowContext,#flowReview{padding:10px 13px;border-radius:8px;background:#f2f6f7;font-size:13px;color:#354f5c;overflow-wrap:anywhere}
+#flowContext:before{content:"✓";color:var(--green);font-weight:bold}
+#flowPath{gap:10px}
+#flowPick{width:100%;justify-content:flex-start;text-align:left;padding:16px;border:1px dashed #84bfb6;background:#f6fbfa;color:#05695f;white-space:normal;height:auto;gap:12px}
+#flowPick span{min-width:0;overflow-wrap:anywhere}
+#flowPick svg{width:24px;height:24px}
+#flowPick:after{content:"›";font-size:19px;margin-left:auto}
+#flowManual{border:none;padding:0}
+#flowManual summary{color:#46616c;font-size:13px}
+#flowFolder{font-family:var(--mono);margin-top:8px}
+#flowInstructions{width:100%;resize:vertical}
+#flowResult{background:#fff7e8;color:#88490c}
+#flowResult[data-ready=true]{background:#edf9f5;color:#03685c;gap:10px;padding:16px}
+#flowResult div{display:flex;align-items:baseline;gap:9px;flex-wrap:wrap}
+#flowResult div:before{content:"✓";font-weight:bold}
+#flowResult strong{margin-left:auto;color:#1f5048}
 #guideSite{font-size:12px;color:#546c76;justify-content:space-between}
 #guideHost{min-width:0}
 #guideSwitch{flex:none}
@@ -366,10 +435,6 @@ input[type=file]{padding:5px;font-size:12px}
 #guideTarget{min-width:0;flex:1;font-family:var(--mono)}
 #guideBind{flex:none}
 #guideBinding p{font-size:12px}
-#guide .actions{flex-wrap:wrap}
-#guide .actions button{padding-inline:9px}
-#guide>.body{gap:11px;padding-block:15px}
-#guide>.actions,#guide>.title{padding-block:11px}
 #setupHint,.problemCard{background:#fff6e9;border-radius:8px;padding:12px 14px;display:grid;gap:6px;justify-items:start}
 #setupHint p,.problemCard p,.problemCard strong{color:#754617;font-size:13px;line-height:1.6}
 .problemCard button{gap:5px;padding:4px 0}
@@ -377,14 +442,14 @@ input[type=file]{padding:5px;font-size:12px}
 #planProblem details{border:0}
 #planProblem details p{max-height:140px;overflow:auto}
 @media(max-width:500px){
- #guideSteps{gap:4px}
- #guideSteps button{font-size:11px;white-space:normal;height:auto;min-height:35px}
+ #guideSteps{gap:4px;padding:10px 10px 0}
+ #guideSteps button{font-size:11px;flex-direction:column;gap:2px;height:50px}
+ #guide>.body{gap:10px;padding:14px}
  #guide .actions{gap:4px}
  #guide .actions button{padding-inline:6px;font-size:12px}
+ #guide .actions .primary{min-width:0;padding-inline:12px;font-size:13px}
  #guideFacts div{padding:6px;font-size:12px}
  #guideFacts span{font-size:11px}
- #guideBinding .row{flex-direction:column;align-items:stretch}
- #guideTarget{flex:auto}
  #viaShot .viaMenu,.viaHub{border-width:1px;border-radius:3px}
  #viaShot .enlarge{padding:3px 5px;right:4px;bottom:4px;font-size:10px}
 }
@@ -546,9 +611,50 @@ input[type=file]{padding:5px;font-size:12px}
 #largeNotice{overflow:auto;max-height:calc(90vh - 65px);background:#f4f7f8}
 #largeNotice img{display:block;max-width:100%;max-height:calc(90vh - 65px);object-fit:contain;margin:auto}
 #handoffDetails summary{cursor:pointer;color:#506976}
+#handoffDialog[open]{display:flex;flex-direction:column;overflow:hidden;max-height:92dvh;width:min(660px,95vw)}
+#handoffDialog>.body{overflow:auto;min-height:0;gap:15px}
+#handoffDialog>.title,#handoffDialog>.actions{flex:none}
+#handoffTitle svg{color:var(--green)}
+#workspaceFields{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:14px}
+#workspaceFields:not(:has(#workspaceTarget:not([hidden]))){grid-template-columns:1fr}
+#workspaceFields label,#workspaceTarget,#workspaceExisting{min-width:0}
+#workspaceExisting{display:grid;gap:7px;font-size:13px;font-weight:550}
+#pickApp{justify-content:space-between;width:100%;font-weight:400}
+#pickApp span:first-child{overflow:hidden;text-overflow:ellipsis}
+#pickApp svg{width:15px;vertical-align:middle}
+#workspaceStatus{border-radius:8px;background:#eff8f5;padding:10px 12px}
+#workspaceStatus:not(.error){color:#47645e}
+#workspaceRefresh{color:#197667;height:26px;width:26px}
+#workspaceRefresh:disabled svg{animation:turn 1s linear infinite}
+#handoffDialog #requestText{font-size:14px;font-weight:400;line-height:1.65;min-height:100px}
+#appExamples{flex-wrap:wrap;gap:7px;margin-top:-5px}
+#appExamples small{color:#536a78}
+#appExamples button{height:30px;border-radius:16px;background:#f4f8f9;border-color:#e0e9ec;font-size:12px;color:#315765}
+#appExamples button:hover{border-color:#82cbbb;color:#056b5e}
+#handoffGuide{font-size:14px;color:#324b5a}
+#handoffScope{margin-top:-9px;line-height:1.55}
+#handoffDialog #handoffText{font-weight:400}
+@media(max-width:520px){
+ #workspaceFields{grid-template-columns:minmax(0,1fr);gap:10px}
+ #handoffDialog>.body{gap:12px;padding:14px}
+ #appExamples small{flex-basis:100%}
+ #appExamples button{padding:0 9px}
+ #handoffScope{margin-top:-5px}
+}
 #handoffText{margin-top:10px}
 #requestText,#handoffText,#programText{display:block;width:100%;resize:vertical;border:1px solid var(--edge);border-radius:8px;padding:12px;font:inherit;line-height:1.7;color:var(--ink)}
 #copyStatus:empty{display:none}
+#handoffDialog .actions{flex-wrap:wrap}
+#copyStatus{font-size:13px;color:#06695f;flex:1 1 240px;overflow-wrap:anywhere}
+#copyStatus.error,#flowReply{color:#9a4216}
+#copyHandoff.copied{background:#e3f8ef;color:#00624f;border-color:#72c8ad}
+#grantDecision .title h2{color:#056d60}
+#grantDecision::backdrop{background:#06192499;backdrop-filter:blur(4px)}
+#grantDecision .actions{gap:8px}
+#grantAccount,#grantDevice{overflow-wrap:anywhere}
+#grantDuration{font-weight:600;color:#254554}
+#flowReply{padding:10px 12px;border-radius:8px;background:#fff5e7}
+@media(max-width:520px){#grantDecision .actions .spacer{display:none}#grantDecision .actions button{flex:auto}}
 @media(max-width:1160px){
  .hasAssist .dark{gap:7px;padding-inline:12px}
  .hasAssist .dark .tab{margin:0;font-size:13px}

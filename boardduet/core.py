@@ -21,6 +21,12 @@ if _native.is_dir():
 # Keep the lock identity stable: two installed tools must not drive the same USB device.
 INSTANCE_MUTEX = r"Global\RKBenchDeviceOwner-v1"
 
+# Management and Agent endpoints on the USB host; the last two are on the SSH host.
+WEB_PORT = 29191
+AGENT_TLS_PORT = 29192
+SSH_WEB_PORT = 29193
+SSH_RPC_PORT = 29194
+
 
 class ImageSpec(NamedTuple):
     filename: str
@@ -60,6 +66,16 @@ class Fault(Exception):
 def require(ok, code, message):
     if not ok:
         raise Fault(code, message)
+
+
+def https_context():
+    """Use system trust plus bundled CA roots in the standalone desktop build."""
+    import ssl
+    context = ssl.create_default_context()
+    if getattr(sys, "frozen", False):
+        import certifi
+        context.load_verify_locations(cafile=certifi.where())
+    return context
 
 
 def atomic_json(path, data):

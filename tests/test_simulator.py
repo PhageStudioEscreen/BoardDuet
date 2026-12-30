@@ -24,7 +24,8 @@ class Simulation(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.start = dict(folder=str(self.root), app="", code="token", connection="")
+        # The simulated compiler path is POSIX even for a Windows viewer.
+        self.start = dict(folder=str(self.root) if sys.platform=="linux" else "/fixture", app="", code="token", connection="")
 
     def test_deny_without_session_and_no_arbitrary_destination(self):
         with patch.object(simulator, "channel") as transport:
@@ -47,18 +48,29 @@ class Simulation(unittest.TestCase):
         (self.root/"Makefile").write_text("sim:\n\ttouch executed\n")
         meta = self.root/"apps/example/base"
         meta.mkdir()
-        (meta/"info.json").write_text(json.dumps(dict(id="example", name={"zh-cn": "示例"})))
+        (meta/"info.json").write_text(json.dumps(dict(id="example", name={"zh-cn": "示例"},
+                                                     version="1.2.3", author="Studio", private="hidden")))
         (self.root/"apps/alias").symlink_to(meta.parent)
         simulator.serve(self.server, self.ws, self.start)
-        self.assertEqual(json.loads(self.messages.pop()), {"apps": {"example": "示例"}})
+        listing = json.loads(self.messages.pop())
+        self.assertEqual(listing["apps"], {"example": "示例"})
+        self.assertEqual(listing["metadata"], {"example": {"version": "1.2.3", "author": "Studio"}})
+        self.assertEqual(listing["runnable"], ["example"])
         simulator.serve(self.server, self.ws, dict(self.start, app="unknown"))
         self.assertEqual(json.loads(self.messages.pop()), {"code": "SIM_APP"})
         self.assertFalse(self.server.sim_lock.locked())
         self.assertFalse((self.root/"executed").exists())
 
+    def test_catalog_whitelists_metadata_and_rejects_wrong_runnable_id(self):
+        data = dict(apps={"test": "Test"}, metadata={"test": dict(version="1.0.0", author="bad\nline", token="private")})
+        self.assertEqual(simulator.catalog_fields(data)["metadata"], {"test":{"version":"1.0.0"}})
+        for bad in (dict(runnable=["other"]), dict(metadata={"other":{}}), dict(metadata={"test":"string"})):
+            with self.assertRaises(Fault):
+                simulator.catalog_fields(dict(data, **bad))
+
     def test_private_bridge_only_forwards_binary_after_ready(self):
         @contextlib.contextmanager
-        def opened(_):
+        def opened(_, local_project=None):
             with contextlib.ExitStack() as stack:
                 conn, peer = socket.socketpair()
                 stack.enter_context(conn)

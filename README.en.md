@@ -36,7 +36,9 @@ Run as a regular user on an x86_64 server. The systemd user service listens on l
 curl -fsSL https://raw.githubusercontent.com/PhageStudioEscreen/BoardDuet/main/scripts/install/install.sh | bash -s -- --server
 ```
 
-On your own computer, run `ssh -N -L 18765:127.0.0.1:8765 user@server` with your SSH account and server address. Keep the connection open and visit [http://127.0.0.1:18765](http://127.0.0.1:18765/).
+On your own computer, run `ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:29191:127.0.0.1:29191 user@server` with your SSH account and server address. Keep the connection open and visit [http://127.0.0.1:29191](http://127.0.0.1:29191/).
+
+If the port is busy, BoardDuet chooses and remembers another one. Desktop builds open the actual address. On a server check `journalctl --user -u boardduet -n 10` and use the same port on both sides of the tunnel and in the browser.
 
 > Ubuntu requires curl and system Python 3. The installer requests sudo when needed and configures USB rules and user groups. Do not run the whole command as root. Sign out and back in after group changes.
 
@@ -44,20 +46,22 @@ Review the [PowerShell](./scripts/install/install.ps1) or [Bash](./scripts/insta
 
 ## First run
 
-**No keyboard yet?** Open the simulator on Home. Choose a trusted EScreen project on your local Linux PC or direct SSH host, then choose an app. BoardDuet runs a private noVNC preview with keyboard, mouse and PNG export. This does not install an app on the keyboard or grant access to hardware.
+**No keyboard yet?** Open the simulator on Home. The live/simulator selector reuses the connected project. A private virtual sound card sends simulated audio to the browser, even on a headless Linux host. For sound on Ubuntu, install `pulseaudio`, `pulseaudio-utils` and `libasound2-plugins` on the build host. Approved Copilot sessions can request a preview, return to the physical screen and signal that a feature is ready for review. See the [preview guide](./docs/user-guide.md#不接键盘先用模拟器).
 
-1. **Set a password.** Desktop installs open the [local workbench](http://127.0.0.1:8765/). For a remote server, use the forwarded address above. Never expose the management port to the public internet.
+1. **Sign in.** Open the [local workbench](http://127.0.0.1:29191/) and sign in with GitHub. No separate account or OAuth configuration is required. On upgrade, sign in directly with GitHub; no previous password is needed. For a remote server, use the forwarded address above. Never expose the management port to the public internet.
 2. **Connect the keyboard by USB.** The screen needs no separate cable. On the computer with the keyboard, open [VIA](https://via.phagestudio.cn/), select the keyboard and enable **USB HUB** under **通用配置** (General settings). [See the switch](./web/via-usb-hub.png).
-3. **Check the device.** Select the computer with the keyboard in BoardDuet. Go to **新手指南 → 检测设备** (Guide → Detect), check the ADB identifier, then choose **确认绑定** (Confirm binding). You do not need upgrade mode for normal use.
-4. **Describe what you want.** On **首页** (Home), choose a new feature, a revision or troubleshooting. Edit the prompt and copy it into your existing AI tool. Pairing is optional. Switch to **专业工具** (Professional tools) for a terminal, firmware or event logs.
+3. **Check the device.** On Home, choose **开始连接 → 检测设备** (Start → Detect), check the ADB identifier, then choose **确认绑定并继续** (Bind and continue). For firmware flashing, **重启并绑定** restarts the screen in Loader mode, identifies the download device and restores ADB without flashing. Choose **暂不绑定** to skip this for preview or application development. Serial is only needed for advanced debugging.
+4. **Set up development.** Follow the main button at the bottom right to connect the Linux build host, review and approve device access, and select the trusted EScreen project. After the checks pass, choose **完成，继续开发** and paste the instructions into VS Code’s built-in Copilot. Home shows where to resume if you close the guide.
 
 ![BoardDuet development build: guided keyboard setup, AI handoff and update status](./docs/images/home.png)
+
+**[App workspace](./docs/user-guide.md#应用工作区)**: Expand one app in the tree to compare the checkout and installed versions. Run the checkout in the simulator or launch the installed version on the keyboard without replacing it. Choose **继续开发** to continue, or describe a new app. Copilot can choose both display names and a unique folder name. No drafts are saved. The simulator follows the selected app. Under Full control, development can interrupt a foreground game or simulation without repeated prompts.
 
 **[Live screen on the USB host](./docs/user-guide.md#本机实时预览)**: the signed-in local home view replaces the keyboard illustration with a 536 × 240 preview when the bound ADB device is online. Click the screen to focus it for navigation keys and left-button touch gestures. Preview settings default to Smooth at 30 FPS. Pause holds the last frame; Screenshot downloads it as a PNG. Frames stay between the keyboard and the local management page. This is separate from per-request project screenshots.
 
 ## Build server agent setup
 
-**[Direct Linux connection](./docs/user-guide.md#直连-linux-编译机).** Open BoardDuet on the computer connected to the keyboard. Select **远程连接 → 直连 Linux 编译机**, verify the SSH fingerprint and approve the login account and device. Linux needs a non-root SSH login with Unix socket forwarding, Python 3.10+ and an existing EScreen checkout. Open the checkout in VS Code over Remote - SSH and use **复制给 Copilot** with the editor's built-in GitHub Copilot. Use **接入已有工程** to select a trusted checkout and check it from the desktop. This does not provision an SDK or flash the board.
+**[Direct Linux connection](./docs/user-guide.md#直连-linux-编译机).** On the computer with the keyboard, continue from **连接编译机** (Connect build host) on Home. Use the same account as VS Code Remote - SSH. Verify the host fingerprint and review the account, device, permissions and duration before approving. Linux needs a non-root SSH login with Unix socket forwarding, Python 3.10+ and an existing EScreen checkout. Use **选择项目文件夹** to browse to that checkout and **信任并检查项目** to run its CLI. The check does not provision an SDK or flash the board.
 
 Already connected to a trusted Linux workstation? On the USB host, choose **连接管理 → 本机程序授权 → 开启受限通道** to reuse SSH without another login or full device sharing. Request [program access](./docs/agent-guide.md#独立程序授权) for a separate Linux account and approve it on the USB host. Use the resulting `--program` handle with `rkctl-remote` instead of the independent pairing flow below. Never give the program workstation credentials. Program access defaults to permanent after explicit approval. You can instead choose 1, 7, 30 or 365 days. A verified reconnect can reuse the approval, but always issues a new handle. Revoke access on the USB host, even while disconnected.
 
@@ -67,13 +71,13 @@ To exchange a test file without granting terminal access, choose [per-file appro
 
 With a matching EScreen checkout, use the [home page check](./docs/user-guide.md#编译与设备) to select the build host, USB workstation and approved account separately. In direct mode, attach the trusted checkout on the USB computer. With two workstations, copy the setup instructions to your existing agent. Once the account has registered the project, the web page can ask the same [PGS CLI](./docs/agent-guide.md#编译端-pgs-cli) to check the CLI version, SDK and bound device separately. This does not start a build, install software or capture the screen.
 
-Development builds also support [one screenshot at a time](./docs/user-guide.md#单次截图) with the same grant or a screenshot-only grant. Unless full control is active, the USB host approves each frame and its destination. The build account processes the pixels for both web previews and agent requests. A preview is not automatically sent to an AI conversation.
+Development builds also support [one screenshot at a time](./docs/user-guide.md#单次截图) with the same grant or a screenshot-only grant. Unless full control is active, the USB host approves each frame and its destination. Use the screenshot button on the live preview to save a local PNG without involving the build account. A preview is not automatically sent to an AI conversation.
 
 With matching development firmware, [single-app deployment](./docs/user-guide.md#单应用部署) executes the verified plan under full control; otherwise the USB host reviews each installation, rollback or launch separately. Transferring a signed package is not approval to install it. Updating the workstation alone does not enable this on older firmware.
 
-A build-only host needs the restricted CLI, not the desktop app or a second BoardDuet service. Give the agent this prompt, replacing the placeholders:
+Only for independent pairing, give the agent the following prompt. Skip this if you already received a BoardDuet session command.
 
-> Read https://raw.githubusercontent.com/PhageStudioEscreen/BoardDuet/main/docs/agent-setup.md and follow it on this build server. The USB host is [host or SSH alias] and the board alias is [escreen-191]. Check existing connections first. Choose the correct SSH direction, set up the restricted CLI, and tell me which steps need the board operator. Verify read-only access. Do not overwrite credentials, print secrets, reboot, or flash.
+> Set up read-only access to [host or SSH alias], board [escreen-191]. Reuse a working connection. Otherwise follow https://raw.githubusercontent.com/PhageStudioEscreen/BoardDuet/main/docs/agent-setup.md to set up the restricted CLI. Report the result and the next step for me. Do not replace credentials, print secrets, reboot or flash.
 
 Use automatic pairing if the USB host can SSH into the build server. If SSH works only in the opposite direction, use a dedicated profile and local forwarding to the Linux USB host. See the [setup guide](./docs/agent-setup.md), [CLI reference](./docs/agent-guide.md) and [Agent Skill](./integrations/skills/boardduet/SKILL.md).
 

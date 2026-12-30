@@ -31,26 +31,49 @@ def fail(code):
     raise SystemExit(1)
 
 
-def projects(root):
-    if not (root/"tools/escreen").is_file() or not (root/"sim/tools/xfocus.c").is_file():
+def catalog(root):
+    """Include unfinished application folders, but never run project code."""
+    directory = root/"apps"
+    if directory.is_symlink() or not directory.is_dir() or not (root/"tools/escreen").is_file():
         fail("NOT_PROJECT")
-    apps = {}
-    for folder in sorted((root/"apps").iterdir()):
+    apps, metadata, runnable, reserved = {}, {}, [], []
+    simulator = (root/"sim/tools/xfocus.c").is_file()
+    for folder in sorted(directory.iterdir(), key=lambda path: path.name.casefold()):
         app = folder.name
-        if not re.fullmatch("[a-zA-Z0-9_]{1,64}", app) or folder.is_symlink() or not (folder/"CMakeLists.txt").is_file():
+        if not re.fullmatch("[A-Za-z_][A-Za-z0-9_]{0,99}", app):
+            continue
+        if len(apps)+len(reserved) >= 512:
+            fail("APP_LIMIT")
+        if folder.is_symlink() or not folder.is_dir():
+            reserved.append(app)
+            continue
+        apps[app] = app
+        meta = folder/"base/info.json"
+        if meta.parent.is_symlink() or meta.is_symlink() or not meta.is_file():
             continue
         try:
-            with (folder/"base/info.json").open("rb") as f:
+            with meta.open("rb") as f:
                 info = json.loads(f.read(32768))
-            if info["id"] == app:
-                apps[app] = str(info["name"].get("zh-cn") or app)[:60]
-        except (OSError, ValueError, AttributeError, TypeError, KeyError):
+            if info["id"] != app:
+                continue
+            metadata[app] = {key: value.strip()[:limit] for key, limit in (("version", 32), ("author", 60))
+                             if isinstance(value := info.get(key), str) and value.isprintable() and value.strip()}
+            name = info["name"].get("zh-cn") or info["name"].get("en")
+            if isinstance(name, str) and name.isprintable() and name.strip():
+                apps[app] = name.strip()[:60]
+            if simulator and len(app) <= 64 and (folder/"CMakeLists.txt").is_file():
+                runnable.append(app)
+        except (OSError, ValueError, AttributeError, TypeError, KeyError, RecursionError):
             continue
-        if len(apps) == 128:
-            break
+    return dict(apps=apps, metadata=metadata, runnable=runnable, reserved=reserved)
+
+
+def projects(root):
+    rows = catalog(root)
+    apps = {app: rows["apps"][app] for app in rows["runnable"]}
     if not apps:
         fail("NOT_PROJECT")
-    return apps
+    return apps, {app: rows["metadata"][app] for app in apps if rows["metadata"][app]}
 
 
 @contextlib.contextmanager
@@ -82,30 +105,81 @@ def run(args, env, timeout, error):
             fail(error)
 
 
-def bridge(sock, app, server):
+@contextlib.contextmanager
+def audio_sink(work, env):
+    """A per-preview virtual sound card. Never open the host's default source."""
+    env.update(SDL_AUDIODRIVER="dummy", PGS_SND_CARD="null")
+    with contextlib.ExitStack() as stack:
+        capture = None
+        if shutil.which("pulseaudio") and shutil.which("parec"):
+            address = str(work/"pulse.sock")
+            private = dict(env, XDG_RUNTIME_DIR=str(work), XDG_CONFIG_HOME=str(work/"config"), PULSE_STATE_PATH=str(work/"pulse-state"),
+                           PULSE_RUNTIME_PATH=str(work/"pulse-runtime"), PULSE_SERVER="unix:"+address)
+            try:
+                daemon = stack.enter_context(child([
+                    "pulseaudio", "-n", "--daemonize=no", "--exit-idle-time=-1", "--use-pid-file=no",
+                    "--disable-shm=yes", "-L", "module-null-sink sink_name=screen rate=48000 channels=2",
+                    "-L", "module-native-protocol-unix socket="+address+" auth-anonymous=1"], private))
+                for _ in range(100):
+                    if daemon.poll() is not None or os.path.exists(address):
+                        break
+                    time.sleep(.02)
+                if daemon.poll() is None and os.path.exists(address):
+                    reader = stack.enter_context(child(["parec", "--raw", "--device=screen.monitor",
+                        "--format=s16le", "--channels=1", "--rate=24000", "--latency-msec=40"],
+                        private, stdout=subprocess.PIPE))
+                    time.sleep(.08)
+                    if reader.poll() is None:
+                        env.update(private, SDL_AUDIODRIVER="pulseaudio", PGS_SND_CARD="pulse", PULSE_SINK="screen")
+                        capture = reader
+            except OSError:
+                pass  # Visual simulation remains available without the audio packages.
+        yield capture
+
+
+def bridge(sock, app, server, audio):
     # -inetd uses one connected duplex socket, never a listening VNC port.
-    report(phase="ready")
+    report(phase="ready", framed=True, audio=bool(audio))
     if not select.select([sys.stdin], [], [], 10)[0] or os.read(0, 1) != b"1":
         return
+    sources = [0, sock]
+    if audio:
+        sources.append(audio.stdout)
+    tail = b""
     while app.poll() is None and server.poll() is None:
-        for reader in select.select([0, sock], [], [], .25)[0]:
+        for reader in select.select(sources, [], [], .25)[0]:
             if reader == 0:
                 data = os.read(0, 65536)
                 if not data:
                     return
                 sock.sendall(data)
-            else:
+                continue
+            if reader is sock:
                 data = sock.recv(65536)
                 if not data:
                     return
-                sys.stdout.buffer.write(data)
-                sys.stdout.buffer.flush()
+                kind = b"V"
+            else:
+                chunk = os.read(reader.fileno(), 4096)
+                if not chunk:
+                    sources.remove(reader)
+                    continue
+                tail += chunk
+                if len(tail) < 960:
+                    continue
+                size = len(tail) & ~1
+                data, tail = tail[:size], tail[size:]
+                if not data.strip(b"\0"):
+                    continue
+                kind = b"A"
+            sys.stdout.buffer.write(struct.pack(">cI", kind, len(data))+data)
+            sys.stdout.buffer.flush()
 
 
 def preview(root, app, work, cache):
     env = {k: v for k, v in os.environ.items() if k in ("HOME", "PATH", "LANG", "USER", "LC_ALL")}
     env.update(PGS_SHARE_DIR=str(root), PGS_DATA_DIR=str(work/"data"), PGS_SIM_BIN_DIR=str(cache/"bin"),
-               SDL_VIDEODRIVER="x11", SDL_AUDIODRIVER="dummy", XAUTHORITY=str(work/"auth"))
+               SDL_VIDEODRIVER="x11", XAUTHORITY=str(work/"auth"))
     report(phase="building")
     run(["make", "sim", "PGS_APPS="+app, "PGS_JOBS=4", "SIM_BUILD_DIR="+str(cache)], env, 600, "SIM_BUILD")
     run(["gcc", "-O2", "-o", str(work/"focus"), "sim/tools/xfocus.c", "-lX11"], env, 30, "SIM_DEPS")
@@ -123,6 +197,7 @@ def preview(root, app, work, cache):
         if not display.isdigit():
             fail("SIM_DISPLAY")
         env["DISPLAY"] = ":"+display.decode()
+        audio = stack.enter_context(audio_sink(work, env))
         proc = stack.enter_context(child([str(cache/"bin"/("pgs_"+app))], env))
         run([str(work/"focus"), env["DISPLAY"], "LVGL", "--wait", "8"], env, 12, "SIM_DISPLAY")
         left, right = socket.socketpair()
@@ -131,18 +206,21 @@ def preview(root, app, work, cache):
                                              "-nolookup", "-noshm", "-noxdamage", "-display", env["DISPLAY"],
                                              "-clip", "536x240+244+180"], env, stdin=right, stdout=right))
             right.close()
-            bridge(left, proc, vnc)
+            bridge(left, proc, vnc, audio)
 
 
-def main():
+def main(*, attached=False):
     os.umask(0o077)
     params = json.loads(sys.stdin.buffer.readline(8192))
-    root = Path(params["folder"]).resolve(strict=True)
+    root = Path.cwd() if attached else Path(params["folder"]).resolve(strict=True)
     os.chdir(root)
-    apps = projects(root)
+    if params.get("catalog") is True:
+        report(**catalog(root))
+        return
+    apps, metadata = projects(root)
     app = params["app"]
     if not app:
-        report(apps=apps)
+        report(apps=apps, metadata=metadata)
         return
     if app not in apps:
         fail("SIM_APP")
@@ -163,11 +241,15 @@ def main():
             preview(root, app, Path(work), cache)
 
 
-if __name__ == "__main__":
+def supervise(*, attached=False):
     for sig in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(sig, lambda *_: sys.exit(0))
     try:
-        main()
+        main(attached=attached)
     except (OSError, ValueError, KeyError):
         with contextlib.suppress(OSError):
             report(code="SIM_FAILED")
+
+
+if __name__ == "__main__":
+    supervise()

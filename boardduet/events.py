@@ -29,6 +29,9 @@ class Journal:
                 request TEXT PRIMARY KEY, owner TEXT, state TEXT, expires REAL, data TEXT);
             CREATE TABLE IF NOT EXISTS file_jobs(
                 id TEXT PRIMARY KEY, request TEXT UNIQUE, state TEXT, data TEXT);
+            CREATE INDEX IF NOT EXISTS deployment_by_device ON file_jobs(
+                json_extract(data, '$.board'), json_extract(data, '$.target'))
+                WHERE json_extract(data, '$.kind')='deployment';
             CREATE INDEX IF NOT EXISTS approvals_by_owner ON approvals(owner);
             CREATE TRIGGER IF NOT EXISTS approval_to_job AFTER INSERT ON jobs
                 BEGIN DELETE FROM approvals WHERE request=NEW.request; END;
@@ -168,7 +171,7 @@ class Journal:
             sql = "SELECT state,data FROM approvals"
             if owner is not None:
                 sql += " WHERE owner=?"
-            rows = self.db.execute(sql + " ORDER BY rowid DESC LIMIT 30", () if owner is None else (owner,))
+            rows = self.db.execute(sql + " ORDER BY rowid DESC LIMIT 100", () if owner is None else (owner,))
             return [dict(json.loads(data), state=state) for state, data in rows]
 
     def lookup(self, request, owner=None):
@@ -205,18 +208,18 @@ class Journal:
         if not target:
             return []
         with self.lock:
-            rows = self.db.execute("SELECT state,data FROM file_jobs ORDER BY rowid DESC LIMIT 50").fetchall()
+            rows = self.db.execute("""
+                SELECT state,data FROM file_jobs
+                WHERE json_extract(data, '$.kind')='deployment'
+                  AND json_extract(data, '$.board')=? AND json_extract(data, '$.target')=?
+                ORDER BY rowid DESC LIMIT 100""", (board, target)).fetchall()
         receipts = []
         for state, data in rows:
             job = json.loads(data)
-            if job.get("kind") != "deployment" or job.get("board") != board or job.get("target") != target:
-                continue
             plan = job["plan"]
             receipts.append(dict(state=state, started=job["started"], request_id=job["request_id"],
                                  app=plan["app"], version=plan["version"], action=plan["pick"].partition(":")[0],
                                  verified=job.get("verified", "") if state == "succeeded" else ""))
-            if len(receipts) == 5:
-                break
         return receipts
 
     def find(self, value, by_request=False):
@@ -227,4 +230,4 @@ class Journal:
 
     def recent(self):
         with self.lock:
-            return [json.loads(r[0]) for r in self.db.execute("SELECT data FROM jobs ORDER BY rowid DESC LIMIT 30")]
+            return [json.loads(r[0]) for r in self.db.execute("SELECT data FROM jobs ORDER BY rowid DESC LIMIT 100")]

@@ -46,15 +46,19 @@ const collaboration=(()=>{
     $("agentFeed").hidden=!hasMessages||homeView.active&&preparing;
     $("homeGoals").hidden=!homeView.active||!$("agentFeed").hidden;
     $("inboxMode").hidden=!homeView.active||!hasMessages;
-    $("inboxMode").textContent=preparing?"查看提示 ("+list.childElementCount+")":"准备需求";
+    $("inboxMode").textContent=preparing?"查看提示 ("+list.childElementCount+")":"继续开发";
   }
   $("inboxMode").onclick=()=>{preparing=!preparing;panels();updateBadge();};
   function showMessages(rows){
     if(homeView.active&&($("homeGoals").contains(document.activeElement)||$("handoffDialog").open))preparing=true;
+    const feed=$("agentFeed"), anchor=feed.scrollTop>0?Array.from(list.children).find(
+      node=>node.getBoundingClientRect().bottom>feed.getBoundingClientRect().top):null;
+    const top=anchor?.getBoundingClientRect().top;
     thumbnail=releaseImage(thumbnail);
     list.replaceChildren();
-    for(const [index,message] of rows.entries()){
+    for(const [index,message] of rows.slice(0,100).entries()){
       const card=el("article","","notice");
+      card.dataset.message=message.id;
       const meta=el("div","","row");
       const time=new Date(message.ts*1000);
       const source=message.program?"受限程序 "+message.program.slice(-8):"Agent";
@@ -78,8 +82,10 @@ const collaboration=(()=>{
       }
       list.append(card);
     }
-    $("agentFeed").scrollTop=0;
     panels();
+    const previous=anchor&&Array.from(list.children).find(node=>node.dataset.message===anchor.dataset.message);
+    if(previous)feed.scrollTop+=previous.getBoundingClientRect().top-top;
+    else feed.scrollTop=0;
     loaded=rows[0]?.id||"";
     recent=rows[0]?.ts||0;
   }
@@ -169,9 +175,9 @@ const collaboration=(()=>{
       provider.sftp==="error"?"读取失败":"SSH 已连接 · 待读取",
       firmware?provider?.saved.host||"可选择已有 SSH 或新建独立连接。":$("inputMode").selectedOptions[0].textContent,readable);
     const link=state.link;
-    row("独立 Agent 配对",clientLabel(link),online()?link.saved.host+" · "+(link.client?
+    if(!directory?.program_link?.direct||link?.paired)row("独立 Agent 配对",clientLabel(link),online()?link.saved.host+" · "+(link.client?
       "上次验证 "+new Date(link.client.checked_at*1000).toLocaleString("zh-CN"):"请在连接管理中重新检查。"):
-      link?.paired?"配对已保留，尚未验证当前通道。":"尚未配对 Agent。",!!link?.client?.notify);
+      link?.paired?"配对已保留，尚未验证当前通道。":"可选。使用 SSH 直连和 Copilot 时无需配对。",!!link?.client?.notify);
     row("最近的 Agent 提示",recent?"已收到":"暂无提示",recent?new Date(recent*1000).toLocaleString("zh-CN"):
       "通道可用不代表 AI 正在运行。",!!recent);
     facts.replaceChildren(...rows);
@@ -194,7 +200,7 @@ const collaboration=(()=>{
     $("agentState").classList.toggle("on",online()||!!program);
     const access=pairedAccess();
     $("agentDetail").textContent=station?"仅显示本机 Agent 的提示，设备操作在选中的电脑上执行。":program?
-      "受限程序使用独立权限。图文提示不是系统审批。":online()?
+      "选择一个应用继续开发，或创建新的应用。":online()?
       clientLabel(link)+" · "+access+(state.agent_parts.length?" · 自动烧录 "+state.agent_parts.join(", "):""):
       directory?.program_link?.direct?"已直连编译机。请为 SSH 登录账户申请权限，再将命令交给 VS Code 内置 Copilot。":
       accepting?"通道已开启，请为独立程序账户申请权限。批准后才可读取本机设备。":

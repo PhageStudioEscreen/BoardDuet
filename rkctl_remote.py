@@ -43,6 +43,7 @@ import uuid
 # Explicit targets are intentionally a subset of the existing CLI.
 STATION_READS = ("doctor", "devices.list")
 WEB_SUPPORTED = sys.platform == "linux" and sys.version_info >= (3, 10)
+SIM_SOURCE = None  # populated for the standalone distribution
 CHUNK = 512 * 1024
 FILE_ACTIVE = ("pending", "approved", "uploading", "reading", "writing", "downloading")
 
@@ -287,7 +288,14 @@ class ProgramClient(Client):
         if not WEB_SUPPORTED:
             raise ValueError("请在 Linux 编译端使用 Python 3.10 或更高版本接入 EScreen 项目")
         root = Path.cwd().resolve()
+        helper = SIM_SOURCE
+        if helper is None and Path(__file__).name == "rkctl_remote.py":
+            path = Path(__file__).resolve().parent/"boardduet/sim_session.py"
+            if path.is_file():
+                helper = path.read_text("utf-8")
         request = dict(v=1, action="web.attach", session=self.session, params=dict(board=self.board, project=project))
+        if helper and hasattr(socket, "recv_fds"):
+            request["params"]["sim"] = True
         with self.connect() as sock, sock.makefile("rb") as stream:
             sock.sendall(json.dumps(request).encode() + b"\n")
             ready = json.loads(stream.readline(4096))
@@ -301,6 +309,20 @@ class ProgramClient(Client):
             sock.settimeout(None)
             while raw := stream.readline(1025):
                 cmd = json.loads(raw)
+                if helper and station == "local" and cmd == {"v": 1, "action": "simulate"}:
+                    # The manager passes a connected socket, not code, a
+                    # command, a path or a network endpoint.
+                    import threading
+                    sock.sendall(b"S")
+                    _, fds, _, _ = socket.recv_fds(sock, 1, 1)
+                    if len(fds) != 1:
+                        raise ValueError("模拟通道已断开")
+                    with socket.socket(fileno=fds[0]) as channel:
+                        proc = subprocess.Popen([sys.executable, "-I", "-B", "-u", "-c",
+                            "__name__='bd_preview'\n"+helper+"\nsupervise(attached=True)"],
+                            stdin=channel, stdout=channel, stderr=subprocess.DEVNULL, cwd=root)
+                    threading.Thread(target=proc.wait, daemon=True).start()
+                    continue
                 deploy = isinstance(cmd, dict) and cmd.get("action") in ("deploy-list", "deploy")
                 fields = {"v", "action", "session"}
                 if deploy and cmd["action"] == "deploy":
@@ -597,11 +619,12 @@ def parse_args(local):
                             help="完整 ID 或 local；支持 doctor / devices list / program request，需指定 --board")
     else:
         groups.append("notify")
+        groups.append("preview")
         groups.append("capabilities")
         groups.append("web")
         groups.append("deploy")
         parser.add_argument("--pick", help="部署选项标识，仅用于 deploy plan/submit")
-        parser.add_argument("--project", help="web serve：当前 EScreen 工程的显示名称，不是路径")
+        parser.add_argument("--project", help="web serve：项目显示名称；preview：已接入的项目编号")
         parser.add_argument("--program", action="append", metavar="UID:ID", help="使用独立的 Linux 程序授权，不读取配对文件")
     parser.add_argument("group", choices=groups, help="station list：列出站点；program targets/request/list/approve/revoke/approve-file/reject-file：程序授权" if local else
                         "capabilities：核对客户端；web serve：接入 EScreen 项目；deploy list/plan/submit/receipt：单应用方案；notify：发送图文")
@@ -634,13 +657,21 @@ def parse_args(local):
             parser.error("deploy 仅支持受限授权下的 list、plan、submit、receipt")
     elif getattr(opts, "pick", None) is not None:
         parser.error("--pick 仅用于 deploy")
-    if opts.group == "web":
+    if opts.group == "preview":
+        allowed = {"group", "op", "args", "action", "board", "session", "program", "project", "json"}
+        if (not opts.program or opts.op not in ("simulator", "live", "ready")
+                or len(opts.args) != (1 if opts.op == "simulator" else 0)
+                or opts.args and not re.fullmatch("[A-Za-z0-9_]{1,64}", opts.args[0])
+                or opts.project is not None and not re.fullmatch("[a-f0-9]{24}", opts.project)
+                or any(k not in allowed and v is not None and v is not False for k, v in vars(opts).items())):
+            parser.error("preview simulator APP | preview live | preview ready（需要程序授权，可用 --project 指定项目编号）")
+    elif opts.group == "web":
         allowed = {"group", "op", "args", "action", "board", "session", "program", "project", "json", "jsonl"}
         if (opts.op != "serve" or opts.args or not opts.program
                 or any(k not in allowed and v is not None and v is not False for k, v in vars(opts).items())):
             parser.error("请从 EScreen 工程目录使用 web serve --program 标识 --board 别名")
     elif getattr(opts, "project", None) is not None:
-        parser.error("--project 仅用于 web serve")
+        parser.error("--project 仅用于 web serve 或 preview")
     if opts.group == "capabilities" and (opts.op or opts.args or opts.program):
         parser.error("capabilities 仅用于离线检查客户端，不接受程序标识或子命令")
     if opts.program:
@@ -755,6 +786,9 @@ def main(local_path=None, *, station_reader=None):
                 if len(image) > 720 * 1024:
                     raise ValueError("图片超过 720 KiB，请先缩小或压缩")
                 params["image"] = base64.b64encode(image).decode("ascii")
+        if opts.group == "preview":
+            action = "preview.set"
+            params = dict(mode=opts.op, app=args[0] if args else "", project=opts.project or "")
         if action == "job.watch":
             return c.watch(args[0], opts.after or 0, machine, opts.timeout or 3600)
         if action == "job.logs":

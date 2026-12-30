@@ -5,7 +5,7 @@ const webSession=(()=>{
   const deviceKey="boardduet-device", remember=$("rememberDevice");
   const rememberMinutes=$("rememberMinutes");
   remember.onchange=()=>{$("rememberTerm").hidden=guest||!remember.checked;};
-  let setupRequired=false, workspaceStarted=false, device="";
+  let setupRequired=false, workspaceStarted=false, device="", localOnly=false;
   const tabKey=()=>guest?"rk-guest":"rk-local";
   function storedDevice(){
     try{return localStorage.getItem(deviceKey)||"";}catch{return "";}
@@ -14,13 +14,13 @@ const webSession=(()=>{
     if(device&&storedDevice()===device)localStorage.removeItem(deviceKey);
     device="";
   }
-  const loginForm=$("loginForm"), passcode=$("passcode"), confirmation=$("confirmPassword");
+  const loginForm=$("loginForm"), passcode=$("guestLogin").content.querySelector("input");
+  const rememberChoice=()=>remember.checked?{remember:true,rememberMinutes:Number(rememberMinutes.value)}:{};
 
   function loginFeedback(message="",field=null){
     $("loginError").hidden=!message;
     $("loginError").textContent=message;
     passcode.removeAttribute("aria-invalid");
-    confirmation.removeAttribute("aria-invalid");
     if(field){
       field.setAttribute("aria-invalid","true");
       field.focus();
@@ -28,9 +28,9 @@ const webSession=(()=>{
     }
   }
   function loginBusy(busy){
-    passcode.readOnly=confirmation.readOnly=remember.disabled=rememberMinutes.disabled=$("loginSubmit").disabled=busy;
-    $("loginSubmit").textContent=busy?(setupRequired?"设置中…":"登录中…"):
-      (guest?"进入工作台":setupRequired?"确认":"登录");
+    passcode.readOnly=remember.disabled=rememberMinutes.disabled=$("loginSubmit").disabled=busy;
+    $("loginSubmit").textContent=localOnly?"已绑定，刷新页面":
+      guest?(busy?"登录中…":"进入工作台"):(busy?"等待 GitHub 授权…":"使用 GitHub 登录");
   }
   function login(message=""){
     window.screenMirror?.stop();
@@ -41,17 +41,13 @@ const webSession=(()=>{
     document.body.classList.add("locked");
     $("toast").hidden=true;
     loginForm.reset();
-    $("rememberLabel").hidden=guest;
+    $("rememberLabel").hidden=guest||localOnly;
     remember.onchange();
     if(!guest){
-      $("loginIntro").hidden=true;
-      $("loginTitle").textContent=setupRequired?"设置工作台密码":"登录 BoardDuet";
-      passcode.setAttribute("aria-label",setupRequired?"新密码":"工作台密码");
-      passcode.autocomplete=setupRequired?"new-password":"current-password";
-      passcode.enterKeyHint=setupRequired?"next":"done";
-      passcode.placeholder=setupRequired?"设置密码（至少 8 个字符）":"输入工作台密码";
-      confirmation.hidden=!setupRequired;
-      confirmation.required=setupRequired;
+      $("loginTitle").textContent="登录 BoardDuet";
+      $("loginHint").textContent=localOnly?"请先在接板电脑上打开本机工作台，完成首次 GitHub 绑定。":
+        setupRequired?"首次登录会将这台工作台绑定到你的 GitHub 账号。新应用默认使用你的用户名作为作者。":
+        "请使用这台工作台已绑定的 GitHub 账号。";
     }
     loginBusy(false);
     loginFeedback(message);
@@ -59,15 +55,7 @@ const webSession=(()=>{
       for(const dialog of document.querySelectorAll("dialog[open]"))dialog.close();
       $("login").showModal();
     }
-    passcode.focus();
-  }
-  function checkPasscode(){
-    const value=guest?passcode.value.trim():passcode.value;
-    if(!value)loginFeedback(guest?"请输入访问码":"请输入密码",passcode);
-    else if(!value.trim())loginFeedback("密码不能全为空格",passcode);
-    else if(setupRequired&&Array.from(value).length<8)loginFeedback("密码至少需要 8 个字符",passcode);
-    else return true;
-    return false;
+    (guest?passcode:$("loginSubmit")).focus();
   }
   async function authenticate(params){
     const headers={"Content-Type":"application/json","X-RK-UI":"1"};
@@ -75,7 +63,7 @@ const webSession=(()=>{
     const response=await fetch("/unlock",{method:"POST",headers,body:JSON.stringify({v:1,...params})});
     const result=await response.json();
     if(!result.ok)throw Object.assign(new Error(result.error||"登录失败"),{code:result.code});
-    if(params.remember){
+    if(params.remember&&typeof result.result==="string"){
       // The selector is origin-local. Only the browser holds the HttpOnly verifier.
       device=response.headers.get("X-RK-Device")||"";
       if(device){
@@ -103,46 +91,27 @@ const webSession=(()=>{
   });
   $("login").oncancel=e=>e.preventDefault();
   loginForm.oninput=()=>loginFeedback();
-  passcode.onkeydown=e=>{
-    if(!setupRequired||e.key!=="Enter"||e.isComposing||passcode.readOnly)return;
-    e.preventDefault();
-    if(checkPasscode()){
-      confirmation.focus();
-      confirmation.select();
-    }
-  };
   loginForm.onsubmit=async e=>{
     e.preventDefault();
-    if($("loginSubmit").disabled||!checkPasscode())return;
-    if(setupRequired&&passcode.value!==confirmation.value){
-      return loginFeedback(confirmation.value?"两次输入的密码不一致":"请再次输入密码",confirmation);
-    }
+    if($("loginSubmit").disabled)return;
+    if(localOnly)return location.reload();
+    if(!guest)return beginGithub(rememberChoice());
+    code=passcode.value.trim();
+    if(!code)return loginFeedback("请输入访问码",passcode);
     loginFeedback();
     loginBusy(true);
     try{
-      if(guest){
-        code=passcode.value.trim();
-        await api("doctor");
-      }else{
-        code=await authenticate({password:passcode.value,setup:setupRequired,
-          confirm:setupRequired?confirmation.value:undefined,remember:remember.checked,
-          rememberMinutes:remember.checked?Number(rememberMinutes.value):undefined});
-      }
+      await api("doctor");
       sessionStorage.setItem(tabKey(),code);
     }catch(err){
       code="";
-      if(err.code==="ALREADY_SET"||err.code==="SETUP_REQUIRED"){
-        setupRequired=err.code==="SETUP_REQUIRED";
-        return login(err.message);
-      }
       loginBusy(false);
-      if(err.code==="BAD_PASSWORD"||err.code==="UNAUTHORIZED"){
-        if(!setupRequired)passcode.value="";
-        return loginFeedback(err.message,passcode);
-      }
-      loginFeedback(err.code?err.message:"无法连接工作台，请检查网络后重试");
-      return;
+      if(err.code==="UNAUTHORIZED")passcode.value="";
+      return loginFeedback(err.code?err.message:"无法连接工作台，请检查网络后重试",passcode);
     }
+    await signedIn();
+  };
+  async function signedIn(){
     const notSaved=!guest&&remember.checked&&!device;
     loginForm.reset();
     setupRequired=false;
@@ -151,6 +120,66 @@ const webSession=(()=>{
     $("login").close();
     await startWorkspace().catch(startupError);
     if(notSaved)notify("已登录，但未能记住此设备。请检查浏览器存储设置和工作台目录权限。");
+  }
+
+  const flow=$("githubFlow"), status=$("githubStatus"), githubCode=$("githubCode");
+  let attempt=0, pollTimer=0;
+  function beginGithub(choice){
+    const id=++attempt;
+    loginFeedback();loginBusy(true);
+    $("githubSteps").hidden=$("githubRetry").hidden=true;
+    $("githubRetry").onclick=()=>beginGithub(choice);
+    if(!flow.open)flow.showModal();
+    status.textContent="正在获取登录码…";
+    let retrying=false;
+    async function step(challenge){
+      try{
+        const reply=await authenticate(challenge?
+          {github:"poll",challenge,...choice}:
+          {github:"start"});
+        if(!flow.open||id!==attempt)return;
+        if(typeof reply==="string"){
+          code=reply;
+          sessionStorage.setItem(tabKey(),code);
+          flow.close();
+          await signedIn();
+          return;
+        }
+        if(!challenge){
+          githubCode.textContent=reply.user_code;
+          $("githubSteps").hidden=false;
+          status.textContent="等待 GitHub 授权…";
+        }
+        if(reply.retry)status.textContent="暂时无法连接 GitHub，正在自动重试，请保留此页。";
+        else if(retrying)status.textContent="等待 GitHub 授权…";
+        retrying=!!reply.retry;
+        pollTimer=setTimeout(()=>step(challenge||reply.challenge),reply.wait*1000);
+      }catch(err){
+        if(!flow.open||id!==attempt)return;
+        status.textContent=err.code?err.message:"无法连接工作台，请重试。";
+        $("githubSteps").hidden=true;
+        $("githubRetry").hidden=false;
+      }
+    }
+    step();
+  }
+  async function copyLoginCode(){
+    const id=attempt;
+    try{
+      await navigator.clipboard.writeText(githubCode.textContent);
+      if(id===attempt)status.textContent="登录码已复制，请在 GitHub 页面粘贴。";
+    }catch{
+      if(id===attempt)status.textContent="未能复制，请手动选择上面的登录码。";
+    }
+  }
+  $("githubCopy").onclick=copyLoginCode;
+  $("githubAuthorize").onclick=copyLoginCode;
+  flow.onclose=()=>{
+    if(flow.open)return;
+    ++attempt;
+    clearTimeout(pollTimer);
+    githubCode.textContent="";
+    loginBusy(false);
   };
   $("logout").onclick=async()=>{
     $("logout").disabled=true;
@@ -167,6 +196,8 @@ const webSession=(()=>{
       sessionStorage.removeItem("rk-station");
       sessionStorage.removeItem("bd-open-programs");
       sessionStorage.removeItem("bd-operator");
+      sessionStorage.removeItem("bd-app-workspace");
+      sessionStorage.removeItem("bd-checked-route");
       location.reload();
     }
   };
@@ -183,6 +214,8 @@ const webSession=(()=>{
   async function boot(){
     const role=await (await fetch("/role")).json();
     guest=role.remote;instanceId=role.instance;
+    if(guest)$("loginIntro").after(passcode);
+    localOnly=!guest&&role.setup&&role.local===false;
     $("appVersion").textContent="v"+role.version;
     setupRequired=role.private&&role.setup===true;
     code=sessionStorage.getItem(tabKey())||"";

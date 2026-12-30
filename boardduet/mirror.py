@@ -47,8 +47,11 @@ def frame(stream, previous=None):
             app = json.loads(line[8:])
         except (ValueError, RecursionError):
             raise Fault("FRAME_MODE", "应用信息无效") from None
-        require(isinstance(app, dict) and set(app) == {"name", "version", "author"} and app["name"]
-                and all(type(v) is str and len(v) <= 48 and v.isprintable() for v in app.values()),
+        fields = {"name", "version", "author"}
+        require(isinstance(app, dict) and set(app) in (fields, fields | {"id"}) and app["name"]
+                and all(type(app[k]) is str and len(app[k]) <= 48 and app[k].isprintable() for k in fields)
+                and ("id" not in app or isinstance(app["id"], str)
+                     and re.fullmatch("[A-Za-z_][A-Za-z0-9_]{0,99}", app["id"])),
                 "FRAME_MODE", "应用信息无效")
         line = stream.readline(96)
         require(line.startswith(b"BD2 JPEG "), "FRAME_MODE", "应用信息缺少新画面")
@@ -173,7 +176,7 @@ def serve(server, ws, start):
 
         def valid():
             return (ws.connected and not server.closing.is_set() and server.auth.valid(start["code"])
-                    and b.cfg is cfg and not b.active and not b.stopping)
+                    and b.cfg is cfg and not b.active and not b.loader.worker and not b.stopping)
 
         with contextlib.ExitStack() as source:
             seq, action, read = 0, None, None

@@ -8,7 +8,7 @@ import unittest
 from boardduet.core import ROOT, Fault
 from boardduet.notices import MAX_IMAGE, MAX_NOTICES, Notices
 from rkctl_remote import Client, ReplyError
-from tests.fixtures import SSHFixture, listener
+from tests.fixtures import SSHFixture, enroll, listener
 from tests.test_workstation import request
 
 
@@ -30,7 +30,8 @@ class NoticeContent(unittest.TestCase):
         self.assertNotIn("image", inbox.messages()[0])
         for i in range(MAX_NOTICES):
             inbox.publish("b", dict(text=str(i)))
-        self.assertEqual(len(inbox.messages()), MAX_NOTICES)
+        self.assertEqual(len(inbox.messages()), 100)
+        self.assertEqual(inbox.messages()[0]["text"], "99")
         with self.assertRaises(Fault):
             inbox.image(receipt["id"])
         with self.assertRaises(Fault):
@@ -67,8 +68,7 @@ class PairedNotices(SSHFixture):
             r = await asyncio.to_thread(request, self.cfg["web"], action, guest, params=dict(board=board, text="hi"))
             self.assertEqual(r["code"], "DENIED")
         with listener(self.b) as srv:
-            pw = self.ssh.password
-            token = await asyncio.to_thread(srv.auth.unlock, "127.0.0.1", dict(password=pw, confirm=pw, setup=True))
+            token = enroll(srv)
             def call(action, **params):
                 return request(srv.server_port, action, token, params=dict(board=board, **params))
             self.assertEqual(call("notify", text="from web")["code"], "DENIED")

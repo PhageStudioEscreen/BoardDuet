@@ -24,7 +24,10 @@ function renderIdentity(online){
   const ready=online&&diagnostics.connection().kind==="ready";
   const fallback=ready?"已连接设备":"未连接设备";
   const name=model||(online&&(!devices.adb||ready||!cfg.adb)&&alias)||fallback;
-  $("board").textContent=name;
+  if($("board").textContent!==name){
+    if(match)$("board").replaceChildren(name.slice(0,-1),el("span","‘","modelMark"));
+    else $("board").textContent=name;
+  }
   $("board").title=[raw,"设备别名："+state.board].filter(Boolean).join(" · ");
   $("modelName").textContent=raw||fallback;
   $("modelDetails").textContent=raw?"设备上报":"";
@@ -155,7 +158,7 @@ async function api(action, params={}) {
   if(!data.ok){
     if(data.code==="STATION_OFFLINE"&&station&&!action.startsWith("pgs."))showOffline();
     const unauthorized=data.code==="UNAUTHORIZED";
-    const message=unauthorized?(guest?"访问码无效，请重新输入":"登录已过期，请输入工作台密码"):data.error+" · "+data.code;
+    const message=unauthorized?(guest?"访问码无效，请重新输入":"登录已过期，请重新登录"):data.error+" · "+data.code;
     if(unauthorized&&sentCode===code)webSession.expired(message);
     throw Object.assign(new Error(message),{code:data.code});
   }
@@ -186,7 +189,9 @@ function renderState() {
   renderConnection();
   if(!guest)programAccess.render();
   if(!guest)compilerPanel.render();
+  if(!guest)appWorkspace.sync();
   firmwarePanel.render();
+  if(!guest)loaderSetup.refresh();
   guide.refresh();
   if(!guest)collaboration.render();
   $("tools").textContent=isSerial?"串口工具":"ADB 工具";
@@ -201,11 +206,12 @@ function renderState() {
   const rk=devices.rockusb?.find(d=>d.id&&d.id===cfg.rockusb);
   const adbOnline=!!adbSession?.token||check.kind==="ready";
   const downloadBound=!!(rk||fb)&&check.mode!=="多台下载设备";
+  const savedLoader=adbOnline&&cfg.rockusb&&!devices.rockusb?.length&&!devices.fastboot?.length&&!devices.rockusb_error;
   const cards=[
     card("box","ADB",cfg.adb||"未绑定",adbOnline?"在线":check.badge,adbOnline,"adb"),
-    card("plug","串口", (cfg.port||"未选择端口")+" · "+cfg.baud+" bps",s.open?"已连接":"未连接",s.open,"port"),
-    card("chip","下载设备",rk?.id||fb?.id||(devices.rockusb?.length||devices.fastboot?.length?"未绑定":"Rockusb / Fastboot"),
-      check.mode,downloadBound,devices.fastboot?.length&&!devices.rockusb?.length?"fastboot":"rockusb")
+    card("plug","串口",cfg.port?cfg.port+" · "+cfg.baud+" bps":"仅高级调试需要",s.open?"已连接":"未连接",s.open,"port"),
+    card("chip","下载设备",savedLoader?"未进入下载模式 · "+cfg.rockusb:rk?.id||fb?.id||(devices.rockusb?.length||devices.fastboot?.length?"未绑定":"Rockusb / Fastboot"),
+      savedLoader?"已绑定":check.mode,downloadBound,devices.fastboot?.length&&!devices.rockusb?.length?"fastboot":"rockusb")
   ];
   const fingerprint=cards.map(c=>c.textContent).join("-");
   if($("channels").dataset.key!==fingerprint){$("channels").replaceChildren(...cards);$("channels").dataset.key=fingerprint;}
@@ -255,10 +261,16 @@ async function poll() {
       return;
     }
     if(guest)cfg=state.workspace;
+    if(!guest&&!station&&state.loader?.phase==="done"&&state.loader.adb===cfg.adb&&
+      state.loader.rockusb===state.workspace.rockusb&&cfg.rockusb!==state.workspace.rockusb){
+      cfg.rockusb=state.workspace.rockusb;
+      deviceOptions();
+    }
     // The live preview already checks the bound board at each connection.
     // Other views refresh ADB alone, without scanning firmware or serial ports.
-    const checkPresence=!homeView.active||station||$("mirror").classList.contains("paused");
-    if(checkPresence&&!guest&&cfg.adb&&!scanning&&!state.active&&!document.hidden&&performance.now()>=nextPresence){
+    // The panel can belong to a detached window, outside this document.
+    const checkPresence=!homeView.active||station||!devices.adb||!window.screenMirror?.receiving;
+    if(checkPresence&&!guest&&cfg.adb&&!scanning&&!state.active&&!state.loader?.busy&&!document.hidden&&performance.now()>=nextPresence){
       nextPresence=performance.now()+6000;
       try{devices=await api("devices.list",{adb_only:true});}
       catch(err){if(err.code!=="DEVICE_BUSY")throw err;}
@@ -320,7 +332,7 @@ async function detect(quiet=false) {
     throw err;
   } finally {scanning=false;$("detect").classList.remove("scanning");renderState();}
 }
-function settings(field="board") {
+function settings(field) {
   if(guest){notify("请在接板电脑上修改设备绑定");return;}
   if(!station){
     showTools();
@@ -334,7 +346,12 @@ function settings(field="board") {
       if(input.type==="checkbox") input.checked=cfg[key];else input.value=cfg[key];
     }
   }
-  $("setup").showModal();form[field].focus();
+  $("setup").showModal();loaderSetup.refresh();
+  if(field)form[field].focus();
+  else{
+    $("setup").querySelector(".title [data-close]").focus();
+    $("setup").querySelector(".body").scrollTop=0;
+  }
   api("serial.ports").then(ports=>{
     if($("setup").open){devices.serial=ports;deviceOptions();}
   }).catch(e=>notify(e.message));

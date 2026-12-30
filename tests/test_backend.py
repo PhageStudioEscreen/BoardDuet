@@ -815,14 +815,13 @@ class Integration(unittest.TestCase):
             return local_simulated_ssh(args, **kwargs) if args[0] == "ssh" else run(args, **kwargs)
 
         with patch("subprocess.run", side_effect=route):
-            rkctl.install_remote(self.root, argparse.Namespace(port=18766, host="fixture", replace=False))
-        self.assertEqual((self.root / ".local/bin/rkctl-remote").read_bytes(),
-                         Path(rkctl_remote.__file__).read_bytes())
-        self.assertEqual(json.loads((self.root / ".config/rkctl/client.json").read_text())["port"], 18766)
+            rkctl.install_remote(self.root, argparse.Namespace(port=29194, host="fixture", replace=False))
+        self.assertEqual((self.root / ".local/bin/rkctl-remote").read_bytes(), pairing.client_program())
+        self.assertEqual(json.loads((self.root / ".config/rkctl/client.json").read_text())["port"], 29194)
 
     def test_cli_proposal_round_trip(self):
         profile = self.root / "client.json"
-        pairing.pair(self.root, profile, 18766)
+        pairing.pair(self.root, profile, 29194)
         self.b.configure(dict(agent_propose=True, minutes=1440))
         with Listener(self.b, 0, remote=True) as server:
             threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -850,7 +849,7 @@ class Integration(unittest.TestCase):
 
     def test_real_tls_client_and_upload(self):
         profile = self.root / "client.json"
-        pairing.pair(self.root, profile, 18766)
+        pairing.pair(self.root, profile, 29194)
         with Listener(self.b, 0, remote=True) as server:
             threading.Thread(target=server.serve_forever, daemon=True).start()
             try:

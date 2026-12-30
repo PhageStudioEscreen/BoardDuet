@@ -5,11 +5,21 @@ description: 通过 BoardDuet 的独立程序授权或已有配对检查 ESCREEN
 
 # ESCREEN 1.91‘ 实板协作
 
+先按用户本次目标选择流程，不要顺序执行所有命令示例。接入和诊断任务只做必要的连接与只读核对，报告后结束。仅在收到明确开发需求时执行开发计划。
+
 ## 直连 Linux 编译机
 
 用户在 VS Code 内置 Copilot 中提供本次临时 `run.py` 入口时，在指定 Linux 账户的可信 EScreen 根目录使用复制的完整命令。先运行入口的 `hardware doctor --json` 和 `device status --json`。用 `hardware` 代替下文带参数的硬件客户端，`device` 代替带目标参数的 PGS 设备入口；不要重复添加站点、授权、板卡或会话。编译打包仍使用工程工具。下文的范围、请求号、风险、截图去向和回执规则不变。
 
-本机首页可直接预览可信工程的 noVNC 模拟器，模拟图不是实机验收。仅在用户要求打包、入口支持 `build.progress` 且工程提供 `dev-package` 时，使用该入口的 `build APP --out NEW_DIRECTORY`。编译状态由开发端上报，不是设备回执；不得自动信任新来源。
+以本次选择的 `apps/<id>/` 为唯一应用工作区。已有应用就地修改并保留用户改动。创建新应用时，按需求补全中英文名称与唯一的英文目录名，替换说明中的 `APP_ID`；如果说明指定了 GitHub 用户名，用它作为新应用作者。不改已有应用的作者。按工程的 `docs/new-app.md` 从 `apps/template` 创建并改好应用 ID。分析需求、补齐边界与验收条件。**只在 `apps/<id>/docs/`** 维护 `GOAL.md`（目标与验收）、`TODO.md`（分步计划）、`DONE.md`（结果与证据）。先写计划再执行，不在工程根或应用根另建副本。
+
+默认完全接管。核对当前为 `full` 后，开发优先，可直接退出占用屏幕的前台应用或游戏、结束或重启模拟器，再构建、安装和测试当前应用。常规事项自行决定，不逐步请求同意；只就关键开发取舍询问。已明确选择其他授权模式时尊重实际权限。
+
+1. **模拟。** 核对 `hardware doctor` 有 `preview.set` 后，用 `hardware preview simulator APP --project PROJECT_ID --json` 切换首页到当前应用。APP 是应用 ID，PROJECT_ID 用本次说明里的项目编号。修改后可重新请求模拟。通过 `result.program.preview` 检查显示状态，不能把它当成测试结论。
+2. **实机。** 模拟通过并且任务包含实机测试时，用 `hardware preview live --project PROJECT_ID --json` 切回实时画面。入口支持 `build.progress` 且工程提供 `dev-package` 时，用 `build APP --out NEW_DIRECTORY` 打包。按用户授权暂存、预检、安装、启动、复测目标单应用。等待必要的批准，不能自动信任新来源。编译状态不是设备回执。
+3. **用户验收。** 仅在实机测试通过后，用 `hardware notify --text '具体检查步骤和预期结果' --json` 和 `hardware preview ready --project PROJECT_ID --json` 通知用户并请求一次提示音。网页和屏幕提示音由工作台按权限处理。等待用户验收。
+
+应用图标只用小写的 `apps/icon.png` 作底，保留原外框、边距和透明轮廓，中央叠加原创带透明通道的图形。对照同级应用的视觉尺寸和对齐，导出 `apps/<id>/base/icon.png`，当前为 96×96 RGBA PNG。不要覆盖母版。
 
 不安装另一套 Copilot 或 Linux 工作台。网页由接板人接入已有工程。入口失效则停止，不搜索其他会话或回退到原配对。
 
@@ -38,15 +48,15 @@ RK_PROGRAM=(rkctl-remote --program "$HANDLE" --board "$BOARD" --session build-a)
 
 ### 网页只读检查
 
-用户要从网页检查设备时，确认独立 Linux 账户已获批准、Python 3.10+、单文件客户端 `capabilities --json` 返回 `result.web=1`。在**可信 EScreen 工程根目录**保持运行 `rkctl-remote web serve --program "$HANDLE" --board="$BOARD" --project EScreen`，不传 `--station`，不用管理账户代跑。`--project` 是名称不是路径；请用户在「编译与设备」中选项目并点「检查设备状态」。不要把进程接入当成屏幕在线或 SDK 就绪；Ctrl+C 只退出项目，不撤权。
+用户要从网页检查设备时，确认独立 Linux 账户已获批准、Python 3.10+、单文件客户端 `capabilities --json` 返回 `result.web=1`。项目已接入则复用现有进程；仅在尚未接入时，在**可信 EScreen 工程根目录**保持运行 `rkctl-remote web serve --program "$HANDLE" --board="$BOARD" --project EScreen`，不传 `--station`，不用管理账户代跑。`--project` 是名称不是路径；请用户在「编译与设备」中选项目并点「检查设备状态」。不要把进程接入当成屏幕在线或 SDK 就绪；Ctrl+C 只退出项目，不撤权。
 
 ### 单应用部署
 
-安装前用 `full`、`ask` 或 `files` 和独立核对过的公钥执行 `device stage`，它只暂存，不信任新密钥。前两种可复用原入口，仅有 `files` 时换用 `deploy`。在原工程用 `device deploy-list` 获取选项，`device deploy-plan --pick "$PICK"` 只读核对；网页操作只保持项目接入，勿重复代提交。用户明确要求 Agent 提交时，保留同一站点、入口、板卡及会话，执行 `tools/escreen device deploy --station "$STATION" --program "$HANDLE" --board "$BOARD" --session build-a --pick "$PICK" --request-id "$REQUEST_ID" --json`，安装、回滚、启动各用新请求号。`full` 提交即执行，包括降级、覆盖旧备份；其余等接板人确认。只用原参数和原号查 `device deploy-receipt`，区分等待、已安装、已运行和未知，不重放、不回退至 Shell 或刷机。
+安装前用 `full`、`ask` 或 `files` 和独立核对过的公钥执行 `device stage`，它只暂存，不信任新密钥。前两种可复用原入口，仅有 `files` 时换用 `deploy`。在原工程用 `device deploy-list` 获取选项，`device deploy-plan --pick "$PICK"` 只读核对；网页操作只保持项目接入，勿重复代提交。用户明确要求 Agent 提交时，保留同一站点、入口、板卡及会话，执行 `tools/escreen device deploy --station "$STATION" --program "$HANDLE" --board "$BOARD" --session build-a --pick "$PICK" --request-id "$REQUEST_ID" --json`，安装、回滚、启动各用新请求号。启动可自动切换实机前台；`switch_app` 表示会退出当前应用，不另发返回键或结束进程。`full` 提交即执行，包括降级、覆盖旧备份；其余等接板人确认。只用原参数和原号查 `device deploy-receipt`，区分等待、已安装、已运行和未知，不重放、不回退至 Shell 或刷机。
 
 ### 单次键盘屏幕截图
 
-仅在网页查看时，保持上述项目接入即可，**不要另发一笔给 Agent 的请求**。用户明确要求交给 Agent 时，核对 `full`、`ask` 或 `screen` 授权、客户端 `screen=1`、PGS CLI `device status` 返回 `can_request_screen=true`。生成唯一请求号，运行 `tools/escreen device screenshot --station "$STATION" --program "$HANDLE" --board "$BOARD" --session build-a --request-id "$REQUEST_ID" --out "./screen-$REQUEST_ID.png" --json`，`full` 直接取图，其余由接板人在管理网页逐张核对接收账户并确认。仅用本次成功回执对应的新 PNG；拒绝或失败不重试，不读旧文件或改用 Shell，不把图像打印到日志。
+仅在网页查看时，用首页实时画面的「截屏」即可，**不要另发一笔给 Agent 的请求**。用户明确要求交给 Agent 时，核对 `full`、`ask` 或 `screen` 授权、客户端 `screen=1`、PGS CLI `device status` 返回 `can_request_screen=true`。生成唯一请求号，运行 `tools/escreen device screenshot --station "$STATION" --program "$HANDLE" --board "$BOARD" --session build-a --request-id "$REQUEST_ID" --out "./screen-$REQUEST_ID.png" --json`，`full` 直接取图，其余由接板人在管理网页逐张核对接收账户并确认。仅用本次成功回执对应的新 PNG；拒绝或失败不重试，不读旧文件或改用 Shell，不把图像打印到日志。
 
 ### 逐笔文件审批与回执
 

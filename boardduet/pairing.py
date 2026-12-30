@@ -167,7 +167,11 @@ def _profile(state, port):
 
 
 def client_program():
-    return (ROOT / "rkctl_remote.py").read_bytes().replace(b"\r\n", b"\n")
+    # The downloadable single file must run the same fixed simulator as the
+    # desktop, under the project user's own UID, not the USB manager's.
+    client = (ROOT / "rkctl_remote.py").read_bytes().replace(b"\r\n", b"\n")
+    helper = (ROOT / "boardduet/sim_session.py").read_text("utf-8")
+    return client.replace(b"SIM_SOURCE = None", b"SIM_SOURCE = " + ascii(helper).encode("ascii"), 1)
 
 
 def payload(client):

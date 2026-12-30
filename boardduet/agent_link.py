@@ -11,7 +11,7 @@ import threading
 import time
 
 from boardduet import firmware
-from boardduet.core import Fault, atomic_json, require
+from boardduet.core import SSH_RPC_PORT, SSH_WEB_PORT, Fault, atomic_json, require
 from boardduet.pairing import COMMAND, activate, client_program, payload, profile
 
 
@@ -20,8 +20,8 @@ def settings(p):
     require(re.fullmatch(r"(?:[\w.][\w.-]{0,63}@)?[\w:][\w.:-]{0,252}", host),
             "BAD_HOST", "请填写 SSH 别名或 用户名@主机，端口请单独填写")
     port = int(p.get("port") or 0)
-    rpc = int(p.get("rpc", 18766))
-    web = int(p.get("web", 18765))
+    rpc = int(p.get("rpc", SSH_RPC_PORT))
+    web = int(p.get("web", SSH_WEB_PORT))
     require(0 <= port <= 65535 and 1 <= rpc <= 65535 and 1 <= web <= 65535 and rpc != web,
             "BAD_PORT", "端口须在 1–65535 范围，网页和 Agent 端口不能相同")
     return dict(host=host, port=port, rpc=rpc, web=web, auto=p.get("auto") is True)

@@ -140,7 +140,7 @@ def app_info(pid):
         def field(text):
             return text[:48] if isinstance(text, str) and text.isprintable() else ""
 
-        return dict(name=field(name) or match[1][:48], version=field(manifest.get("version")),
+        return dict(id=match[1], name=field(name) or match[1][:48], version=field(manifest.get("version")),
                     author=field(manifest.get("author")))
     except (OSError, ValueError, RecursionError):
         return None

@@ -1,5 +1,6 @@
 """Desktop command entry point; only serve imports the device/backend code."""
 import argparse
+import contextlib
 import http.client
 import json
 import os
@@ -9,7 +10,7 @@ import webbrowser
 from pathlib import Path
 
 import rkctl_remote
-from boardduet.core import Fault
+from boardduet.core import AGENT_TLS_PORT, SSH_RPC_PORT, WEB_PORT, Fault
 from boardduet.pairing import COMMAND, activate, pair, payload, profile
 
 
@@ -25,9 +26,22 @@ def install_remote(state, args):
     activate(state, client)
 
 
-def reopen(state):
+def reopen(state, port=None):
     try:
         info = json.loads((state / "local.json").read_text("utf-8"))
+        if not isinstance(info, dict) or (port is not None and port != info.get("port")):
+            return False
+        # A previous crash can leave local.json pointing at an unrelated listener.
+        # Verify the running instance before sending the local management token.
+        with contextlib.closing(http.client.HTTPConnection("127.0.0.1", int(info["port"]), timeout=2)) as conn:
+            conn.request("GET", "/role")
+            response = conn.getresponse()
+            if response.status != 200:
+                return False
+            role = json.loads(response.read(4096))
+            if not isinstance(role, dict) or not role.get("private") or (
+                    "instance" in info and role.get("instance") != info["instance"]):
+                return False
         rkctl_remote.Client(info, True).call("doctor")
         url = f"http://127.0.0.1:{int(info['port'])}/"
     except (OSError, ValueError, KeyError, http.client.HTTPException, rkctl_remote.ReplyError):
@@ -127,23 +141,25 @@ def main():
         parser = argparse.ArgumentParser(prog="rkctl " + sys.argv[1])
         action = sys.argv[1]
         if action == "serve":
-            parser.add_argument("--port", type=int, default=8765)
+            parser.add_argument("--port", type=int, help=f"指定工作台端口；本机默认 {WEB_PORT}，占用时自动换端口")
             parser.add_argument("--listen", choices=["127.0.0.1", "0.0.0.0"], default="127.0.0.1",
                                 help="Linux 服务监听地址；全接口模式在非回环地址使用 HTTPS")
-            parser.add_argument("--remote", action="store_true", help="启用回环 TLS 命令端口 8766")
+            parser.add_argument("--remote", action="store_true", help=f"启用回环 TLS 命令端口 {AGENT_TLS_PORT}")
             parser.add_argument("--open", action="store_true", help="打开 Web 操作台")
         elif action == "pair":
             parser.add_argument("--out", type=Path, required=True)
-            parser.add_argument("--port", type=int, default=18766, help="编译服务器回环端口")
+            parser.add_argument("--port", type=int, default=SSH_RPC_PORT, help=f"编译服务器回环端口（默认 {SSH_RPC_PORT}）")
         elif action in ("tunnel", "install-remote"):
             parser.add_argument("host", help="SSH 别名或 user@host")
-            parser.add_argument("--port", type=int, default=18766, help="编译服务器回环端口")
+            parser.add_argument("--port", type=int, default=SSH_RPC_PORT, help=f"编译服务器回环端口（默认 {SSH_RPC_PORT}）")
             if action == "install-remote":
                 parser.add_argument("--replace", action="store_true", help="替换远程客户端和现有配对")
         args = parser.parse_args(sys.argv[2:])
         if action == "serve":
-            if not (args.open and not args.remote and reopen(state)):
-                serve(state, args.port, 8766 if args.remote else None, args.open, args.listen)
+            if args.port is not None and not 0 <= args.port <= 65535:
+                parser.error("工作台端口须在 0–65535 范围内，0 表示由系统分配")
+            if not (args.open and not args.remote and reopen(state, args.port)):
+                serve(state, args.port, AGENT_TLS_PORT if args.remote else None, args.open, args.listen)
         elif action == "pair":
             pair(state, args.out, args.port)
         elif action == "install-remote":
@@ -153,7 +169,7 @@ def main():
                 parser.error("请核对 SSH 别名和反向转发端口")
             return subprocess.call(["ssh", "-NT", "-o", "ExitOnForwardFailure=yes",
                                     "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3",
-                                    "-R", f"127.0.0.1:{args.port}:127.0.0.1:8766", args.host])
+                                    "-R", f"127.0.0.1:{args.port}:127.0.0.1:{AGENT_TLS_PORT}", args.host])
         elif action == "stop":
             client = rkctl_remote.Client(json.loads((state / "local.json").read_text("utf-8")), True)
             try:

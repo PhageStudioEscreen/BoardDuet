@@ -1,4 +1,5 @@
 """Decisions can persist; session tickets, approvals of operations and input cannot."""
+import http.client
 import json
 import os
 from pathlib import Path
@@ -6,15 +7,15 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from boardduet.backend import Backend
 from boardduet.core import Fault, atomic_json
 from boardduet.program_memory import identity
 from rkctl_remote import ProgramClient, ReplyError
 from tests.fakes import FakeTools
-from tests.fixtures import listener
-from tests.test_programs import enroll, request
+from tests.fixtures import enroll, github_device, legacy_password, listener
+from tests.test_programs import request
 
 
 class Decisions(unittest.TestCase):
@@ -56,6 +57,38 @@ class Decisions(unittest.TestCase):
             current.prune()
             self.assertFalse(current.grants or current.offline())
             self.assertFalse(self.start().programs.restorable(self.issuer))
+
+    def test_password_removal_keeps_policy_dormant_until_github_sign_in(self):
+        approved = self.approve()["info"]
+        legacy_password(self.root, "old-password")
+        current = self.start()
+        with listener(current) as service, patch.object(service.stations, "start") as connect:
+            service.link = Mock()
+            service.stations.saved = {"auto": True}
+            service.restore_pending = True
+            service.restore_connections()
+            self.assertTrue(service.auth.setup)
+            self.assertFalse(current.programs.grants)
+            self.assertEqual(current.programs.offline()[0]["expires"], approved["expires"])
+
+            def unlock(**fields):
+                conn = http.client.HTTPConnection("127.0.0.1", service.server_port, timeout=4)
+                try:
+                    conn.request("POST", "/unlock", json.dumps(dict(v=1, **fields)),
+                                 {"Origin": service.launch_url().rstrip("/"), "X-RK-UI": "1"})
+                    return json.load(conn.getresponse())
+                finally:
+                    conn.close()
+
+            self.assertEqual(unlock(password="old-password")["code"], "GITHUB_REQUIRED")
+            with github_device(service):
+                self.assertTrue(unlock(github="start")["ok"])
+                connect.assert_not_called()
+                self.assertTrue(unlock(github="poll", challenge="test")["ok"])
+            service.restore_connections()
+            connect.assert_called_once_with(service.stations.saved, None)
+            service.link.restore.assert_called_once_with()
+            self.assertEqual(len(current.programs.restorable(self.issuer)), 1)
 
     def test_only_same_endpoint_uid_user_binding_scope_and_term(self):
         self.approve()

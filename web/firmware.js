@@ -470,7 +470,7 @@ const firmwarePanel=(()=>{
   function renderJobs(){
     const receipts=state.approvals||[];
     const pending=state.pending.length||receipts.filter(r=>r.state==="pending").length;
-    $("count").textContent=pending?pending+" 待确认":state.jobs.length+receipts.length;
+    $("count").textContent=pending?pending+" 待确认":Math.min(100,state.jobs.length+receipts.length);
     $("count").classList.toggle("pending",!!pending);
     const list=$("jobs");list.replaceChildren();
     for(const p of state.pending){
@@ -480,7 +480,7 @@ const firmwarePanel=(()=>{
       btn.onclick=()=>reviewPlan(p,btn);list.append(btn);
     }
     const recent=[...state.jobs,...receipts].sort((a,b)=>b.started-a.started);
-    const jobs=lookup?[recent.find(j=>j.request_id===lookup.request_id)||lookup]:recent;
+    const jobs=lookup?[recent.find(j=>j.request_id===lookup.request_id)||lookup]:recent.slice(0,100);
     for(const job of jobs){
       // A private file receipt is searchable after revocation or restart,
       // but must never be rendered as a runnable flash plan.

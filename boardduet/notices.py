@@ -10,7 +10,7 @@ from collections import deque
 from boardduet.core import Fault, require
 
 MAX_IMAGE = 720 * 1024  # Fits in one existing 1 MiB JSON request after Base64.
-MAX_NOTICES = 20
+MAX_NOTICES = 100
 
 
 def image_type(data):

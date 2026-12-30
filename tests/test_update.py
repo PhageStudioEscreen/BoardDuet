@@ -166,7 +166,7 @@ class Deployment(unittest.TestCase):
         from boardduet import updater
         with TemporaryDirectory() as tmp, patch("boardduet.updater.subprocess.run") as run, \
                 patch("boardduet.updater.build_opener") as opener:
-            (Path(tmp) / "local.json").write_text('{"port":8765}')
+            (Path(tmp) / "local.json").write_text('{"port":29191}')
             opener.return_value.open.return_value = io.BytesIO(b'{"version":"1.2.3"}')
             updater.restart(dict(state=tmp, managed=True), "1.2.3")
             run.assert_called_once_with(["systemctl", "--user", "restart", "boardduet.service"],

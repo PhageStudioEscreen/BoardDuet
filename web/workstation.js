@@ -211,7 +211,8 @@ function renderConnection(){
 function fillLink(){
   const s=state.link.saved;
   $("host").value=s.host||"";$("sshPort").value=s.port||"";
-  $("webPort").value=s.web||18765;$("rpcPort").value=s.rpc||18766;
+  $("webPort").value=s.web||$("webPort").defaultValue;
+  $("rpcPort").value=s.rpc||$("rpcPort").defaultValue;
   $("auto").checked=!!s.auto;
   $("existing").checked=state.link.paired&&!s.host;
   $("replace").checked=false;$("replace").disabled=$("existing").checked;
@@ -560,7 +561,13 @@ async function refreshStations(){
       pendingSwitch=false;
       const incoming=result.devices.find(d=>d.id.startsWith("server-"));
       if(result.program_link?.direct){
-        if($("stations").open&&!window.simulator?.resume())programAccess.open();
+        if($("stations").open&&!window.simulator?.resume()){
+          if(homeView.active&&setupFlow.supported()&&diagnostics.connection().kind==="ready"){
+            $("stations").close();
+            await poll();
+            if(!changing&&!stopped&&!$("login").open&&directory.program_link?.connection===result.program_link.connection)setupFlow.open(3);
+          }else programAccess.open();
+        }
       }else if(incoming&&!result.saved.share)await chooseStation(incoming.id);
       else $("stations").close();
     }else if(result.phase==="error")pendingSwitch=false;
@@ -569,7 +576,7 @@ async function refreshStations(){
     if(!directory)notify(err.message);
   }finally{
     if(!stopped&&!changing&&rev===listRevision)
-      directoryTimer=setTimeout(refreshStations,$("stations").open?600:2200);
+      directoryTimer=setTimeout(refreshStations,$("stations").open||$("guide").open&&directory?.busy&&directory.phase!=="online"?600:2200);
   }
 }
 function knownServer(){
@@ -610,6 +617,7 @@ $("serverHost").oninput=$("serverPort").oninput=()=>{
   // Never carry reverse access to another host, account or port.
   $("shareDevice").checked=false;
   updateServerForm();
+  if($("guide").open)guide.refresh();
 };
 $("shareDevice").onchange=()=>{$("shareHint").hidden=!$("shareDevice").checked;};
 $("stations").onclose=()=>{$("serverPassword").value="";};
@@ -622,17 +630,17 @@ action("remote",async()=>{
   $("stations").showModal();renderStations();
   if(!directory.busy)$("serverHost").focus();
 });
-$("stationForm").onsubmit=async e=>{
-  e.preventDefault();
+async function submitStation(stillInGuide=null){
   const btn=$("joinServer");
   if(btn.disabled)return;
   btn.disabled=true;
   const params={host:$("serverHost").value.trim(),port:$("serverPort").value,
     auto:$("serverAuto").checked,share:$("shareDevice").checked,direct:$("serverMode").value==="direct"};
   try{
+    if(stillInGuide&&(!params.direct||params.share))throw new Error("请重新核对连接方式。");
     if(!checkedServer&&!knownServer()){
       const reply=await api("station.probe",params);
-      if(params.host!==$("serverHost").value.trim()||params.port!==$("serverPort").value||
+      if((stillInGuide&&!stillInGuide())||params.host!==$("serverHost").value.trim()||params.port!==$("serverPort").value||
           params.direct!==($("serverMode").value==="direct"))return;
       checkedServer=reply;
       $("serverKey").textContent=reply.fingerprint;
@@ -644,10 +652,15 @@ $("stationForm").onsubmit=async e=>{
     params.password=$("serverPassword").value;
     $("serverPassword").value="";
     await api("station.connect",params);
-    pendingSwitch=true;
+    pendingSwitch=!stillInGuide;
     await refreshStations();
-  }catch(err){notify(err.message);}
-  finally{btn.disabled=false;}
+    return true;
+  }finally{btn.disabled=false;}
+}
+$("stationForm").onsubmit=async e=>{
+  e.preventDefault();
+  if($("flowSsh").contains(e.currentTarget))return $("guideNext").click();
+  try{await submitStation();}catch(err){notify(err.message);}
 };
 action("leaveServer",async()=>{
   pendingSwitch=false;

@@ -35,6 +35,7 @@ from boardduet.core import (
 )
 from boardduet.events import Journal
 from boardduet.firmware import local_folders
+from boardduet.loader import LoaderBinding
 from boardduet.notices import Notices
 from boardduet.programs import BINDING, ProgramGrants
 from boardduet.storage import Storage, partition_layout
@@ -106,6 +107,7 @@ class Backend:
         self.active = None
         self.pending = {}
         self.programs = ProgramGrants(self)
+        self.loader = LoaderBinding(self)
         self.expired_grant = 0
         self.snapshots = state / "snapshots"
         self.snapshots.mkdir(mode=0o700, exist_ok=True)
@@ -160,6 +162,8 @@ class Backend:
             raise Fault("DEVICE_BUSY", "设备正在执行其他操作", True)
         try:
             require(not self.stopping, "STOPPING", "本机服务正在退出")
+            require(not self.loader.worker or self.loader.worker is threading.current_thread(),
+                    "DEVICE_BUSY", "正在检测下载设备，请等待屏幕恢复")
             require(not self.programs.worker, "DEVICE_BUSY", "正在传输数据或执行应用操作")
             require(not self.active, "DEVICE_BUSY", "烧录期间只可观察输出")
             if board:
@@ -309,7 +313,7 @@ class Backend:
             self.term.release(owner)
         self.storage.forget_remote()
 
-    def enumerate(self, mode):
+    def enumerate(self, mode, *, strict_empty=False):
         args = {"fastboot": ["devices"], "rockusb": ["ld"], "adb": ["devices", "-l"]}[mode]
         try:
             out = self.run([str(self.tools[mode]), *args], gbk=mode == "rockusb" and sys.platform == "win32", timeout=8)
@@ -320,7 +324,11 @@ class Backend:
         if self.usb_denied(out):
             raise Fault("USB_PERMISSION", "USB 访问被拒绝，请检查 Linux udev 规则和当前用户的设备权限，重新插拔后再试")
         if mode == "rockusb":
-            return rock_devices(out)
+            rows = rock_devices(out)
+            if strict_empty and not rows:
+                require(re.search(r"connected\s*\(\s*0\s*\)", out, re.I),
+                        "DETECTION_FAILED", "无法确认下载设备数量，请检查 Rockchip 工具和驱动。")
+            return rows
         return parse_devices(out, mode == "fastboot")
 
     @staticmethod

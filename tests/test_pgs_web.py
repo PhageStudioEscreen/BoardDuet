@@ -9,7 +9,7 @@ from unittest.mock import patch
 from boardduet.core import Fault
 from rkctl_remote import Client, ProgramClient, ReplyError
 from tests.fakes import FakeDeployment, FakeTools, fake_frame, project_fixture
-from tests.fixtures import SSHFixture
+from tests.fixtures import SSHFixture, enroll
 from tests.test_station_cli import cli
 from tests.test_workstation import request
 
@@ -25,11 +25,7 @@ class WebProjects(SSHFixture):
         self.server_board.cfg.update(board=self.alias, adb="")
         self.server_board.run.adb = ""
         self.manager = Client(dict(port=self.desktop.server_port, token=self.desktop.secret), True, self.alias)
-        self.tokens = {}
-        for service in (self.desktop, self.server):
-            password = self.cfg["password"]
-            self.tokens[service] = await asyncio.to_thread(service.auth.unlock, "127.0.0.1",
-                dict(setup=True, password=password, confirm=password))
+        self.tokens = {service: enroll(service) for service in (self.desktop, self.server)}
         self.link.dispatch("station.connect", self.cfg)
         await self.wait("online")
         connection = self.link.status()["program_link"]["connection"]
@@ -64,6 +60,60 @@ class WebProjects(SSHFixture):
     async def attach(self, grant, name="Lab"):
         child, message = await self.start_project(self.folder, grant, name)
         return child, dict(target=grant["target"], grant=grant["id"], project=message["result"]["id"])
+
+    async def test_local_preview_uses_existing_worker_without_reselecting_path(self):
+        from boardduet import simulator
+        row = await self.grant(local=True, scope="ask")
+        for name in ("sim/tools/xfocus.c", "apps/demo/CMakeLists.txt"):
+            file = self.folder/name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.touch()
+        (self.folder/"apps/demo/base").mkdir()
+        (self.folder/"apps/demo/base/info.json").write_text('{"id":"demo","name":{"zh-cn":"demo"}}')
+        worker, check = await self.attach(row)
+        web, project = simulator.attached(self.server, None, row["id"], check["project"])
+        self.assertIsNone(project.sim_folder)
+        self.assertTrue(project.local_sim)
+        with simulator.channel(None, project) as channel:
+            channel.settimeout(4)
+            channel.sendall(b'{"folder":"/not/the/project","app":""}\n')
+            self.assertEqual(json.loads(channel.recv(4096))["apps"], {"demo":"demo"})
+        self.assertTrue(project.connected())
+        self.assertIsNone(worker.returncode)
+        self.assertEqual(web.info["target"], "local")
+        self.assertFalse((self.folder/"calls").exists())
+
+    async def test_app_list_is_project_scoped_read_only_and_independent_of_preview(self):
+        row = await self.grant(local=True, scope="full")
+        worker, check = await self.attach(row)
+        app_root = self.folder/"apps"
+        (app_root/"demo/base").mkdir(parents=True)
+        (app_root/"demo/base/info.json").write_text('{"id":"demo","name":{"zh-cn":"本机示例"},"version":"2.0.1","author":"Dev"}')
+        (app_root/"draft").mkdir()
+        (app_root/"broken/base").mkdir(parents=True)
+        (app_root/"broken/base/info.json").write_text("invalid")
+        (app_root/"alias").symlink_to(app_root/"demo")
+        (app_root/"icon.png").write_text("not an app")
+        (app_root/"file").touch()
+        (app_root/".hidden").mkdir()
+        (self.folder/"Makefile").write_text("sim:\n\ttouch executed\n")
+        params=dict(board=self.alias, connection="", grant=row["id"], project=check["project"])
+        def listing(**changes):
+            return request(self.server.server_port,"ui.apps",self.tokens[self.server],params=dict(params,**changes))
+        with self.server.sim_lock:
+            reply=await asyncio.to_thread(listing)
+            self.assertTrue(reply["ok"],reply)
+            self.assertEqual(reply["result"]["apps"],{"demo":"本机示例","draft":"draft","broken":"broken"})
+            self.assertEqual(set(reply["result"]["reserved"]),{"file","alias"})
+            self.assertEqual(reply["result"]["metadata"], {"demo":{"version":"2.0.1","author":"Dev"}})
+            self.assertEqual(reply["result"]["runnable"], [])
+        self.assertNotIn(str(self.folder), str(reply))
+        self.assertFalse((self.folder/"executed").exists() or (self.folder/"calls").exists())
+        for bad in (dict(project="0"*24), dict(folder="/tmp"), dict(grant="0"*32), dict(board="other")):
+            self.assertFalse((await asyncio.to_thread(listing, **bad))["ok"])
+        self.assertIsNone(worker.returncode)
+        self.server_board.programs.manage("program.revoke",dict(board=self.alias,id=row["id"]))
+        self.assertFalse((await asyncio.to_thread(listing))["ok"])
 
     async def test_same_grant_from_both_workstations_no_implicit_device_access(self):
         g = await self.grant()

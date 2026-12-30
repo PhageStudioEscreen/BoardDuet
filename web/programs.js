@@ -22,7 +22,7 @@ export default (()=>{
   }
   const policies={
     full:"完全接管：批准后可直接执行板端命令、重启、收发文件、截图、部署应用及自动烧录 boot 和 rootfs。可能覆盖设备数据，只授权给可信账户。",
-    ask:"每次询问：诊断、串口输出和图文提示无需确认。设备命令、重启、截图、文件、应用操作和烧录逐次确认。",
+    ask:"每次询问：诊断、串口输出、图文提示和已接入项目的模拟预览无需确认。设备命令、重启、截图、文件、应用操作和烧录逐次确认。",
     read:"只读：仅查看设备、读取批准后的串口输出、发送图文提示。"
   };
   function showPolicy(){
@@ -222,9 +222,89 @@ export default (()=>{
       host.append(box);
     }
   }
+  const decision=$("grantDecision"), presented=new Set();
+  let reviewing=null, deciding=false, checkingResult=false;
+  const scopeName=scope=>Array.from(scopeInput.options).find(opt=>opt.value===scope)?.textContent.replace("（默认）","")||"";
+  function finishReview(status){
+    const item=reviewing;
+    reviewing=null;
+    decision.close();
+    item?.resolve(status);
+  }
+  function review(item){
+    if(!item||item.status!=="pending"||!grantInTime(item)||guest||station||changing||stopped||
+       item.board!==state.board||!scopeName(item.scope))return Promise.resolve("ended");
+    if(reviewing)return reviewing.id===item.id?reviewing.promise:Promise.resolve("pending");
+    const promise=new Promise(resolve=>{reviewing={id:item.id,resolve};});
+    reviewing.promise=promise;
+    presented.add(item.id);
+    $("grantAccount").textContent=item.user+" @ "+item.source.split("@").pop()+" · UID "+item.uid;
+    $("grantDevice").textContent=[$("board").textContent,"ADB "+(state.workspace.adb||"未绑定"),
+      state.workspace.port&&"串口 "+state.workspace.port,state.workspace.rockusb&&"Rockusb "+state.workspace.rockusb].filter(Boolean).join(" · ");
+    $("grantPolicy").dataset.mode=item.scope;
+    $("grantPolicy").textContent=policies[item.scope]||scopeName(item.scope);
+    $("grantDuration").textContent="授权时长："+termLabel(item)+(item.remembered?" · 批准后记住":" · 仅本次连接");
+    $("grantReference").textContent="申请编号 "+item.id.slice(-8)+" · 只允许你认识的账户";
+    $("grantAsk").hidden=item.scope!=="full";
+    $("grantAllow").textContent=item.scope==="full"?"允许完全接管":"批准申请";
+    $("grantError").hidden=true;
+    decision.showModal();
+    return promise;
+  }
+  async function choose(op){
+    if(!reviewing||deciding||station||guest||changing||stopped)return;
+    const {id}=reviewing;
+    const item=state.programs.find(g=>g.id===id&&g.status==="pending"&&g.board===state.board&&grantInTime(g));
+    if(!item)return finishReview("ended");
+    deciding=true;
+    for(const button of decision.querySelectorAll("button"))button.disabled=true;
+    try{
+      const reply=await api("program."+op,{id,board:item.board});
+      await poll();
+      if(reviewing?.id!==id)return;
+      finishReview(reply.status);
+      if(submitted?.id===id){apply.open=false;result.hidden=true;submitted=null;}
+      if(!$("guide").open)notify(reply.status==="rejected"?"已拒绝申请，已返回结果。":"已批准 · "+scopeName(reply.scope)+"，已返回结果。");
+    }catch(err){
+      $("grantError").textContent=err.message;
+      $("grantError").hidden=false;
+    }finally{
+      deciding=false;
+      for(const button of decision.querySelectorAll("button"))button.disabled=false;
+    }
+  }
+  for(const [id,op] of [["grantDeny","reject"],["grantAsk","approve_ask"],["grantAllow","approve"]]){
+    $(id).onclick=event=>{if(event.detail<=1)choose(op);};
+  }
+  $("grantLater").onclick=()=>finishReview("pending");
+  decision.oncancel=e=>{e.preventDefault();if(!deciding)finishReview("pending");};
+  decision.onclose=()=>{if(!decision.open&&reviewing)finishReview("ended");};
+  async function checkReply(row){
+    if(checkingResult)return;
+    checkingResult=true;
+    try{
+      const reply=await api("program.decision",{id:row.id});
+      if(submitted!==row||!dialog.open||reply.status==="pending")return;
+      row.status=reply.status;
+      $("programHelp").textContent=reply.status==="active"?"接板人已批准 · "+scopeName(reply.scope):
+        reply.status==="rejected"?"接板人已拒绝申请，未授予权限。":"申请已失效，请重新核对连接。";
+      $("copyProgram").hidden=$("programArgs").hidden=reply.status!=="active";
+      if(reply.status==="active")row.scope=reply.scope;
+    }catch{if(submitted===row)$("programHelp").textContent="尚未收到授权结果，正在重新核对…";}
+    finally{checkingResult=false;}
+  }
   function render(){
     const rows=state.programs||[], count=state.home_programs||0, alert=$("programAlert");
     const commands=state.command_reviews||[];
+    if(reviewing&&!deciding){
+      const row=rows.find(g=>g.id===reviewing.id);
+      if(!row||row.status!=="pending"||!grantInTime(row)||station||changing)finishReview(row?.status==="active"?"active":"ended");
+    }
+    if(!reviewing&&!station&&!guest&&!document.hidden&&!document.querySelector("dialog[open]:not(#programDialog)")&&!$("programSubmit").disabled){
+      const incoming=rows.find(g=>g.status==="pending"&&!presented.has(g.id)&&grantInTime(g));
+      if(incoming)review(incoming);
+    }
+    if(dialog.open&&submitted?.awaiting&&submitted.status==="pending")checkReply(submitted);
     renderCommands($("commandReviews"),commands);
     renderCommands($("pairedReviews"),commands.filter(item=>!item.source));
     alert.hidden=!count;
@@ -239,7 +319,8 @@ export default (()=>{
     if(!dialog.open)return;
     renderTargets();
     const saved=state.saved_programs||[];
-    const list=$("programRows"), key=JSON.stringify([rows,saved]);
+    const route=compilerPanel.setup?.().view;
+    const list=$("programRows"), key=JSON.stringify([rows,saved,route?.account?.id,route?.account?.projects?.length]);
     if(list.dataset.key===key)return;
     list.dataset.key=key;
     $("manualProgramCopy").hidden=true;
@@ -249,6 +330,8 @@ export default (()=>{
     for(const item of [...rows,...saved]){
       const pending=item.status==="pending", offline=item.status==="saved";
       const card=el("section","",offline?"linkState savedGrant":"linkState"), actions=el("div","","row");
+      card.dataset.grant=item.id;
+      card.tabIndex=-1;
       const scope={...policies,version:item.used?"内核版本已查询 · 不可再次查询":"另允许查询一次内核版本（uname -r）",
         screen:"允许申请实机截图。每张单独确认，画面会交给编译账户处理；批准程序不会立即取图。",
         deploy:"仅允许读取应用选项、预检和提交方案。安装、回滚和启动均须你另行确认，不会自动信任软件源。",
@@ -281,10 +364,12 @@ export default (()=>{
         };
         actions.append(button);
       };
-      decide("revoke",pending?"拒绝":"撤销授权","danger");
+      if(pending){
+        const button=el("button","查看授权申请","primary");
+        button.onclick=()=>review(item);
+        actions.append(button);
+      }else decide("revoke","撤销授权","danger");
       if(offline){card.append(actions);list.append(card);continue;}
-      if(pending&&item.scope==="full")decide("approve_ask","改为每次询问并批准","");
-      if(pending&&scope)decide("approve",item.scope==="full"?"允许完全接管":"批准申请","primary");
       if(!pending&&combinedScope(item.scope)){
         const mode=item.scope==="full"?"ask":"full";
         const change=el("button",mode==="ask"?"改为每次询问":"切换为完全接管");
@@ -302,12 +387,11 @@ export default (()=>{
       }
       if(!pending&&item.handle){
         if(item.direct){
-          const project=el("button","接入已有工程");
+          const project=el("button","接入已有工程","primary");
           project.onclick=()=>{dialog.close();compilerPanel.openDirect(item);};
           actions.append(project);
         }
-        const copy=el("button","复制给 AI","primary");
-        if(item.direct)copy.textContent="复制给 Copilot";
+        const copy=el("button",copilot.setupLabel(item,route),item.direct?"":"primary");
         copy.onclick=()=>copyInstructions(item).catch(err=>notify(err.message));
         actions.append(copy);
       }
@@ -348,7 +432,11 @@ export default (()=>{
       }
     }
   }
-  $("programAccess").onclick=$("programAlert").onclick=$("reuseProgram").onclick=open;
+  $("programAccess").onclick=$("reuseProgram").onclick=open;
+  $("programAlert").onclick=()=>{
+    if(homeView.active&&setupFlow.pending())setupFlow.open(2);
+    else open();
+  };
   toggle.onclick=async()=>{
     const link=channel();
     if(!link||switching||guest||station)return;
@@ -383,40 +471,40 @@ export default (()=>{
       const localReview=remote||choice.value==="local";
       // When the reviewer is here, the approved card owns the handoff.
       // A different workstation can only show the public request parameters.
-      $("copyProgram").hidden=localReview;
+      row.awaiting=!localReview;
+      $("programArgs").hidden=!localReview&&row.status==="pending";
+      $("copyProgram").hidden=localReview||row.status==="pending";
       $("programHelp").textContent=row.restored?"已恢复原批准，旧入口已失效。":
         "已发往 "+choice.textContent+"。请在接板端核对申请 "+row.id+"，批准后将说明交给 "+user+" 账户的 AI 工具。";
       $("programArgs").textContent=row.direct?"可从已批准的账户接入工程或复制新入口给 VS Code 内置 Copilot。":
         "--program "+row.handle+" --board="+row.board;
       result.hidden=false;
       await poll();
-      if(localReview)$("programRows").scrollIntoView({block:"nearest"});
+      if(localReview&&dialog.open&&submitted===row){
+        if(row.status==="pending")await review(state.programs.find(item=>item.id===row.id));
+        const card=Array.from($("programRows").children).find(item=>item.dataset.grant===row.id);
+        card?.focus({preventScroll:true});
+        card?.scrollIntoView({block:"center"});
+      }
     }catch(err){notify(err.message);}
     finally{$("programSubmit").disabled=false;}
   };
   async function copyInstructions(item){
     if(!item||!grantInTime(item))throw new Error("申请已过期，请重新申请");
-    const args=" --program "+item.handle+" --board="+item.board+" --session=pgs";
-    const pgs=item.target?"在 EScreen 工程中若有 tools/escreen，请用编译端命令核对设备：tools/escreen device status --station="+item.target+args+" --json。--station 只传给 tools/escreen。如果使用单文件脚本，将 PGS_RKCTL_REMOTE 设为它的绝对路径。\n":"";
-    const text=item.direct?compilerPanel.instructions(item):"请在编译服务器的 "+item.user+" 账户下使用 BoardDuet。先运行 rkctl-remote capabilities --json 检查是否支持 program 和 notify。\n"+
-      pgs+"硬件诊断命令：rkctl-remote"+args+" doctor --json\n"+
-      (compilerPanel.instructions?.(item)||"")+
-      (item.scope==="screen"?"只有我明确要把图片交给你时，才用 tools/escreen device screenshot 单独申请一张，给出请求号及新 PNG 文件名，由接板人确认。不要自动截图或发送图片。\n":"")+
-      "每次都保留 --program、--board 和同一 --session，核对申请编号 "+item.id+" 和实际授权范围。可以用 notify 发图文。失败时请停止并报告原因，不要切换身份。"+
-      (combinedScope(item.scope)?"\n先用 doctor 核对当前授权模式，结果不明只查原请求。":"不要重启或烧录。")+
-      (item.scope==="files"?"\n只在我指定收发文件时使用 adb pull 或 adb push，设备路径限 /tmp/boardduet/ 下单个文件。每笔带唯一 --request-id 和 --purpose 说明，等待我确认；结果不明只用 job find 查询原请求号。":"");
+    const message=copilot.setup(item,compilerPanel.setup?.().view);
+    if(!message)throw new Error("授权或设备信息已变化，请重新核对。");
     try{
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(message);
       $("manualProgramCopy").hidden=true;
       notify(item.direct?"已复制，请粘贴到 VS Code 内置 Copilot。":"已复制，请粘贴到编译端使用的 AI 工具");
     }catch{
       $("manualProgramCopy").hidden=false;
-      $("programText").value=text;
+      $("programText").value=message;
       $("programText").focus();
       $("programText").select();
     }
   }
   action("copyProgram",()=>copyInstructions(submitted));
   action("downloadProgram",async()=>save(await api("program.client"),"rkctl-remote.py"));
-  return {render,open,activity,fileStates,screenReview};
+  return {render,open,activity,fileStates,screenReview,policies,termLabel,review};
 })();

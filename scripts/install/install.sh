@@ -96,7 +96,7 @@ UNIT
         systemctl --user daemon-reload
         systemctl --user enable --now boardduet.service
         sudo loginctl enable-linger "$(id -un)"
-        echo "User service enabled on localhost only."
+        echo "User service enabled on localhost only. Check the actual address with: journalctl --user -u boardduet -n 10"
     elif [[ $mode == --no-start ]]; then
         return
     elif [[ -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]]; then
@@ -105,7 +105,7 @@ UNIT
         echo "No desktop detected. Start with: boardduet serve"
         return
     fi
-    echo "BoardDuet: http://127.0.0.1:8765/"
+    echo "BoardDuet default: http://127.0.0.1:29191/ (a free port is selected if busy)."
 }
 
 cleanup() {

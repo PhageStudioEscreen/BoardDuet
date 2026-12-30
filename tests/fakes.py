@@ -162,6 +162,32 @@ class FakeTools:
         raise AssertionError(args)
 
 
+class LoaderTools(FakeTools):
+    """Change only the simulated USB inventory, never a physical board."""
+    empty = "List of rockusb connected(0)"
+    device = "List of rockusb connected(1)\nDevNo=1 LocationID=123 Mode=Loader"
+
+    def __init__(self):
+        super().__init__()
+        self.model = "PhageStudio EScreen 1.91"
+        self.fb = ""
+        self.ld = self.empty
+        self.loader = self.device
+        self.restored = self.adb
+        self.operations = []
+
+    def __call__(self, args, **kwargs):
+        if args[1:] == ["-s", "ADB1", "reboot", "loader"]:
+            self.operations.append("reboot loader")
+            self.adb, self.ld = "", self.loader
+            return ""
+        if args[1:] == ["rd"]:
+            self.operations.append("rd")
+            self.adb, self.ld = self.restored, self.empty
+            return ""
+        return super().__call__(args, **kwargs)
+
+
 def fake_adb_console(folder):
     """PTY-like echo fixture; never interpret input as a host shell command."""
     path = folder / "adb"

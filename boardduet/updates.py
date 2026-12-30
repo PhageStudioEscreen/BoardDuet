@@ -5,13 +5,12 @@ import io
 import json
 import platform
 import re
-import ssl
 import sys
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-from boardduet.core import ROOT, Fault, require
+from boardduet.core import ROOT, Fault, https_context, require
 
 VERSION = (ROOT / "VERSION").read_text("ascii").strip()
 RELEASES = "https://github.com/PhageStudioEscreen/BoardDuet/releases"
@@ -79,11 +78,7 @@ def catalog():
 
 
 def open_official(url, timeout):
-    context = ssl.create_default_context()
-    if getattr(sys, "frozen", False):
-        import certifi
-        context.load_verify_locations(cafile=certifi.where())
-    return urlopen(Request(url, headers={"User-Agent": "BoardDuet"}), timeout=timeout, context=context)
+    return urlopen(Request(url, headers={"User-Agent": "BoardDuet"}), timeout=timeout, context=https_context())
 
 
 def select(rows, preview, filename=None):

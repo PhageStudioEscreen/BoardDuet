@@ -15,6 +15,7 @@ UPLOADS = ("artifact.begin", "artifact.chunk", "artifact.finish", "artifact.abor
 JOBS = ("job.find", "job.get", "events")
 PROPOSALS = (*UPLOADS, "flash.plan", "flash.request", "flash.withdraw", *JOBS)
 FIELDS = {
+    "preview.set": ("mode", "app", "project"),
     "doctor": (), "devices.list": (), "serial.tail": ("after", "raw", "lines"),
     "notify": ("title", "text", "image"),
     "build.progress": ("app", "job", "state"),
@@ -39,6 +40,7 @@ class ProgramGrants:
         self.grants = {}
         self.saved = ApprovalStore(backend, self.binding())
         self.commands = {}
+        self.rejected = {}
         self.worker = None
 
     def review_command(self, action, params, owner, grant=None):
@@ -264,7 +266,7 @@ class ProgramGrants:
                 require(grant and grant.get("file") and grant["info"]["board"] == p["board"],
                         "STALE_REQUEST", "未找到本机文件申请")
                 return grant["file"].decide(action == "program.approve_file", p)
-            require(action in ("program.approve", "program.approve_ask", "program.revoke") and set(p) == {"id", "board"},
+            require(action in ("program.approve", "program.approve_ask", "program.revoke", "program.reject") and set(p) == {"id", "board"},
                     "DENIED", "只能在接板端批准或撤销指定申请")
             if action == "program.revoke" and p["id"] in self.saved.rows:
                 row = self.saved.rows[p["id"]]
@@ -282,6 +284,12 @@ class ProgramGrants:
                 self.drop(grant)
                 return dict(info, status="revoked")
             require(info["status"] == "pending", "ALREADY_GRANTED", "已经处理过该申请")
+            if action == "program.reject":
+                if len(self.rejected) >= MAX_GRANTS:
+                    self.rejected.pop(next(iter(self.rejected)))
+                self.rejected[info["id"]] = (grant["ticket"], grant["parent"])
+                self.drop(grant)
+                return dict(id=info["id"], status="rejected")
             scope = info["scope"]
             if action == "program.approve_ask":
                 require(info["scope"] == "full", "DENIED", "只有完全接管申请可以改为每次询问")
@@ -297,6 +305,10 @@ class ProgramGrants:
     def rpc(self, action, p, parent=None):
         with self.board.gate:
             self.prune()
+            decision = self.rejected.get(p["id"]) if action == "program.check" else None
+            if decision and parent is decision[1] and isinstance(p.get("ticket"), str) and secrets.compare_digest(
+                    decision[0].encode(), p["ticket"].encode()):
+                raise Fault("GRANT_REJECTED", "接板人已拒绝授权申请")
             grant = self.grants.get(p["id"])
             require(grant and grant["parent"] is parent and not self.board.stopping
                     and isinstance(p.get("ticket"), str)
@@ -360,11 +372,14 @@ class ProgramGrants:
                 capabilities.extend((*transfers.FIELDS, *JOBS))
             if scope in access.PROFILES:
                 capabilities.extend(access.COMMANDS)
+                capabilities.append("preview.set")
                 capabilities.append("flash.run")
                 capabilities = list(dict.fromkeys(capabilities))
             if scope == "version" and not info.get("used"):
                 capabilities.append("adb.version")
             public = {k: info[k] for k in ("id", "scope", "expires", "used") if k in info}
+            if "preview" in info:
+                public["preview"] = info["preview"].copy()
             if access.supports(scope, "files"):
                 public.update(directory=adb_files.DIRECTORY, max_bytes=adb_files.MAX_BYTES)
             info.setdefault("verified", time.time())
@@ -382,6 +397,21 @@ class ProgramGrants:
             return screen.invoke(b, grant, owner, action, p, preview)
         if access.supports(scope, "deploy") and action in deployment.FIELDS:
             return deployment.invoke(b, grant, owner, action, p, preview)
+        if action == "preview.set":
+            require(scope in access.PROFILES, "DENIED", "需要每次询问或完全接管授权")
+            mode, app, project = p.get("mode"), p.get("app"), p.get("project")
+            require(mode in ("simulator", "live", "ready") and isinstance(app, str)
+                    and (re.fullmatch("[a-zA-Z0-9_]{1,64}", app) if mode == "simulator" else not app)
+                    and isinstance(project, str) and re.fullmatch("[a-f0-9]{24}", project),
+                    "BAD_INPUT", "无效的预览请求")
+            now = time.time()
+            if mode == "ready":
+                require(now - grant.get("last_alert", 0) >= 10, "DEVICE_BUSY", "刚刚已发送验收提示")
+                grant["last_alert"] = now
+                b.notices.publish(owner.rsplit("/", 1)[1], {"title": "请验收", "text": "Copilot 邀请你检查实机效果。"},
+                                  program=info["id"])
+            info["preview"] = dict(id=secrets.token_hex(16), project=project, mode=mode, app=app, ts=now, state="queued")
+            return info["preview"].copy()
         if action == "build.progress":
             # A compiler can report only its own build, never a device receipt.
             require(info.get("direct") and owner.endswith("/pgs"), "DENIED", "仅用于直连工程编译")

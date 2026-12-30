@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import asyncssh
+from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 
 from boardduet.agent_link import Link
 from boardduet.backend import Backend
@@ -21,6 +22,31 @@ from boardduet.core import ROOT, atomic_json
 from boardduet.pairing import COMMAND, INSTALL
 from boardduet.server import Listener
 from tests.fakes import FakeTools
+
+
+def legacy_password(state, password):
+    """Reproduce a pre-GitHub installation; production can no longer create one."""
+    record = Argon2id(salt=secrets.token_bytes(16), length=32, iterations=3, lanes=2,
+                      memory_cost=65536).derive_phc_encoded(password.encode())
+    path = state / "web-password.hash"
+    with path.open("xb") as out:
+        path.chmod(0o600)
+        out.write(record.encode("ascii") + b"\n")
+
+
+@contextlib.contextmanager
+def github_device(service, login="TestUser", uid=42):
+    """Stub only GitHub's device exchange; keep real owner and session checks."""
+    flow = service.auth.github
+    with patch.object(flow, "start", return_value=dict(challenge="test", user_code="TEST-CODE", wait=0)), \
+            patch.object(flow, "poll", return_value=dict(login=login, id=uid)):
+        yield
+
+
+def enroll(service):
+    with github_device(service):
+        return service.auth.github_login(service.launch_url().rstrip("/"),
+                                         dict(github="poll", challenge="test"), False)
 
 
 @contextlib.contextmanager
@@ -131,7 +157,7 @@ class SSHFixture(unittest.IsolatedAsyncioTestCase):
             *a, **kw, config=None)))
         self.ops = []
         server = await asyncssh.create_server(lambda: self.ssh, "127.0.0.1", 0,
-            server_host_keys=[asyncssh.generate_private_key("ssh-ed25519")], process_factory=self.process,
+            server_host_keys=[asyncssh.generate_private_key("ssh-ed25519")], process_factory=self.process, encoding=None,
             sftp_factory=lambda channel: asyncssh.SFTPServer(channel, chroot=os.fsencode(self.home)))
         self.addAsyncCleanup(server.wait_closed)
         self.addCleanup(server.close)
@@ -150,6 +176,28 @@ class SSHFixture(unittest.IsolatedAsyncioTestCase):
 
     async def process(self, process):
         from boardduet.direct import session_command
+        from boardduet.simulator import command
+        if process.command == command():
+            self.ops.append("simulate")
+            child = await asyncio.create_subprocess_exec(
+                sys.executable, "-I", "-B", "-u", str(ROOT/"boardduet/sim_session.py"),
+                cwd=self.home, env=dict(PATH=os.defpath, HOME=str(self.home)),
+                stdin=-1, stdout=-1, stderr=asyncio.subprocess.DEVNULL)
+            async def pump(source, sink):
+                while data := await source.read(65536):
+                    sink.write(data)
+                    await sink.drain()
+            tasks = [asyncio.create_task(pump(process.stdin, child.stdin)),
+                     asyncio.create_task(pump(child.stdout, process.stdout))]
+            try:
+                await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                child.stdin.close()
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                process.exit(await asyncio.wait_for(child.wait(), 6))
+            return
         if process.command == session_command():
             self.ops.append("direct")
             child = await asyncio.create_subprocess_exec(
@@ -158,11 +206,11 @@ class SSHFixture(unittest.IsolatedAsyncioTestCase):
                 stdin=-1, stdout=-1, stderr=-1)
             try:
                 while line := await child.stdout.readline():
-                    process.stdout.write(line.decode())
+                    process.stdout.write(line)
                     chunk = await process.stdin.readline()
                     if not chunk:
                         break
-                    child.stdin.write(chunk.encode())
+                    child.stdin.write(chunk)
                     await child.stdin.drain()
             finally:
                 child.stdin.close()
@@ -174,10 +222,10 @@ class SSHFixture(unittest.IsolatedAsyncioTestCase):
         self.ops.append(op)
         child = await asyncio.create_subprocess_exec(sys.executable, "-c", INSTALL, op, cwd=self.home,
             env=dict(os.environ, HOME=str(self.home), RKCTL_HOME=str(self.home / ".rkctl")), stdin=-1, stdout=-1, stderr=-1)
-        data = (await process.stdin.read()).encode() if op != "check" else b""
+        data = await process.stdin.read() if op != "check" else b""
         out, err = await child.communicate(data)
-        process.stdout.write(out.decode())
-        process.stderr.write(err.decode())
+        process.stdout.write(out)
+        process.stderr.write(err)
         process.exit(child.returncode)
 
     async def wait(self, phase):
