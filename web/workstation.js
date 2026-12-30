@@ -33,7 +33,7 @@ function displayUpdate(automatic=false){
     status.textContent=item?.latest?"当前不低于最新"+label+" v"+item.latest:"暂无可用"+label;
   }else{
     const ready=item.downloads.some(file=>file.name===updateCatalog.installer);
-    status.textContent=ready?"升级会断开连接并重启工作台，保留配置和密码。"+
+    status.textContent=ready?"仅重启并更新工作台，保留登录配置、开发环境和工程。"+
         (updateCatalog.installer.endsWith(".deb")?"安装及回滚需要系统授权。":""):
       item.downloads.length?"当前环境请下载后手动安装。":"当前平台的安装包尚未就绪，请稍后再检查。";
     $("releaseNotes").hidden=!item.notes;

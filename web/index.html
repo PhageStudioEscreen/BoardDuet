@@ -12,7 +12,7 @@
 <script src="/identity.js" defer></script>
 <script src="/collaboration.js" defer></script><script src="/workstation.js" defer></script><script src="/firmware.js" defer></script>
 <script src="/home.js" defer></script><script src="/mirror.js" defer></script>
-<script src="/preview-audio.js" defer></script><script src="/simulator.js" defer></script><script src="/contribute.js" defer></script><script src="/publisher.js" defer></script><script src="/dev-checks.js" defer></script><script src="/windows-host.js" defer></script><script src="/dev-trial.js" defer></script><script src="/dev-preparation.js" defer></script><script src="/development.js" defer></script><script src="/session.js" defer></script>
+<script src="/preview-audio.js" defer></script><script src="/simulator.js" defer></script><script src="/contribute.js" defer></script><script src="/publisher.js" defer></script><script src="/dev-checks.js" defer></script><script src="/windows-host.js" defer></script><script src="/dev-trial.js" defer></script><script src="/dev-preparation.js" defer></script><script src="/sdk-manager.js" defer></script><script src="/development.js" defer></script><script src="/session.js" defer></script>
 </head>
 <body class="locked">
 <header><div class="wrap bar">
@@ -416,22 +416,31 @@
 </dialog>
 <dialog id="development" aria-labelledby="devTitle" closedby="none">
   <div class="title"><h2 id="devTitle" data-i="book">开发环境</h2><span id="devBadge"></span><span class="spacer"></span>
+    <button id="devToolUpdates" class="link" aria-haspopup="dialog">BoardDuet 更新</button>
     <button id="devSwitch" class="link">切换开发方式</button>
   </div>
   <ol id="devSteps" aria-label="开发步骤"><li>选择方式</li><li>检查工具</li><li>准备环境</li><li>准备工程</li><li>开始开发</li></ol>
   <div class="body">
     <ol id="devPhases" aria-label="准备开发环境" hidden><li>必备工具</li><li>开发镜像</li><li>应用 SDK</li><li>获取工程</li></ol>
     <h3 id="devHeading"></h3><p id="devHint"></p>
+    <div id="devChoices" class="stack" hidden>
+      <div id="devScopes" role="group" aria-label="开发内容">
+        <button id="devAppsOnly" aria-pressed="true"><strong>仅应用开发</strong><span>开发和测试应用，只下载必要工具。</span></button>
+        <button id="devFull" aria-pressed="false"><strong>完整 SDK 开发</strong><span>包含应用工程和系统源码，可构建固件。</span></button>
+      </div>
+      <button id="devSdkManage" class="link" hidden>管理已安装的 SDK</button>
+      <strong>选择开发电脑</strong>
+    </div>
     <div id="devModes">
       <button id="devLocal"><strong>单机开发 <small>推荐</small></strong><span id="devLocalText"></span><b>使用单机开发 →</b></button>
       <button id="devRemote"><strong>双机开发</strong><span id="devRemoteText"></span><b>使用双机开发 →</b></button>
     </div>
     <section id="devAssets" class="stack" hidden>
       <div id="devStorage" class="stack" hidden>
-        <strong id="devDisk"></strong><p>开发镜像、应用 SDK 和工程使用 Docker 数据盘。想换盘？请先在 Docker Desktop 更改位置，再回来重新检测。</p>
+        <strong id="devDisk"></strong><p>开发镜像、SDK 和工程使用 Docker 数据盘。想换盘？请先在 Docker Desktop 更改位置，再回来重新检测。</p>
         <button id="devDiskHelp" class="link">如何更改存储位置？</button>
       </div>
-      <div id="devAssetList"></div><button id="devBuildInstead" class="link" hidden>改为在本机制作镜像</button>
+      <div id="devAssetList"></div><button id="devSdkUpdate" class="link" hidden>更新应用 SDK</button><button id="devBuildInstead" class="link" hidden>改为在本机制作镜像</button>
     </section>
     <section id="devTools" class="stack" hidden>
       <div id="devToolList"></div>
@@ -463,11 +472,13 @@
       <div class="row" id="devFolderRow"><input id="devFolder" aria-label="工程目录" readonly><button id="devPick" data-i="folder">浏览</button></div>
       <label id="devVolumeRow" hidden>本机开发环境中的工程<select id="devVolume"></select></label>
       <p id="devDestination"></p>
+      <div id="devSdkFacts" hidden></div>
     </section>
     <section id="devResult" class="stack" hidden>
       <div id="devFacts"></div>
       <button id="identitySetup" class="link" aria-haspopup="dialog" hidden>管理开发签名与键盘信任</button>
       <p id="devShareHint" hidden>以后想把应用合并到官方工程？从首页「贡献到主线」按提示配置 Git 和 GitHub CLI、创建 Fork 和提交 PR。</p>
+      <p id="devFullReady" hidden></p>
       <p id="devCopilot">打开工程后，在 VS Code 内置 Copilot 中登录并发送一条消息，确认可以对话。工作台登录与 Copilot 登录相互独立。</p>
       <a href="https://code.visualstudio.com/docs/setup/copilot" target="_blank" rel="noreferrer">查看 Copilot 登录方法 ↗</a>
     </section>
@@ -480,13 +491,17 @@
       <p>熟悉开发工具？你可以自行配置环境，之后也能从首页「开发环境」继续设置。</p>
       <div id="devFirmware" hidden>
         <button id="devFirmwareOpen" class="link">打开 Ubuntu 固件工作区</button>
-        <p id="devFirmwareHint" role="status">仅用于固件开发。首次在 Docker 数据盘准备 Ubuntu 工具，不自动下载源码。若想换盘，请先在 Docker Desktop 调整数据盘位置。</p>
+        <p id="devFirmwareHint" role="status">手动使用 Ubuntu 终端或编辑器，不自动下载源码。需要引导时请选择「完整 SDK 开发」。若想换盘，请先在 Docker Desktop 调整数据盘位置。</p>
       </div>
       <button id="devManualSetup" class="link" aria-haspopup="dialog">退出向导，手动配置开发环境</button>
     </details>
   </div>
   <div class="actions"><button id="devBack">上一步</button><button id="devOther" class="link"></button>
     <span class="spacer"></span><button id="devNext" class="primary"></button></div>
+</dialog>
+<dialog id="devUpdateDialog" aria-labelledby="devUpdateHeading">
+  <div class="title"><h2 id="devUpdateHeading">BoardDuet 更新</h2><button data-close class="icon" data-i="x" aria-label="关闭"></button></div>
+  <div class="body stack"><p>只更新工作台本身，不会更换 SDK、工程或键盘固件。</p><div id="devUpdateBody"></div></div>
 </dialog>
 <dialog id="devExit" class="setupPrompt" aria-labelledby="devExitTitle">
   <div class="title"><h2 id="devExitTitle">改为手动配置开发环境？</h2></div>
@@ -673,7 +688,7 @@
       </div>
     </details>
     <details id="updates" hidden>
-      <summary>软件更新 · <span id="appVersion"></span><span id="newVersion"></span></summary>
+      <summary>BoardDuet 工作台更新 · <span id="appVersion"></span><span id="newVersion"></span></summary>
       <div class="stack">
         <div class="row"><button id="checkUpdate" type="button">检查更新</button>
           <a href="https://github.com/PhageStudioEscreen/BoardDuet/releases" target="_blank" rel="noreferrer">GitHub 发布页</a></div>

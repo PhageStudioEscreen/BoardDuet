@@ -6,6 +6,8 @@ BoardDuet lets developers and AI agents share a physical board. Monitor serial o
 
 > **Development build only**: the existing paired CLI can send text and screenshots without a separate model or API key. With [proposal-only access](./docs/user-guide.md#让-ai-准备由你决定是否更新), it can stage firmware for your review without shell access or automatic flashing. Use matching workbench and client versions.
 
+The [development wizard](./docs/user-guide.md#开发环境) offers app-only development or a complete RK3506 SDK. Choose where to work and check SDK updates independently of BoardDuet releases. Neither operation flashes the keyboard.
+
 ## One-line install or upgrade
 
 Run **one** command on the computer connected to the keyboard. Desktop packages include ADB, Fastboot and `upgrade_tool`. No GitHub login, repository checkout or Android SDK is required.

@@ -28,7 +28,7 @@ const devChecks=(()=>{
     }
     box.hidden=false;box.scrollIntoView({block:"nearest"});
   }
-  function linux(r){
+  function linux(r,full=false){
     const arch=r.system==="linux"&&["x86_64","amd64"].includes(r.cpu.toLowerCase());
     const python=r.python[0]>3||r.python[0]===3&&r.python[1]>=10;
     const show=(title,hint)=>()=>help(title,[hint]);
@@ -41,6 +41,13 @@ const devChecks=(()=>{
     for(const [tool,title] of [["openssl","OpenSSL"],["make","Make"]]){
       const found=!r.missing.includes(tool);
       rows.push([title,found?"已找到":"未找到",found,"查看说明",show(title,"Ubuntu 可通过软件包 "+tool+" 安装此工具。完成后点击「重新检测」。")]);
+    }
+    if(full){
+      for(const tool of ["git","curl","tar","gzip","python2"]){
+        const found=Array.isArray(r.fullMissing)&&!r.fullMissing.includes(tool);
+        rows.push([tool==="python2"?"Repo 所需 Python 2.7":tool,found?"已找到":"未找到",found,"查看说明",
+          show("完整 SDK",tool==="python2"?"底包的 Repo 需要 Python 2.7，请单独安装，不要更换系统默认 Python。":"请在实际开发电脑安装 "+tool+"，再重新检测。")]);
+      }
     }
     render("devHostList",rows);
     return rows.every(row=>row[2]);

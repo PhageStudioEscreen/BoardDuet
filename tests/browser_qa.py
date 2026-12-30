@@ -387,6 +387,14 @@ class Browser(SSHFixture):
                 def request(params):
                     if params["op"] == "tools":
                         return dict(editor="Code.exe", containers=True, docker=dict(home="C:/Work"), assets=assets)
+                    if params["op"] == "catalog":
+                        self.assertTrue(params["refresh"])
+                        return dict(assets=dict(assets,updateId="checked",newVersion="2.3.5",newSize=sdk["size"]))
+                    if params["op"] == "sdkUpdate":
+                        self.assertTrue(params["confirm"] and params["updateId"]=="checked")
+                        attempts.append("update")
+                        assets.update(sdkVersion="2.3.5")
+                        return dict(job=dict(phase="done",result=assets))
                     if params["op"] == "prepareAsset":
                         attempts.append((params["asset"], params["confirm"], params["local"]))
                         if params["asset"] == "image":
@@ -424,6 +432,16 @@ class Browser(SSHFixture):
                     await page.wait_for_selector('#devHint:has-text("无需重复下载")')
                     await page.wait_for_selector('#devNext:enabled:has-text("下一步")')
                     self.assertEqual(attempts, [("image", True, False), ("sdk", True, False), ("sdk", True, False)])
+                    await page.click('#devOther:has-text("检查 SDK 更新")')
+                    await page.wait_for_selector('#devSdkUpdate:has-text("2.3.5")')
+                    page.once("dialog",lambda d:d.dismiss())
+                    await page.click("#devSdkUpdate")
+                    self.assertNotIn("update", attempts)
+                    page.once("dialog",lambda d:d.accept())
+                    await page.click("#devSdkUpdate")
+                    await page.wait_for_selector('#devAssetList:has-text("2.3.5")')
+                    self.assertEqual(attempts.count("update"),1)
+                    self.assertFalse(await page.is_visible("#devSdkUpdate"))
             await browser.close()
 
     async def test_missing_distribution_does_not_fake_success_or_autofallback(self):
@@ -538,6 +556,131 @@ class Browser(SSHFixture):
                 await page.click("#devRemote")
                 await page.click("#devAdvanced summary")
                 self.assertFalse(await page.is_visible("#devFirmwareOpen"))
+            await browser.close()
+
+    @unittest.skipUnless(sys.platform=="linux","Linux full SDK directory picker")
+    async def test_full_sdk_native_folder_and_resume(self):
+        from boardduet import dev_host, dev_sources
+        from tests.catalog_fixture import catalog
+        from tests.test_managed_sdk import release
+        self.b.run=FakeTools()
+        destination = self.home/"My SDK"
+        destination.mkdir()
+        environment=dict(dev_host.environment(), home=str(self.home), fullMissing=["python2"])
+        channel=json.dumps(dict(catalog(),full=release())).encode()
+        async with async_playwright() as pw:
+            browser = await getattr(pw, os.getenv("RK_BROWSER", "chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            with listener(self.b) as service, patch("boardduet.editor.discover",return_value=Path("/usr/bin/code")), \
+                    patch.object(dev_host,"environment",return_value=environment), patch.object(dev_sources,"fetch",return_value=channel):
+                page = await browser.new_page(viewport={"width":390,"height":720})
+                page.set_default_timeout(8000)
+                await self.open_workstation(page, service, onboarding=True)
+                await page.click("#devFull")
+                self.assertTrue(await page.locator("#development .body").evaluate("el=>el.scrollWidth<=el.clientWidth"))
+                await page.click("#devLocal")
+                await page.click("#devNext:enabled")
+                await page.click('#devHostList [data-check=fail]:has-text("Python 2.7")')
+                self.assertTrue(await page.is_disabled("#devNext"))
+                environment["fullMissing"]=[]
+                await page.click("#devOther")
+                await page.click("#devNext:enabled")
+                await page.wait_for_selector('#devSdkFacts:has-text("完整 SDK")')
+                await page.click("#devPick")
+                await page.click('#folderList button:has-text("My SDK")')
+                await page.wait_for_selector('#folderTrail [aria-current]:has-text("My SDK")')
+                await page.click("#chooseFolder")
+                await page.wait_for_selector('#devDestination:has-text("My SDK/BoardDuet-RK3506")')
+                await page.reload()
+                await page.wait_for_selector('#devDestination:has-text("My SDK/BoardDuet-RK3506")')
+                self.assertEqual(await page.input_value("#devFolder"),str(destination))
+                self.assertFalse(any(destination.iterdir()))
+                self.assertFalse(service.development.assets.status())
+            await browser.close()
+
+    async def test_full_sdk_and_independent_tool_updates(self):
+        from tests.catalog_fixture import catalog
+        self.b.run = FakeTools()
+        status = self.b.status
+        hardware = dict(cpu="AMD64", vendor="Intel", build=26300, ram=32*1024**3, free=88*1024**3,
+                        capability=True, firmware=False, whp=1, vmp=1, home="C:/Users/test")
+        assets = dict(image=True, imageSource="pull", imageRef=catalog()["image"], sdk=False)
+        docker = dict(desktop=True, running=True, engine="ok", version="test", home=hardware["home"],
+                      storage=dict(backend="docker-vmm",drive="D:",free=40000000000))
+        calls = []
+        async with async_playwright() as pw:
+            browser = await getattr(pw, os.getenv("RK_BROWSER", "chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            with listener(self.b) as service, patch.object(self.b,"status",side_effect=lambda *a,**kw:
+                    dict(status(*a,**kw),system="win32")):
+                dev = service.development
+                original = dev.request
+                root = "/home/builder/rk3506/BoardDuet-RK3506"
+
+                def request(p):
+                    op = p["op"]
+                    calls.append(op)
+                    if op=="tools":
+                        return dict(editor="Code.exe", containers=True, assets=assets, docker=docker)
+                    if op=="environment":
+                        return hardware
+                    if op=="sdkPlan":
+                        self.assertTrue(p["confirm"] and p["scope"]=="full")
+                        saved = dev.data.get("full",{}).get("local")
+                        return dict(compatible=True,writable=True,missing=[],free=66*1024**3,root=root,
+                                    profile=saved,current=saved and saved["current"],version="a"*12 if not saved else "b"*12,
+                                    size=2136237081,projects=45,token="reviewed",source="online",same=False)
+                    if op=="sdkApply":
+                        self.assertTrue(p["confirm"] and p["token"]=="reviewed")
+                        return dict(job=dict(id="fixture",phase="syncSdk"))
+                    if op=="assetProgress":
+                        self.assertEqual(p["id"],"fixture")
+                        current = dict(version=("b" if dev.data.get("full") else "a")*12)
+                        profile = dict(current=current,parent="/home/builder/rk3506",root=root,mode="local",id="ready")
+                        dev.save(full=dict(local=profile),scope="full",fullMode="local",onboarding="configured")
+                        return dict(phase="done",result=dict(current=current,root=root,profile=profile))
+                    if op=="sdkOpen":
+                        self.assertEqual(p["id"],"ready")
+                        return dict(editor=True)
+                    return original(p)
+
+                with patch.object(dev,"request",side_effect=request):
+                    page = await browser.new_page(viewport={"width":1280,"height":800})
+                    page.set_default_timeout(8000)
+                    await self.open_workstation(page, service, onboarding=True)
+                    await page.click("#devToolUpdates")
+                    await page.wait_for_selector("#devUpdateDialog #checkUpdate")
+                    await page.click("#devUpdateDialog [data-close]")
+                    await page.wait_for_selector("#devUpdateDialog #updates",state="detached")
+                    await page.click("#devFull")
+                    self.assertNotIn("sdkPlan",calls)
+                    self.assertNotIn("tools",calls)
+                    await page.click("#devLocal")
+                    for section in ["#devHostList","#devToolList","#devAssetList"]:
+                        await page.wait_for_selector(section+" [data-check=pass]")
+                        await page.click("#devNext:enabled")
+                    await page.wait_for_selector('#devSdkFacts:has-text("45 个工程")')
+                    self.assertNotIn("sdkApply",calls)
+                    self.assertFalse(await page.is_visible("#devFolder"))
+                    self.assertFalse(await page.is_visible("#devCreate"))
+                    await page.reload()
+                    await page.click('#devNext:has-text("准备完整 SDK")')
+                    await page.wait_for_selector('#devStatus:has-text("同步源码")')
+                    self.assertTrue(await page.is_disabled("#devSwitch"))
+                    await page.click('#devNext:has-text("下一步")')
+                    await page.wait_for_selector("#devFullReady")
+                    await page.click('#devNext:has-text("打开 VS Code")')
+                    await page.wait_for_selector("body:not(.locked) #board")
+                    await page.click("#devSettings")
+                    await page.click("#devSdkManage")
+                    page.once("dialog",lambda dialog: dialog.dismiss())
+                    await page.click('#devNext:has-text("更新完整 SDK")')
+                    self.assertEqual(calls.count("sdkApply"),1)
+                    page.once("dialog",lambda dialog: dialog.accept())
+                    await page.click('#devNext:has-text("更新完整 SDK")')
+                    await page.wait_for_selector('#devSdkFacts:has-text("bbbbbbbbbbbb")')
+                    self.assertEqual(calls.count("sdkApply"),2)
+                    self.assertNotIn("prepareAsset",calls)
+                    self.assertNotIn("select",calls)
+                    self.assertEqual(calls.count("sdkOpen"),1)
             await browser.close()
 
     async def test_development_windows_first_launch_pause_and_switch(self):

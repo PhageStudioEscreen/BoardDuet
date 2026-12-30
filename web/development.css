@@ -116,3 +116,30 @@ body:has(#development[open])>:is(header,main,#unavailable){visibility:hidden}
  #identityOpen,#contributeOpen,#devSettings{font-size:12px;padding-inline:8px}
  #identityDialog .body{padding:14px}
 }
+
+#devScopes{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+#devScopes button{box-sizing:border-box;height:auto;flex-direction:column;align-items:flex-start;white-space:normal;text-align:left;line-height:1.55;gap:5px;padding:13px 16px;min-width:0}
+#devScopes strong{font-size:16px}
+#devScopes strong::before{content:"";display:inline-block;width:12px;height:12px;border:1px solid #9dafad;border-radius:50%;margin-right:8px;vertical-align:-1px}
+#devScopes [aria-pressed=true]{background:#eefaf6;border-color:#079881;color:#075d52}
+#devScopes [aria-pressed=true] strong::before{background:#058974;box-shadow:inset 0 0 0 2px #fff;border-color:#058974}
+#devScopes span{color:#47615b;font-size:13px;font-weight:400}
+#devSdkManage,#devSdkUpdate{justify-self:start;padding:0;height:auto}
+#devSdkFacts{display:grid;gap:7px;min-width:0}
+#devFullReady,#devDestination{overflow-wrap:anywhere}
+#devUpdateDialog{width:min(540px,94vw)}
+#devUpdateDialog summary{color:var(--green)}
+#devUpdateBody{min-width:0;overflow-wrap:anywhere}
+#development[data-full=true] #devProject>label.check{display:none}
+#development[data-full=true] #devPhases{max-width:100%}
+#development[data-full=true] #devLocal{background:white;border-color:#dfe8e7}
+@media(max-width:600px){
+ #devScopes{gap:7px}
+ #devScopes button{padding:10px}
+ #devScopes strong{font-size:14px}
+ #devScopes strong::before{margin-right:4px;width:10px;height:10px}
+ #devScopes span{font-size:12px}
+ #development .body{padding:14px;gap:10px}
+ #devModes button{gap:4px;padding:11px 14px}
+ #devModes span{font-size:13px}
+}

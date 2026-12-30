@@ -6,15 +6,17 @@
 
 ![已有 Linux 路径：日常电脑连接键盘，远端通过 SSH 请求接板端操作设备；Ubuntu 也可同机开发。](images/architecture.png)
 
-## 先区分两个位置
+## 开发内容与开发位置分开选择
 
-Windows x64 和 Ubuntu 提供「单机开发」与「双机开发」。macOS 直接进入「连接 Linux 开发机」，没有服务器时提供「使用 UTM 搭建 Ubuntu」指引。开发方式只决定工程在哪里、由谁编译和模拟，**键盘始终连接日常电脑**。各平台都不让新手先选虚拟化后端。
+BoardDuet 是入口和环境管理器，不是 SDK 的发布源。先选「仅应用开发」或「完整 SDK 开发」，再选本机或另一台电脑。同一用户可以保留两类环境。工作台安装包、应用工具链、完整 SDK 源码基线、用户工程、设备固件有独立生命周期。工作台[自身更新](../boardduet/updates.py)可从向导或设置单独进入；准备环境时拒绝因工具更新重启服务。
+
+Windows x64 和 Ubuntu 提供「单机开发」与「双机开发」。macOS 仅显示双机方式，没有服务器时提供「使用 UTM 搭建 Ubuntu」指引。开发方式只决定工程在哪里、由谁编译和模拟，**键盘始终连接日常电脑**。各平台都不让新手先选虚拟化后端。
 
 | 路线 | 工程和编辑器 | 开发环境 |
 | --- | --- | --- |
 | Windows x64 单机 | VS Code 通过 [Dev Containers](https://code.visualstudio.com/docs/devcontainers/attach-container) 进入本机编辑容器 | Docker Desktop 运行 Ubuntu 22.04 开发镜像。新装优先 Docker VMM，兼容 Hyper-V。不要求安装 WSL 2、Ubuntu 发行版、WSL 扩展或 SSH 服务。 |
-| Ubuntu 单机 | VS Code 直接打开本机工程 | 已有原生 SDK 通过检查就沿用；否则用 Docker Engine 运行同一开发镜像。无需 SSH。 |
-| 所有平台连接 Linux | [Remote - SSH](https://code.visualstudio.com/docs/remote/ssh) 打开开发机上的同一目录 | 在开发机检查原生 SDK 或准备 Docker Engine。接板电脑无需 Docker，开发机无需 BoardDuet。 |
+| Ubuntu 单机 | VS Code 直接打开本机工程 | 应用开发复用已有工具链或准备独立应用 SDK；完整 SDK 使用本机原生目录。无需 SSH。 |
+| 所有平台连接 Linux | [Remote - SSH](https://code.visualstudio.com/docs/remote/ssh) 打开开发机上的同一目录 | 在开发机准备或检查 Linux 原生 SDK。接板电脑无需 Docker，开发机无需 BoardDuet。 |
 | Mac + UTM | Mac 保留 USB、BoardDuet 和 VS Code；工程放在 Ubuntu 22.04 虚拟机中 | 按双机流程通过 SSH 连接虚拟机。只在虚拟机内准备 Linux 工具链，不把 USB 转交虚拟机。 |
 
 ### Mac 的 Ubuntu 虚拟机指引
@@ -30,8 +32,8 @@ Windows x64 和 Ubuntu 提供「单机开发」与「双机开发」。macOS 直
 ### Windows 启动与方式选择
 
 1. **未登录**：显示「使用 GitHub 登录」、[注册 GitHub](https://github.com/signup)、[网络状态与重新检测](#登录前的网络提示)。沿用[设备授权流程](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps#device-flow)。已有有效登录直接恢复。工作台登录不代表 Copilot 已登录。
-2. **首次登录且未配置**：工作台上自动打开「你想在哪里开发应用？」。标题下提示「两种方式都能用 AI 开发应用。键盘只需连接这台 Windows 电脑。」展示下列两张可点选的卡片，单机在前，标「推荐」并突出入口，双机同屏可见。
-3. **用户自己选择**：不预选，不根据是否装过 Docker、有无 SSH 记录或是否连接键盘替用户决定。整张卡片就是按钮，点一次进入检查，不再点一次「下一步」。此时只读检测，不安装、不下载、不改系统。向导使用纯色背景，显示期间不展示主页。不提供关闭按钮，Esc 或点击背景不退出。
+2. **首次登录且未配置**：工作台自动打开「你想开发什么？」。默认突出「仅应用开发」，完整 SDK 是并列的可选项。下方展示两种开发电脑位置，单机在前并标「推荐」。
+3. **用户自己选择开发电脑**：不预选单机或双机，不根据是否装过 Docker、有无 SSH 记录或是否连接键盘替用户决定。整张卡片就是按钮，点一次进入检查，不再点一次「下一步」。此时只读检测，不安装、不下载、不改系统。向导使用纯色背景，显示期间不展示主页。不提供关闭按钮，Esc 或点击背景不退出。
 
 | 第 1 步 · 选择方式 | 卡片说明 | 点击结果 |
 | --- | --- | --- |
@@ -48,6 +50,8 @@ Windows x64 和 Ubuntu 提供「单机开发」与「双机开发」。macOS 直
 | **3** | **准备开发环境**：必备工具（VS Code、Dev Containers、Docker Desktop）→ 确认数据盘、准备开发镜像 → 应用 SDK → 获取 EScreen 工程。 | **准备环境**：检查 Linux 开发机、账户、架构、权限与各项基础工具。 |
 | **4 · 准备工程** | **验证工程**：在实际容器里核对工程卷、SDK、模拟首帧、ARM 模板、签名与产物写回。 | 标明「保存在 Linux · 账户@主机」。在该主机上逐层选文件夹，绝不在 Windows 再克隆一份。 |
 | **5 · 开始开发** | 「打开 VS Code」连接编辑容器，打开已验证的工程卷。 | 「打开 VS Code」用 Remote - SSH 打开同一主机、同一账户、同一工程。 |
+
+上表的工程流程用于仅应用开发。选择完整 SDK 时，单机第 3 步在镜像准备好后结束，第 4 步改为准备和验证完整 SDK，第 5 步打开包含系统源码和应用工程的工作区。Linux 单机及双机使用同一套 SDK 检查和准备逻辑，不要求键盘或本机 Docker。
 
 **检查工具**由本机服务检查系统安装记录、常用位置和可执行文件，不能只看 PATH。打开下载页不算安装成功。窗口重新获得焦点时复检，也可点「重新检测」。未安装时允许继续了解其他步骤，不把下载页当作登录或信任凭据。
 
@@ -194,9 +198,13 @@ BoardDuet 是资源查询方，不在源码或安装包里维护开发环境版�
 
 ### 完整固件工作区
 
-[固件环境](https://github.com/PhageStudioEscreen/docker/blob/main/firmware/compose.yaml)是可选的常驻 Ubuntu 开发机，不经过应用向导的临时打包任务。一个容器、一个持久化家目录 `/home/builder`，编译账户 UID 10001。使用固定的 `~/rk3506/sdk`、`~/rk3506/escreen` 相邻布局。SDK 源码树可写，Buildroot 的 dl、output、工具链、sysroot、各包的 stamp、内核和 U-Boot 构建结果直接留在原路径，无需另建缓存映射或搬动绝对软链接。家目录之外的容器可写层不是持久存储。镜像只含工具，不内置 SDK、工程、密钥。不开 SSH，不共享 Windows 目录、USB 或 Docker 套接字。
+[固件环境](https://github.com/PhageStudioEscreen/docker/blob/main/firmware/compose.yaml)在 Windows 是一个常驻 Ubuntu 容器和一个持久化家目录 `/home/builder`，编译账户 UID 10001。不开放 SSH，不挂 Windows 目录、USB、私钥或 Docker 套接字。镜像只含工具。[打开入口](../boardduet/dev_volume.py)校验镜像、卷和账户；手动入口只打开环境。Linux 本机和远程账户可以原生工作。
 
-[打开入口](../boardduet/dev_volume.py)仅在用户明确操作时复用应用开发的镜像准备流程，把已核对的本机镜像 ID 交给 Compose；禁用额外构建或拉取，不自动清理、拉源码、重选配置或重编。停止后复用原容器；容器缺失可复用原卷。普通应用开发、Ubuntu 原生和双机 SSH 路线保持独立，不自动迁移既有工作区。首次获取与构建命令见[使用手册](user-guide.md#完整固件开发像使用-ubuntu-主机一样工作)。
+[向导](../web/sdk-manager.js)通过[环境管理器](../boardduet/dev_sdk.py)发起 `sdkPlan → sdkApply → sdkOpen`。检查返回目标版本和位置；确认票据一次有效、30 分钟到期，绑定资源快照、开发方式、具体主机与账户、原安装状态和目标父目录。Windows 会在进入完整工作区时复用或启动已检查的 Ubuntu 环境；源码安装和切换仍需单独确认。刷新页面轮询原任务，断线后重新核对，不自动重发确认。
+
+- [Linux 操作](../boardduet/sdk_host.py)通过本机进程、已有 SSH 或 Docker 标准输入执行。完整 SDK 在所选父目录下的 `BoardDuet-RK3506` 中准备（Windows 父目录为 `~/rk3506`），应用 SDK 放在可信工程旁。只管理有归属标记的版本目录，不覆盖外部的 `sdk`。在锁内复核原指向和目录身份，验证完成后原子切换 `sdk` 链接。未切换时旧版本可继续使用。
+- 完整 SDK 固定 Git 提交，并按清单核对初始化脚本、Repo 清单与底包锁的组合摘要、项目数及下载大小。调用 SDK 自身的 `prepare.py --sync` 和 `--verify`，不重写 Repo 逻辑。复用匹配的底包，沿用同级 EScreen 和现有子模块，不自动拉取或合并用户分支。每版源码、Buildroot 输出和手动修改分别保留；不承诺跨版本复用编译产物。准备完成不代表固件已编译。
+- Linux 应用 SDK 下载后核对长度、摘要及真实 GCC、sysroot、CMake。Windows 应用 SDK 用独立的 `sdkUpdate` 确认快照，仅允许与当前镜像兼容的官方版本，校验新卷后再切换安装记录。保留旧卷、工程卷和编辑器家目录，不改私有清单。更换应用工具链后重新试编译。
 
 ### Windows 单机的镜像和 SDK
 

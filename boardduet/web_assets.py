@@ -21,6 +21,7 @@ WEB_FILES = {
     "/device-apps.js": "text/javascript",
     "/publisher.js": "text/javascript",
     "/contribute.js": "text/javascript",
+    "/sdk-manager.js": "text/javascript",
     "/dev-preparation.js": "text/javascript",
     "/dev-checks.js": "text/javascript",
     "/windows-host.js": "text/javascript",

@@ -8,7 +8,8 @@ window.developmentGuide=(()=>{
   const name=m=>m==="remote"?"双机开发":m==="local"?"单机开发":"";
   const host=()=>directory?.program_link?.direct?directory.program_link:null;
   const call=(op,params={})=>api("ui.development",{op,...params});
-  let part="",assets={},storedFolder=null;
+  let part="",assets={},storedFolder=null,scope="app";
+  const full=()=>scope==="full";
   let data={},active=null,mode="",step=1,epoch=0,connection="",pending=false,ready=false;
   let checked=null,password=false,opening=false,env=null,candidate=null,timer=0,progress=Promise.resolve();
   const profile=()=>data[data.active];
@@ -24,9 +25,9 @@ window.developmentGuide=(()=>{
     }
   }
   function record(paused=false){
-    const item={mode,step,paused,resume:!paused&&step<5};
+    const item={mode,scope,step,paused,resume:!paused&&step<5};
     if(winLocal()){
-      item.part=step===4?"verify":part;
+      item.part=step===4&&!full()?"verify":part;
       if(step===3&&storedFolder?.folder)Object.assign(item,{folder:storedFolder.folder,create:storedFolder.create});
     }
     if(step===3&&mode==="remote"&&!$("devSSH").hidden){
@@ -42,7 +43,7 @@ window.developmentGuide=(()=>{
   function label(){
     const p=profile(), draft=data.progress;
     const detail=draft?.mode&&draft.step<5?"继续设置 · "+name(draft.mode):
-      p?name(p.mode)+" · "+(p.host||"本机")+(active?"":" · 重新检查"):"";
+      data.scope==="full"?"完整 SDK":p?name(p.mode)+" · "+(p.host||"本机")+(active?"":" · 重新检查"):"";
     $("devSettings").textContent="开发环境"+(detail?" · "+detail:"");
     $("devSettings").title=$("devSettings").textContent;
   }
@@ -89,8 +90,15 @@ window.developmentGuide=(()=>{
     steps[1].textContent=winLocal()?"检查虚拟化":"检查工具";
     const preparing=winLocal()&&n===3;
     steps[2].textContent=winLocal()?"准备开发环境":"准备环境";
-    steps[3].textContent=winLocal()?"验证工程":"准备工程";
-    devPreparation.progress(preparing?part:"");
+    dialog.dataset.full=String(full());
+    $("devChoices").hidden=section!=="devModes";
+    $("devSdkUpdate").hidden=true;
+    $("devProject").append($("devDestination"),$("devSdkFacts"));
+    $("devSdkFacts").hidden=true;
+    $("devFullReady").hidden=true;
+    $("devToolUpdates").hidden=n!==1;
+    steps[3].textContent=full()?"完整 SDK":winLocal()?"验证工程":"准备工程";
+    devPreparation.progress(preparing?part:"",full());
     $("devShareHint").hidden=n!==5;
     $("identitySetup").hidden=!local()||section!=="devResult"||n<4;
     $("devFolderRow").hidden=winLocal();
@@ -98,7 +106,7 @@ window.developmentGuide=(()=>{
     $("devStorage").hidden=true;
     $("devHelp").hidden=true;
     $("devBadge").textContent=name(mode);
-    $("devSwitch").hidden=n===1||mac();
+    $("devSwitch").hidden=n===1;
     $("devAdvanced").hidden=n===5;
     $("devFirmware").hidden=!windows()||mode==="remote";
     $("devAdvanced").open=false;
@@ -106,7 +114,7 @@ window.developmentGuide=(()=>{
     for(const id of ["devModes","devAssets","devTools","devSSH","devHost","devProject","devResult"])$(id).hidden=id!==section;
     steps.forEach((li,i)=>li.setAttribute("aria-current",i+1===n?"step":"false"));
     $("devBack").hidden=n===1;
-    $("devBack").disabled=false;
+    $("devSwitch").disabled=$("devBack").disabled=false;
     $("devSSH").inert=$("devProject").inert=false;
     $("devStatus").textContent="";$("devError").hidden=$("devDetails").hidden=true;
     next.hidden=other.hidden=true;next.disabled=other.disabled=false;
@@ -133,12 +141,14 @@ window.developmentGuide=(()=>{
     $("devStatus").textContent=message;$("devError").hidden=true;
     next.disabled=other.disabled=true;
     $("devSSH").inert=$("devProject").inert=true;
+    if(!$("devSdkFacts").hidden||!$("devSdkUpdate").hidden)$("devSwitch").disabled=$("devBack").disabled=true;
     try{await fn(()=>valid(id));}
     catch(err){if(valid(id))error(err);}
     finally{
       if(valid(id)&&!timer){
         pending=false;next.disabled=!next.onclick;other.disabled=false;
         $("devSSH").inert=$("devProject").inert=false;
+        $("devSwitch").disabled=$("devBack").disabled=false;
         $("devStatus").textContent="";
       }
     }
@@ -147,12 +157,32 @@ window.developmentGuide=(()=>{
     mode="";connection="";$("devPassword").value="";
     const pc=windows()?"Windows":mac()?"Mac":"Linux";
     $("devLocal").hidden=mac();
-    page(1,mac()?"连接 Linux 开发机":"你想在哪里开发应用？",mac()?
-      "Mac 使用双机开发。键盘连接这台 Mac，工程保存在 Linux 开发机上。":
-      "两种方式都能用 AI 开发应用。键盘只需连接这台 "+pc+" 电脑。","devModes");
+    page(1,"你想开发什么？",full()?"完整 SDK 用于开发系统、驱动和应用，首次准备需要下载较多源码。":
+      "如果只想制作键盘应用，选择仅应用开发即可。键盘始终连接这台 "+pc+" 电脑。","devModes");
+    $("devAppsOnly").setAttribute("aria-pressed",String(!full()));
+    $("devFull").setAttribute("aria-pressed",String(full()));
+    const saved=full()?data.full?.[data.fullMode]||data.full?.local||data.full?.remote:profile();
+    const manage=$("devSdkManage");
+    manage.hidden=!saved;
+    if(saved){
+      manage.textContent=(full()?"完整 SDK · "+saved.current.version:"应用 SDK")+" · 打开或检查更新 ›";
+      manage.onclick=()=>{
+        mode=saved.mode;
+        if(!local()&&(!host()||!sameHost(saved)))return firstCheck(mode);
+        connection=local()?"":host().connection;
+        if(full())return sdkPage(saved.parent,true);
+        if(winLocal())return assetPage("sdk",null,true);
+        nativeSdk(saved,true);
+      };
+    }
     $("devLocalText").textContent=windows()?"只需要这台 Windows 电脑，工程保存在本机 Docker 数据盘中，下载前可以更换存储位置。":"只需要这台 "+pc+" 电脑，工程保存在本机，不需要另外准备 Linux 电脑或虚拟机。";
     $("devRemoteText").textContent="需要另一台 Linux 电脑，或者已经开启 SSH 的 Linux 虚拟机。工程保存在 Linux 上，"+pc+" 负责编辑和连接键盘。";
-    $("devLocal").dataset.current=data.active==="local";$("devRemote").dataset.current=data.active==="remote";
+    if(full()){
+      $("devLocalText").textContent=windows()?"在本机 Docker 数据盘建立 Ubuntu 工作区，保留源码和增量编译结果。":
+        "在本机 Linux 目录准备完整系统源码、应用工程和编译缓存。";
+      $("devRemoteText").textContent="在另一台 x86-64 Linux 电脑或虚拟机上准备完整 SDK，本机负责编辑和连接键盘。";
+    }
+    $("devLocal").dataset.current=saved?.mode==="local";$("devRemote").dataset.current=saved?.mode==="remote";
   }
   const winLocal=()=>local()&&windows();
   const facts=devChecks.render;
@@ -228,13 +258,16 @@ window.developmentGuide=(()=>{
     part=stage;
     page(3,stage==="image"?"准备开发镜像":"准备应用 SDK","正在核对开发环境…","devAssets");
     $("devAssetList").replaceChildren();
-    const refresh=result=>assetPage(stage,result,!result);
+    const refresh=result=>{
+      if(result&&stage==="sdk"&&result.sdk)data.checked_id=null;
+      assetPage(stage,result,!result);
+    };
     const show=result=>{
       assets=result;
       $("devStorage").hidden=stage!=="image";
       if(stage==="image")developmentWindows.storage(env,{call,run});
       devPreparation.asset(stage,result,{call,run,primary,secondary,nextStep,refresh,
-        advance:()=>stage==="image"?assetPage("sdk",assets):project(false,storedFolder)});
+        advance:()=>full()?sdkPage():stage==="image"?assetPage("sdk",assets):project(false,storedFolder)});
     };
     const needsQuery=a=>!a.job&&(force||(!a[stage]&&
       (stage==="image"?a.imageSource==="missing":!a.catalogId&&a.sdkSource==="manifest")));
@@ -350,9 +383,9 @@ window.developmentGuide=(()=>{
       const result=await call("environment",{mode,connection});
       if(!live())return;
       env=result;
-      const ok=devChecks.linux(result);
+      const ok=devChecks.linux(result,full());
       if(!ok)error(new Error("请在开发电脑上补齐缺少的条件，再重新检测。"));
-      nextStep(ok,()=>project());
+      nextStep(ok,()=>full()?sdkPage():project());
       if(!local()&&password){
         $("devKey").hidden=$("devKeyHint").hidden=false;
         $("devKeyHint").textContent="可选：为 BoardDuet 创建专用密钥，只追加公钥，另开连接验证。VS Code 会独立验证身份。";
@@ -382,7 +415,7 @@ window.developmentGuide=(()=>{
     primary(create?"创建并准备工程":"信任并检查工程",()=>select(false));
     next.disabled=!dir;record();
   }
-  $("devFolder").oninput=destination;
+  $("devFolder").oninput=()=>full()?sdkPage($("devFolder").value):destination();
   $("devVolume").onchange=()=>{$("devFolder").value=$("devVolume").value;destination();};
   function volumes(selected=""){
     $("devFolder").value="";
@@ -404,6 +437,52 @@ window.developmentGuide=(()=>{
     $("devFolder").value=!winLocal()&&$("devCreate").checked?env.home:"";
     destination();
   };
+  function resumeSdk(asset,id){
+    const job=data.sdkTask;
+    if(job?.asset!==asset||!sameHost(job.context?.endpoint)||job.context.endpoint.mode!==mode||
+        (id&&job.context.profileId!==id))return null;
+    data.sdkTask=null;
+    return job;
+  }
+  function sdkPage(folder="",refresh=false){
+    if(!local()&&!host())return ssh();
+    connection=local()?"":host().connection;
+    const saved=data.full?.[mode];
+    const prior=saved&&sameHost(saved)?saved:null;
+    folder=winLocal()?"":folder||prior?.parent||env?.home||"";
+    part="full";
+    page(4,"准备完整 SDK","正在检查当前环境和可用版本…","devProject");
+    $("devFolder").dataset.connection=connection;
+    $("devFolder").value=folder;
+    $("devDestination").textContent="";
+    record();
+    const job=resumeSdk("full");
+    sdkManager.review({scope,mode,connection,folder,refresh,job,profile:prior,call,run,primary,secondary,
+      record:p=>{data.full={...data.full,[mode]:p};data.fullMode=mode;data.scope="full";data.onboarding="configured";},
+      done:fullReady});
+  }
+  function fullReady(p){
+    page(5,"开始完整 SDK 开发",p.root,"devResult");
+    $("identitySetup").hidden=$("devShareHint").hidden=$("devResult").querySelector("a").hidden=true;
+    $("devCopilot").hidden=false;
+    $("devFullReady").hidden=false;
+    $("devFullReady").textContent="在 VS Code 终端进入 sdk，首次运行 ./build.sh lunch 选择板型，再运行 ./build.sh。系统首次编译耗时较长，后续继续使用同一目录。";
+    facts("devFacts",[["完整源码",p.current.version,true],["固件编译","在开发机按需执行",null],["烧录键盘","不会自动执行",null]]);
+    secondary("进入工作台",enter);
+    primary("打开 VS Code",()=>run("正在打开完整 SDK…",async live=>{
+      await call("sdkOpen",{scope,mode,connection,id:p.id,confirm:true});
+      if(live())enter();
+    }));
+  }
+  function nativeSdk(p,refresh=false){
+    page(4,"应用 SDK 管理","只管理工作台创建的工具链，不替换手动安装的 SDK。","devResult");
+    $("devCopilot").hidden=$("identitySetup").hidden=$("devResult").querySelector("a").hidden=true;
+    $("devFacts").replaceChildren();
+    $("devResult").prepend($("devSdkFacts"),$("devDestination"));
+    $("devDestination").textContent="";
+    sdkManager.review({scope,mode,connection,profile:p,refresh,job:resumeSdk("nativeSdk",p.id),call,run,primary,secondary,
+      record:()=>{data.checked_id=null;},done:()=>{candidate=p;verify(true,false,true);}});
+  }
   function project(change=false,selection=null){
     part="source";
     page(winLocal()?3:4,"准备 EScreen 工程",winLocal()?"工程保存在 Docker 数据盘中，Windows 上无需另选文件夹。":local()?"保存在这台电脑。工程包含多个应用，不是新建单个应用。":
@@ -523,10 +602,10 @@ window.developmentGuide=(()=>{
         ["编译环境","未通过检查",false,"查看说明",()=>devChecks.help("检查 SDK",["请核对开发机上的同级 SDK、工具链和目录权限。"],"Docker Engine 安装说明",external("https://docs.docker.com/engine/install/ubuntu/"))]]);
       const docker={missing:"没有安装 Docker Engine。",context:"Docker 未指向这台开发机。",denied:"当前账户无权访问 Docker。",
         offline:"Docker 引擎没有启动。",ok:"已找到 Linux 引擎，仍需要开发镜像和 SDK。",wrong:"容器架构不匹配。",unknown:"未能核对 Docker 引擎。"};
-      $("devHint").textContent="原生工具链不可用。"+(docker[check.docker]||"")+"请核对工程旁的 SDK 后重新检查。";
-      details(check.reason||"未能确认 SDK");
-      primary("重新检查",()=>verify(true));
-      secondary("更换工程",()=>project(true));
+      $("devHint").textContent="未找到可用的应用工具链。可以在工程旁准备应用 SDK，已有手动安装的 SDK 不会被替换。";
+      details([check.reason||"未能确认 SDK",docker[check.docker]].filter(Boolean).join("\n"));
+      primary("准备应用 SDK",()=>nativeSdk(p));
+      secondary("重新检查",()=>verify(true));
     });
   }
   function trial(check){
@@ -569,6 +648,7 @@ window.developmentGuide=(()=>{
     }));
   }
   function finish(check){
+    data.scope="app";
     const p=profile(), path=p.checkout.root;
     page(5,"开始开发",(p.checkout.volume?"Docker 工程 "+p.checkout.volume.slice(-8):p.host||"本机")+" · "+path,"devResult");
     $("devCopilot").hidden=false;$("devResult").querySelector("a").hidden=false;
@@ -582,7 +662,7 @@ window.developmentGuide=(()=>{
     primary("打开 VS Code",()=>run("正在启动 VS Code…",async live=>{
       try{await call("open",{id:p.id,connection});}
       catch(err){
-        if(p.checkout.volume)throw new Error(err.message+" 可在 VS Code 中用 Dev Containers 连接 bd-editor-"+p.checkout.volume.slice(11)+"，打开 "+path+"。");
+        if(p.checkout.volume)throw new Error(err.message+" 请在 VS Code 中检查 Dev Containers 扩展后重试，工程目录为 "+path+"。");
         throw new Error(err.message+" 请在 VS Code "+(p.host?"使用 Remote - SSH 连接 "+p.host+"（端口 "+p.port+"），":"")+"手动打开 "+path);}
       if(live())primary("选择应用",()=>{enter();appWorkspace.browse();});
     }));
@@ -623,7 +703,19 @@ window.developmentGuide=(()=>{
     if(!dialog.open)dialog.showModal();
     const draft=data.progress;
     resumeDraft=draft?.step===4;
+    scope=(draft?.scope||(draft?.mode&&draft.step<5?"app":data.scope))==="full"?"full":"app";
     mode=draft?.mode||"";
+    if(!full()&&mode&&draft.step===4&&data.sdkTask?.asset==="nativeSdk"){
+      const p=[data.candidate,profile()].find(v=>v&&v.id===data.sdkTask.context?.profileId);
+      if(p&&sameHost(p)&&p.mode===mode){
+        connection=local()?"":host().connection;
+        return nativeSdk(p);
+      }
+    }
+    if(full()&&mode&&draft.step===4){
+      if(!local()&&(!host()||!sameHost(draft.endpoint)))return ssh();
+      return sdkPage(draft.folder);
+    }
     if(!mode||draft.step===1||draft.step===5)return choose();
     if(winLocal()){
       storedFolder=draft.folder?draft:null;
@@ -649,7 +741,14 @@ window.developmentGuide=(()=>{
     releaseWorkspace?.();
     releaseWorkspace=null;
   }
-  $("devSettings").onclick=open;
+  $("devSettings").onclick=async()=>{
+    try{data=await call("status");}
+    catch(err){notify(err.message);return;}
+    open();
+  };
+  $("devAppsOnly").onclick=()=>{scope="app";choose();};
+  $("devFull").onclick=()=>{scope="full";choose();};
+  $("devToolUpdates").onclick=sdkManager.toolUpdates;
   $("devAdvanced").ontoggle=()=>{
     if($("devAdvanced").open)$("devAdvanced").scrollIntoView({block:"nearest"});
   };
@@ -700,6 +799,8 @@ window.developmentGuide=(()=>{
       if(part==="image")return tools();
     }
     if(step===3)return firstCheck(mode);
+    if(full()&&step===4)return winLocal()?assetPage("image"):environment();
+    if(full()&&step===5)return sdkPage(data.full?.[mode]?.parent);
     if(step===4)return winLocal()?project():environment();
     project(false);
   };
@@ -723,7 +824,7 @@ window.developmentGuide=(()=>{
       error(err);
       return new Promise(resolve=>{releaseWorkspace=resolve;});
     }
-    ready=true;lastTag=host()?.connection||"";
+    ready=true;scope=data.scope==="full"?"full":"app";lastTag=host()?.connection||"";
     label();
     // Only resume an interrupted setup. Offline devices and saved manual
     // choices alone never reopen the wizard.

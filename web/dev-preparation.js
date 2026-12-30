@@ -3,7 +3,9 @@
 // Substeps belong to Windows local development only. Never run installs from a probe.
 const devPreparation=(()=>{
   const stages=["tools","image","sdk","source"];
-  function progress(part){
+  function progress(part,full=false){
+    $("devPhases").children[2].hidden=full;
+    $("devPhases").children[3].hidden=full;
     $("devPhases").hidden=!part;
     [...$("devPhases").children].forEach((item,i)=>{
       item.setAttribute("aria-current",stages[i]===part?"step":"false");
@@ -11,7 +13,7 @@ const devPreparation=(()=>{
     });
   }
   async function track(job,call,live){
-    const phases={catalog:"查询官方开发资源",recipe:"获取并校验镜像配方",checking:"核对缓存",pull:"拉取开发镜像",build:"在本机制作开发镜像",testImage:"验证镜像工具",
+    const phases={project:"核对或获取 EScreen 工程",modules:"核对子模块",fetchSdk:"获取锁定版本的 SDK",syncSdk:"准备底包、同步源码和链接",verifySdk:"校验 SDK 并切换版本",catalog:"查询官方开发资源",recipe:"获取并校验镜像配方",checking:"核对缓存",pull:"拉取开发镜像",build:"在本机制作开发镜像",testImage:"验证镜像工具",
       download:"下载应用 SDK",verify:"校验 SDK 内容",import:"导入 SDK 并检查编译器"};
     while(live()){
       if(job.phase==="done")return job.result;
@@ -41,6 +43,18 @@ const devPreparation=(()=>{
     $("devHint").textContent=ready?"本机已准备好"+(image?"开发镜像":"应用 SDK")+"，无需重复下载。点击下一步继续。":source;
     if(assets.catalogSource==="offline")$("devHint").textContent="未能更新，继续使用上次核验的清单。"+$("devHint").textContent;
     else if(assets.updateAvailable)$("devHint").textContent="官方资源已有变化，当前环境继续使用原版本。"+$("devHint").textContent;
+    const update=$("devSdkUpdate");
+    update.hidden=image||!ready||!assets.updateId;
+    if(!image&&ready&&assets.updateNote)$("devHint").textContent=assets.updateNote+" "+$("devHint").textContent;
+    if(!update.hidden){
+      update.textContent="更新应用 SDK 至 "+assets.newVersion;
+      update.onclick=()=>run("正在准备新版本…",async live=>{
+        if(!confirm("下载并校验应用 SDK "+assets.newVersion+"（"+(assets.newSize/1048576).toFixed(1)+" MiB）？\n原工程和旧 SDK 卷将保留。请先保存工作并关闭开发容器中的 VS Code 窗口。"))return;
+        const {job}=await call("sdkUpdate",{confirm:true,updateId:assets.updateId});
+        const result=await track(job,call,live);
+        if(live())refresh(result);
+      });
+    }
     const label=image?(pull?"获取开发镜像":"在本机制作镜像"):assets.offline?"导入 SDK":resume?"继续下载 SDK":"下载并校验 SDK";
     function prepare(local=false,job=null){
       return run("正在核对准备任务…",async live=>{
@@ -55,7 +69,7 @@ const devPreparation=(()=>{
       [source],image&&pull?"改为在本机制作":null,image&&pull?()=>prepare(true):null);
     devChecks.render("devAssetList",[[name,ready?(image?"已准备 · "+origin:"已准备"):canPrepare?origin:"缺少来源",ready?true:canPrepare?null:false,
       ready?"查看说明":canPrepare?label:"查看原因",ready||!canPrepare?explain:()=>prepare()]]);
-    secondary("重新查询",()=>refresh());
+    secondary(ready&&!image?"检查 SDK 更新":"重新查询",()=>refresh());
     if(!ready&&canPrepare)primary(label,()=>prepare());
     else nextStep(ready,advance);
     const alternative=$("devBuildInstead");
@@ -67,5 +81,5 @@ const devPreparation=(()=>{
           $("devPhases").children[stages.indexOf(part)])prepare(false,assets.job);
     },0);
   }
-  return {progress,asset};
+  return {progress,asset,track};
 })();
