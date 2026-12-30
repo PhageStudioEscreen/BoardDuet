@@ -12,11 +12,13 @@ ESCREEN 1.91‘ 已经装在键盘上，**不用单独给屏幕接线**。下文
 
 1. **选择方式**：Windows 和 Ubuntu 可以选择「单机开发」或「双机开发」，Mac 只连接 Linux。工程留在选择的电脑上，键盘始终连接运行工作台的电脑。切换方式不复制文件。
 2. **Windows 单机先检查虚拟化**：点击「硬件虚拟化 → BIOS 指南」。需要开启时，保存工作后在 Windows「恢复」中选择「高级启动 → 立即重新启动 → 疑难解答 → 高级选项 → UEFI 固件设置」。在 BIOS 高级、处理器或安全菜单中，Intel 找 **Intel Virtualization Technology（VT-x / VMX）**，AMD 找 **SVM Mode（AMD-V）**，设为 Enabled 后保存退出。若已检测到监控程序运行，无需改 BIOS。缺少平台组件时点对应行，查看如何打开 Windows 功能。Ubuntu 单机和双机在此步检查 VS Code，双机额外检查 SSH 和 Remote - SSH。
-3. **准备开发环境**：Windows 单机依次完成「必备工具 → 开发镜像 → 应用 SDK → 获取工程」。工具包括 VS Code、它的 Dev Containers 扩展和 Docker Desktop。Git 随开发镜像提供，Windows 不需要另装。此镜像同时提供应用与固件开发工具，不含 SDK、工程源码或私钥。下载前查看「Docker 数据盘」。如果不想占用 C 盘，在 Docker Desktop 的「Settings → VM resources → Disk image location」选择其他盘的空文件夹（部分后端在「Resources → Advanced」），应用后回来点「重新检测」。这是整套 Docker 的存储位置，请先保存工作、备份重要数据。点「获取开发镜像」，已有可用镜像会直接复用。首次从 GitHub 下载固定版本，无需单独登录镜像仓库。如果下载失败，可以重试，或点「改为在本机制作镜像」，从 Docker Hub 获取 Ubuntu 22.04 基础环境，再安装开发工具。应用 SDK 是独立的编译工具包，不是整个固件源码。已有可用 SDK 会直接复用。新安装点「下载并校验 SDK」，从 GitHub 公开下载 RK3506 应用 SDK 1.0.0（约 88.7 MiB），无需另外登录；已放好离线包则点「导入 SDK」。下载中断可点「继续下载 SDK」，不必重新准备开发镜像。刷新页面可继续查看原任务。
+3. **准备开发环境**：Windows 单机依次完成「必备工具 → 开发镜像 → 应用 SDK → 获取工程」。工具包括 VS Code、它的 Dev Containers 扩展和 Docker Desktop。Git 随开发镜像提供，Windows 不需要另装。此镜像同时提供应用与固件开发工具，不含 SDK、工程源码或私钥。下载前查看「Docker 数据盘」。如果不想占用 C 盘，在 Docker Desktop 的「Settings → VM resources → Disk image location」选择其他盘的空文件夹（部分后端在「Resources → Advanced」），应用后回来点「重新检测」。这是整套 Docker 的存储位置，请先保存工作、备份重要数据。点「获取开发镜像」，已有可用镜像会直接复用。首次从 GitHub 下载固定版本，无需单独登录镜像仓库。如果下载失败，可以重试，或点「改为在本机制作镜像」，从 Docker Hub 获取 Ubuntu 22.04 基础环境，再安装开发工具。应用 SDK 是独立的编译工具包，不是整个固件源码。已有可用 SDK 会直接复用。新安装点「下载并校验 SDK」，按查询到的版本和大小从 GitHub 下载 RK3506 应用 SDK，无需另外登录；已放好离线包则点「导入 SDK」。下载中断可点「继续下载 SDK」，不必重新准备开发镜像。刷新页面可继续查看原任务。
 4. **验证工程**：在 Windows 单机第 3 步末尾创建新工程或选择已有工程卷，不用选择 Windows 目录。工程和版本历史保存在 Docker 数据盘，重建容器不会删除工程，但不要删除工程卷或直接重置 Docker。Ubuntu 原生与双机在第 3 步检查 Linux，第 4 步选工程并验证。双机核对 SSH 主机指纹，先尝试密钥，必要时输入本次密码。「设置免密连接」只向远端追加专用公钥，VS Code 独立登录。创建工程会用 Git HTTPS 克隆官方 EScreen 并初始化子模块，保留版本历史，不覆盖已有目录。公开仓库不用登录或配 Git SSH 密钥。请选择可信目录，验证会运行模板、检查模拟画面并签名打包，不会安装到键盘。Windows 产物在工作台数据目录的 `packages`，原生 Linux 在 `~/.local/share/boardduet/packages/`。
 5. **开始开发**：点「打开 VS Code」。Windows 单机通过 Dev Containers 打开容器中的 `/work/escreen`，双机通过 Remote - SSH 打开 Linux 上的同一目录。请在编辑器内登录 Copilot，并确认能够对话。回到工作台选择一个应用或新建应用，再复制需求给 Copilot。要切换位置，点首页的方式标签或「开发设置 → 切换开发方式」。
 
-**使用离线应用 SDK**：从 [应用 SDK 1.0.0](https://github.com/PhageStudioEscreen/sdk/releases/tag/toolchain-v1.0.0) 获取 [rk3506-sdk.tar.zst](https://github.com/PhageStudioEscreen/sdk/releases/download/toolchain-v1.0.0/rk3506-sdk.tar.zst)，将其放入工作台数据目录下的 `dev-assets`（Windows 默认 `%USERPROFILE%\.rkctl\dev-assets`），不用解压。回到「准备应用 SDK」点「重新检测 → 导入 SDK」。如果本机已有其他版本的专用清单和工具包，继续使用原配套版本，不要混用或覆盖。不要使用完整系统源码底包或源码附件代替应用 SDK。
+**查询开发资源**：首次准备时，工作台查询官方清单并显示配套版本。此时不会自动安装。点「重新查询」查看上游是否有变化。断网时可继续使用已核验的缓存；若没有缓存，检查 GitHub 或代理连接后重试。已有可用环境不会因此被替换。
+
+**使用离线应用 SDK**：从 [SDK 仓库](https://github.com/PhageStudioEscreen/sdk/releases) 获取与向导显示版本一致的 `rk3506-sdk.tar.zst`，将其放入工作台数据目录下的 `dev-assets`（Windows 默认 `%USERPROFILE%\.rkctl\dev-assets`），不用解压。回到「准备应用 SDK」点「重新查询 → 导入 SDK」。若已有本机专用清单，继续使用配套工具包，不要覆盖。不要使用完整系统源码底包或源码附件代替应用 SDK。
 
 镜像、安装后的 SDK、工程卷和构建缓存由 Docker 存储。BoardDuet 的配置、离线 SDK 包或下载缓存、开发身份和导出的应用包仍使用本机存储。更改 Docker 数据盘不等于系统盘零占用。
 
@@ -53,12 +55,7 @@ cd ~/rk3506/sdk
 
 关闭窗口或停止容器不会删除工程。源码、Git 历史、Buildroot 的下载和中间文件都在同一个持久化家目录中；重建容器时复用该数据卷。不要删除工作区卷、执行 `down -v` 或在未备份时重置 Docker。
 
-使用源码版也可在 BoardDuet 根目录直接启动并进入同一工作区：
-
-```sh
-docker compose -f environment/firmware/compose.yaml up -d --build --no-recreate
-docker compose -f environment/firmware/compose.yaml exec ubuntu bash
-```
+若要在工作台外手动打开同一工作区，参照 [Docker 仓库的 Compose 用法](https://github.com/PhageStudioEscreen/docker#boardduet-资源)。不要在 BoardDuet 安装目录寻找容器配置或修改缓存文件。
 
 ### 开发者身份与键盘信任
 

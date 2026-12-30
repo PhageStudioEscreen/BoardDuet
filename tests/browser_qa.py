@@ -203,11 +203,12 @@ class Browser(SSHFixture):
             await browser.close()
 
     async def test_development_editor_return_and_windows_preflight(self):
+        from tests.catalog_fixture import catalog, project
         self.b.run = FakeTools()
         status = self.b.status
         hardware = dict(cpu="AMD64", vendor="Intel", build=26300, ram=32*1024**3, free=88*1024**3,
                         capability=True, firmware=False, whp=1, vmp=1, home="C:/Users/test")
-        tools = dict(editor="", containers=False, assets=dict(image=False,sdk=False,size=4096,offline=True),
+        tools = dict(editor="", containers=False, assets=dict(image=False,imageSource="missing",sdk=False,size=4096,offline=True),
                      docker=dict(desktop=False, engine="missing", home=hardware["home"]))
         async with async_playwright() as pw:
             browser = await getattr(pw, os.getenv("RK_BROWSER", "chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
@@ -221,12 +222,17 @@ class Browser(SSHFixture):
                         return hardware
                     if params["op"] == "tools":
                         return tools
+                    if params["op"] == "catalog":
+                        tools["assets"].update(catalogId="f"*64, imageSource="pull", imageRef=catalog()["image"])
+                        return dict(assets=tools["assets"], sources=project())
                     if params["op"] == "volumes":
                         return dict(volumes=["bd-escreen-"+"a"*24])
                     if params["op"] == "editorNetwork":
                         return "ok"
                     if params["op"] == "prepareAsset":
                         self.assertTrue(params["confirm"])
+                        self.assertEqual(params["catalogId"], "f"*64)
+                        self.assertEqual(params["local"], params["asset"] == "image")
                         tools["assets"]["job"] = dict(id="fixture-"+params["asset"],asset=params["asset"],
                                                         phase="build" if params["asset"]=="image" else "import")
                         return dict(job=tools["assets"]["job"])
@@ -284,7 +290,8 @@ class Browser(SSHFixture):
                     tools["docker"]["storage"]["drive"]="D:"
                     await page.click("#devOther")
                     await page.wait_for_selector('#devDisk:has-text("D:")')
-                    await page.click('#devNext:has-text("在本机制作镜像")')
+                    self.assertEqual(calls.count("catalog"), 2)
+                    await page.click('#devBuildInstead:has-text("在本机制作镜像")')
                     await page.wait_for_selector('#devStatus:has-text("在本机制作")')
                     await page.reload()
                     await page.click('#devNext:has-text("下一步")')
@@ -316,11 +323,54 @@ class Browser(SSHFixture):
                     self.assertFalse(self.b.programs.grants or self.b.run.writes)
             await browser.close()
 
-    async def test_pinned_image_onboarding_and_resume(self):
-        from boardduet import dev_sources
+    async def test_catalog_lookup_retries_and_never_installs_from_a_probe(self):
+        from tests.catalog_fixture import catalog, project
         self.b.run = FakeTools()
         status = self.b.status
-        ref = dev_sources.image_reference(dev_sources.load()["image"])
+        calls = []
+        missing = dict(image=False, imageSource="missing", sdk=False, sdkSource="manifest", size=0, catalogId="")
+        async with async_playwright() as pw:
+            browser = await getattr(pw, os.getenv("RK_BROWSER", "chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            with listener(self.b) as service, patch.object(self.b, "status", side_effect=lambda *a, **kw:
+                    dict(status(*a, **kw), system="win32")):
+                dev = service.development
+                dev.save(progress=dict(mode="local", step=3, part="image", resume=True, paused=False))
+                original = dev.request
+
+                def request(params):
+                    if params["op"] == "tools":
+                        return dict(editor="Code.exe", containers=True, docker=dict(home="C:/Work"), assets=missing)
+                    if params["op"] == "catalog":
+                        calls.append(params["refresh"])
+                        if len(calls) == 1:
+                            raise Fault("SOURCES_NETWORK", "无法查询官方开发资源，请重试")
+                        return dict(sources=project(), assets=dict(missing, imageSource="pull", imageRef=catalog()["image"],
+                                    catalogId="a"*64, catalogSource="online" if len(calls)==2 else "offline"))
+                    if params["op"] == "prepareAsset":
+                        calls.append("install")
+                        raise AssertionError("a query is not install consent")
+                    return original(params)
+
+                with patch.object(dev, "request", side_effect=request):
+                    page = await browser.new_page(viewport={"width":390, "height":720})
+                    page.set_default_timeout(8000)
+                    await self.open_workstation(page, service, onboarding=True)
+                    await page.wait_for_selector('#devError:has-text("无法查询")')
+                    self.assertFalse(await page.is_visible("#devBuildInstead"))
+                    await page.click('#devOther:has-text("重新查询")')
+                    await page.wait_for_selector('#devNext:enabled:has-text("获取开发镜像")')
+                    self.assertIn("4.5.6", await page.inner_text("#devAssetList"))
+                    await page.click('#devOther:has-text("重新查询")')
+                    await page.wait_for_selector('#devHint:has-text("上次核验")')
+                    self.assertEqual(calls, [False, True, True])
+            await browser.close()
+
+    async def test_pinned_image_onboarding_and_resume(self):
+        from boardduet import dev_sources
+        from tests.catalog_fixture import catalog
+        self.b.run = FakeTools()
+        status = self.b.status
+        ref = dev_sources.image_reference(catalog()["image"])
         version = ref.split("@")[0].rsplit(":", 1)[1]
         async with async_playwright() as pw:
             browser = await getattr(pw, os.getenv("RK_BROWSER", "chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
@@ -330,7 +380,7 @@ class Browser(SSHFixture):
                 dev.save(progress=dict(mode="local", step=3, part="image", resume=True, paused=False))
                 original = dev.request
                 attempts = []
-                sdk = dev_sources.load()["sdk"]
+                sdk = catalog()["sdk"]
                 assets = dict(image=False, imageRef=ref, imageSource="pull", sdk=False, sdkSource="download",
                               sdkVersion=dev_sources.sdk_version(sdk), size=sdk["size"])
 
@@ -387,7 +437,7 @@ class Browser(SSHFixture):
                 dev.save(progress=dict(mode="local", step=3, part="image", resume=True, paused=False))
                 original = dev.request
                 attempts = []
-                assets = dict(image=False, sdk=False, imageSource="pull", sdkSource="manifest", size=0)
+                assets = dict(image=False, sdk=False, imageSource="pull", sdkSource="manifest", size=0, catalogId="a"*64)
                 def request(params):
                     if params["op"] == "tools":
                         return dict(editor="Code.exe",containers=True,docker=dict(home="C:/Work"),assets=assets)

@@ -179,35 +179,22 @@ VS Code、Copilot 和构建任务都针对同一 Linux 目录。Remote - SSH 和
 
 ### 开发资源来源与发布前核对
 
-**统一镜像。** 应用开发和固件工作区使用同一份 [Ubuntu 22.04 配方](https://github.com/PhageStudioEscreen/docker/blob/main/Dockerfile)。[自动构建](https://github.com/PhageStudioEscreen/docker/actions/workflows/image.yml) 在 main、PR 和手动触发时只构建和验证；推送新的 `vX.Y.Z` 标签时，验证通过才向 `ghcr.io/phagestudioescreen/escreen-ubuntu` 推送版本标签和 `22.04` 别名。二者指向相同内容。无 SDK、工程或密钥参与镜像构建。发布时核对版本标签对应的 Dockerfile 与 [本机备用配方](../environment/Dockerfile) 一致，核对 GHCR 匿名拉取与清单摘要后再启用下载。GHCR 包的可见性与 GitHub 仓库的可见性分别管理。
+BoardDuet 是资源查询方，不在源码或安装包里维护开发环境版本、构建配方或固件容器文件。唯一的发行入口是 [SDK 仓库的开发清单](https://github.com/PhageStudioEscreen/sdk/blob/main/development.json)，它独立于完整固件的 default.xml、固件 Latest 和应用工具链格式版本。用 [SDK 维护脚本](https://github.com/PhageStudioEscreen/sdk/blob/main/scripts/development.py)选择已验收的组合；无需为资源版本变更重新发布工作台。
 
-**维护者验收新版本。** 在 BoardDuet 根目录运行 [镜像验收脚本](../scripts/verify_dev_image.py)，版本和摘要取自相应标签的发布任务，不从浮动别名推导。例如：
+- [查询器](../boardduet/dev_sources.py)按需从固定的官方 HTTPS 地址匿名读取，不使用登录凭据，不接受网页指定的地址。限制响应大小、协议版本、字段、Git 地址、GHCR 仓库及摘要。首次查询失败不编造可用版本，也不自行构建。通过校验才原子写入工作台数据目录的 dev-assets/catalog.json；离线或新响应无效时保留可验证缓存。
+- 工程地址与分支来自清单，子模块地址由上游从 EScreen 的 .gitmodules 生成。实际版本仍由检出的 Git 记录确定。[工程操作](../boardduet/dev_host.py)只补齐缺项，不覆盖已有源码。现有目录恢复、首页与设备功能不依赖网络查询。
+- 进入 Windows 开发资源步骤时检查安装记录与缓存，缺失才查询。点「重新查询」可检查上游；当前安装使用已核验的组合，不因新版本改变而重建容器、替换 SDK 或覆盖工程。仅明确选择本机制作时，从 [Docker 仓库](https://github.com/PhageStudioEscreen/docker) 的指定提交获取 Dockerfile，通过 SHA-256 后仅从标准输入构建，没有工作区上下文。
+- 首次创建固件容器时按指定提交与摘要读取 Compose，解析并限制服务、命令、权限和卷，不接受主机绑定、特权或额外服务。已有容器按项目及服务标签查找，核对镜像、用户和唯一家目录卷，再启动或复用，无需重新下载 Compose。
 
-```sh
-python3 scripts/verify_dev_image.py 1.0.0 sha256:8f82ceb95daefdd40c17efb381132fd6c06182ea58d340fb3b2c46afb7cd4afd
-```
-
-默认从同级 `docker` 仓库的发布标签读取配方和检查脚本，可用 `--docker-repo` 指定另一个本地克隆。先比对配方和匿名读取的版本、`22.04` 两份清单的实际摘要，再用临时 Docker 客户端配置从本机引擎拉取固定版本，核对架构、来源和提交，断网运行工具与空目录检查。完成后输出可写入清单的引用，不自动改动安装包。没有本机引擎可加 `--manifests-only` 检查前半段，不代表镜像已通过下载验收。匿名请求被拒时检查 [GHCR 镜像包](https://github.com/PhageStudioEscreen/docker/pkgs/container/escreen-ubuntu)的可见性，不要让用户登录镜像仓库或把凭据打包。已下载的完整摘要可离线复用，启用前仍检查工具。
-
-[随安装包提供的清单](../environment/sources.json)分别指定主仓库、分支、两个子模块地址以及可选的镜像和 SDK。网页只选择操作，不传入 URL、任意分支或命令。[系统 SDK 仓库内的清单](https://github.com/PhageStudioEscreen/sdk/blob/main/default.xml) 描述完整固件源码，不是普通用户的应用 SDK 下载地址。
-
-- `repository` 固定为官方 escreen 的 Git HTTPS 地址，`branch` 为 master。先在同盘临时目录克隆，检查开发工具、模板、模拟入口、子模块源和 Git 记录后再交付目录。在 Linux 开发端或 Windows 单机的隔离容器内执行同一段 [Git 操作](../boardduet/dev_host.py)。只初始化缺失的子模块，并核对其提交与主仓库索引一致。维护者可在仓库根目录执行 `BOARDDUET_SOURCE_QA=1 python3 -m unittest tests.test_dev_sources.DistributionSources.test_public_checkout_and_pinned_modules` 做一次隔离的真实下载验收，不会推送。
-- `image` 当前固定为 [1.0.0](https://github.com/PhageStudioEscreen/docker/releases/tag/v1.0.0) 的完整 GHCR 引用（版本和 `@sha256:` 摘要），不跟随浮动标签。首次准备时可以匿名拉取；既有同配方本机制作的镜像仍可使用，不为切换来源重建工作区。若发行清单指定 `image: null` 则只使用本机配方。若拉取失败，只在用户明确选择后改为本机制作。拉取或制作后运行容器检查 Ubuntu 版本、架构、工作目录、非 root 用户及必要工具，再原子保存镜像记录。
-- `sdk` 固定应用工具包的目标、格式版本、大小和 SHA-256。当前固定到 [toolchain-v1.0.0](https://github.com/PhageStudioEscreen/sdk/releases/tag/toolchain-v1.0.0) 的 92,971,739 字节工具链，不跟随固件 Latest。清单的 `version: 1` 是数据格式版本，界面上的 1.0.0 是工具链版本。本机 `dev-assets/rk3506-sdk.json` 优先。HTTPS 下载按摘要隔离缓存，续传时核对响应范围，服务器不支持续传时从头下载。只允许同主机 HTTPS 跳转或 GitHub 官方发布资产存储。下载完成仍需校验并导入。
 - [准备任务](../boardduet/dev_tasks.py)在服务中单独运行。页面重新加载后只查询当前任务，不重复提交。界面报告实际阶段、已用时间和可核对的 SDK 字节数，不以等待时间估算完成百分比。
 
 ### 完整 RK3506 源码 SDK 的混合分发
 
-这是独立于上方应用 SDK 的固件开发路径。维护者在 Linux 的 BoardDuet 根目录运行 `python3 scripts/repo_sdk/pack.py /path/to/sdk /new/output`。输入必须是已经同步、manifest 与其 Git 提交一致的 Repo 工程。只打包锁定提交和文件树，不复制现有工作区、原机 Git 配置、凭据目录、日志或编译输出。
-
-- `repository/` 是轻量引导仓库的内容；`assets/` 是 Release 附件和 SHA256SUMS，不放进 Git 历史。底包 Release 标签从生成的 `sdk.lock.json` 读取；代码版本可以复用不同标签的底包。先确认原厂第三方源码、二进制及随附密钥的分发范围，再上传附件。不要将完整源码包作为应用 SDK 的归档配置。
-- [SDK 仓库](https://github.com/PhageStudioEscreen/sdk) 在同一个提交发布 `default.xml`、`prepare.py` 和 `sdk.lock.json`。前者是完整清单，锁文件只描述底包及其内部基线，不再重复记录四个在线提交。更新这四项只改清单中的 revision，验证后发布新版本；不改底包或其标签。固定项目、链接、路径或工具变化需要新底包。
-- 底包包含锁定的 Repo 工具和本地清单快照，无需另行发布清单仓库。初始清单只含固定项目。可完全断网用原版 `.repo/repo/repo sync -l` 还原固定项目。引导脚本只按明确映射取回 u-boot、buildroot、device-rockchip 和 kernel 指定提交，全部校验后才将仓库清单快照原子切换为当前清单。可先准备对象再断网检出。已有工程的活动清单与新版本不同则停止，不跟随引导仓库的 git pull 改动源码。
-- 在全新目录测试，不在已修改工程上执行清单切换。参见[初始化和验证方法](../scripts/repo_sdk/README.md)及[打包脚本](../scripts/repo_sdk/pack.py)。完整源码同步不代表 Buildroot 已构建或可离线完成首次编译。
+完整固件的 [Repo 清单、离线底包锁和初始化工具](https://github.com/PhageStudioEscreen/sdk) 由 SDK 仓库维护；[底包制作](https://github.com/PhageStudioEscreen/sdk/blob/main/scripts/repo_sdk/pack.py)只在维护端执行。固定项目从底包检出，在线工程按清单的提交获取。BoardDuet 不维护或打包底包制作工具，也不会为应用开发下载完整固件源码。
 
 ### 完整固件工作区
 
-[固件环境](../environment/firmware/compose.yaml)是可选的常驻 Ubuntu 开发机，不经过应用向导的临时打包任务。一个容器、一个持久化家目录 `/home/builder`，编译账户 UID 10001。使用固定的 `~/rk3506/sdk`、`~/rk3506/escreen` 相邻布局。SDK 源码树可写，Buildroot 的 dl、output、工具链、sysroot、各包的 stamp、内核和 U-Boot 构建结果直接留在原路径，无需另建缓存映射或搬动绝对软链接。家目录之外的容器可写层不是持久存储。镜像只含工具，不内置 SDK、工程、密钥。不开 SSH，不共享 Windows 目录、USB 或 Docker 套接字。
+[固件环境](https://github.com/PhageStudioEscreen/docker/blob/main/firmware/compose.yaml)是可选的常驻 Ubuntu 开发机，不经过应用向导的临时打包任务。一个容器、一个持久化家目录 `/home/builder`，编译账户 UID 10001。使用固定的 `~/rk3506/sdk`、`~/rk3506/escreen` 相邻布局。SDK 源码树可写，Buildroot 的 dl、output、工具链、sysroot、各包的 stamp、内核和 U-Boot 构建结果直接留在原路径，无需另建缓存映射或搬动绝对软链接。家目录之外的容器可写层不是持久存储。镜像只含工具，不内置 SDK、工程、密钥。不开 SSH，不共享 Windows 目录、USB 或 Docker 套接字。
 
 [打开入口](../boardduet/dev_volume.py)仅在用户明确操作时复用应用开发的镜像准备流程，把已核对的本机镜像 ID 交给 Compose；禁用额外构建或拉取，不自动清理、拉源码、重选配置或重编。停止后复用原容器；容器缺失可复用原卷。普通应用开发、Ubuntu 原生和双机 SSH 路线保持独立，不自动迁移既有工作区。首次获取与构建命令见[使用手册](user-guide.md#完整固件开发像使用-ubuntu-主机一样工作)。
 
@@ -217,9 +204,9 @@ python3 scripts/verify_dev_image.py 1.0.0 sha256:8f82ceb95daefdd40c17efb381132fd
 
 [工程管理](../boardduet/dev_volume.py)使用带所有权标签的本机 Docker 命名卷。首次获取由镜像内 Git 通过 HTTPS 完成，失败不占用已有工程；只对已批准的工程补缺失子模块。编辑容器使用独立的用户目录卷和可写工程卷，SDK 独立只读。镜像不包含源码、SDK、账户或凭据。工程卷与容器生命周期独立；删除工程卷或重置 Docker 会丢失未备份工作。Windows 不用安装 Git、SSH、GitHub CLI 或配置共享文件夹。双机继续使用 SSH、SFTP 和 Remote - SSH。
 
-[准备流程](../web/dev-preparation.js)只允许用户主动触发固定任务。[Docker 适配器](../boardduet/dev_container.py)仅连接本机命名管道，使用按摘要固定的 Ubuntu 22.04 amd64 [构建配方](../environment/Dockerfile)。镜像构建不传用户工程上下文；按配方版本、发布引用和实际镜像 ID 复用。镜像变化不清理 SDK 卷，复用前仍需核对 SDK 摘要和卷状态。工程与 SDK 在编译、模拟时只读，不转发 SSH、USB、Docker 套接字或签名身份。ARM 暂存树使用容器自带的匿名输出卷。构建结束后，同一容器中的签名进程使用固定的 `dev-package --root ... --dev-version`；私钥由接板电脑保管，不挂载密钥目录。退出时清理任务容器和匿名卷，保留工程、SDK 和已导出产物。模拟通道沿用工作台的 noVNC、键鼠及 PCM 音频。
+[准备流程](../web/dev-preparation.js)只允许用户主动触发固定任务。[Docker 适配器](../boardduet/dev_container.py)仅连接本机命名管道，使用按摘要固定的 Ubuntu 22.04 amd64 [构建配方](https://github.com/PhageStudioEscreen/docker/blob/main/Dockerfile)。镜像构建不传用户工程上下文；按配方版本、发布引用和实际镜像 ID 复用。镜像变化不清理 SDK 卷，复用前仍需核对 SDK 摘要和卷状态。工程与 SDK 在编译、模拟时只读，不转发 SSH、USB、Docker 套接字或签名身份。ARM 暂存树使用容器自带的匿名输出卷。构建结束后，同一容器中的签名进程使用固定的 `dev-package --root ... --dev-version`；私钥由接板电脑保管，不挂载密钥目录。退出时清理任务容器和匿名卷，保留工程、SDK 和已导出产物。模拟通道沿用工作台的 noVNC、键鼠及 PCM 音频。
 
-应用 SDK 与固件源码分开发行。普通用户只下载 x86-64 Linux 编译工具、ARM 头文件、链接库及许可，不运行 Buildroot。[制作脚本与输入锁](https://github.com/PhageStudioEscreen/sdk/tree/main/scripts/app_sdk)由 SDK 仓库统一维护。[自动构建](https://github.com/PhageStudioEscreen/sdk/actions/workflows/toolchain.yml)对独立工具链标签进行断网编译、验收、草稿回读和发布；正式附件包括二进制、配套源码、JSON、SHA256SUMS。更新安装清单前，执行 `BOARDDUET_SDK_QA=1 python -m unittest tests.test_app_sdk` 匿名核对清单、断点续传和缓存复用。在 Windows PowerShell 另设 `$env:BOARDDUET_WINDOWS_SDK_QA="1"` 后运行同一测试，使用临时配置、独立 Docker 卷及临时密钥，验收真实下载、工程克隆、子模块和 ARM 模板签名，测试结束清理自建卷。不要把已有固件 host 目录直接打包发布。
+应用 SDK 与固件源码分开发行。普通用户只下载 x86-64 Linux 编译工具、ARM 头文件、链接库及许可，不运行 Buildroot。[制作脚本与输入锁](https://github.com/PhageStudioEscreen/sdk/tree/main/scripts/app_sdk)由 SDK 仓库统一维护。[自动构建](https://github.com/PhageStudioEscreen/sdk/actions/workflows/toolchain.yml)对独立工具链标签进行断网编译、验收、草稿回读和发布；正式附件包括二进制、配套源码、JSON、SHA256SUMS。上游更新开发清单后，执行 `BOARDDUET_SDK_QA=1 python -m unittest tests.test_app_sdk` 匿名核对清单、断点续传和缓存复用。在 Windows PowerShell 另设 `$env:BOARDDUET_WINDOWS_SDK_QA="1"` 后运行同一测试，使用临时配置、独立 Docker 卷及临时密钥，验收真实下载、工程克隆、子模块和 ARM 模板签名，测试结束清理自建卷。不要把已有固件 host 目录直接打包发布。
 
 SDK 下载以 SHA-256 区分缓存。只复用通过长度和摘要检查的文件；离线包尺寸不匹配时，有可信在线来源就仍可选下载，不覆盖原离线包。断线后展示已保存的部分和「继续下载 SDK」，服务端拒绝续传或内容不一致时不会把它当成已安装的开发环境。本机覆盖清单位于工作台数据目录的 `dev-assets/rk3506-sdk.json`，对应离线文件为 `dev-assets/rk3506-sdk.tar.zst`。不从网页接收 URL 或命令。校验后导入新卷，核对交叉编译器、sysroot 和 CMake，成功才切换安装记录。
 

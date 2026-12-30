@@ -16,7 +16,6 @@ from boardduet import dev_sources, windows_host
 from boardduet.core import ROOT, Fault, atomic_json, require
 from boardduet.dev_download import digest, obtain, valid_spec
 
-RECIPE = ROOT/"environment/Dockerfile"
 TARGET = "arm-buildroot-linux-gnueabihf"
 SDK_CHECK = """
 set -eu
@@ -32,35 +31,36 @@ ISOLATED = ["--network=none", *SANDBOX]
 LOCK = threading.Lock()
 
 
-def checked_sdk(folder):
+def checked_sdk(folder, catalog=None):
     try:
         data = json.loads((folder/"rk3506-sdk.json").read_text("utf8"))
         return data if valid_spec(data) else None
     except FileNotFoundError:
-        data = dev_sources.load().get("sdk")
+        data = (dev_sources.load(folder) if catalog is None else catalog).get("sdk")
         return data if valid_spec(data) else None
     except (OSError, ValueError, TypeError):
         return None
 
 
-def installed_assets(data, tag, reference):
-    """A tool image change does not invalidate an independently verified SDK."""
-    if not isinstance(data,dict):
+def installed_assets(record):
+    """Keep working assets across catalog updates and upgrades from a bundled recipe."""
+    if not isinstance(record, dict) or not isinstance(record.get("image"), str):
         return {}
-    if data.get("tag")==tag and (data.get("source")!="pull" or data.get("reference")==reference):
-        return data
-    # status() still matches the SDK archive digest and checks the volume exists.
-    return {k:data[k] for k in ("sdk","volume") if isinstance(data.get(k),str)}
+    if not re.fullmatch("sha256:[a-f0-9]{64}", record["image"]):
+        return {}
+    if record.get("source") == "pull":
+        if not dev_sources.image_reference(record.get("reference")):
+            return {}
+    elif record.get("source") != "build" or not re.fullmatch(
+            "boardduet/escreen-ubuntu:jammy-[a-f0-9]{16}", str(record.get("tag"))):
+        return {}
+    return record
 
 
 class Container:
     def __init__(self, state):
         self.folder = state/"dev-assets"
         self.store = self.folder/"installed.json"
-        self.recipe = RECIPE.read_bytes().replace(b"\r\n", b"\n")
-        self.tag = "boardduet/escreen-ubuntu:jammy-"+hashlib.sha256(self.recipe).hexdigest()[:16]
-        self.spec = checked_sdk(self.folder)
-        self.reference = dev_sources.image_reference(dev_sources.load().get("image"))
         path = windows_host.desktop()
         exe = path.parent/"resources/bin/docker.exe" if path else None
         self.exe = str(exe) if exe and exe.is_file() else shutil.which("docker.exe")
@@ -72,9 +72,41 @@ class Container:
         self.cmd = [self.exe, "--host", endpoint]
         try:
             data = json.loads(self.store.read_text("utf8"))
-            self.data = installed_assets(data,self.tag,self.reference)
-        except (OSError, ValueError):
+            self.data = installed_assets(data)
+        except (OSError, ValueError, RecursionError):
             self.data = {}
+        self.pinned = None
+        if "catalog" in self.data:
+            try:
+                self.pinned = dev_sources.validate(self.data["catalog"])
+            except Fault:
+                pass
+        self.select_catalog(self.pinned or dev_sources.load(self.folder))
+
+    def select_catalog(self, catalog):
+        self.catalog = catalog
+        self.reference = catalog.get("image")
+        self.spec = checked_sdk(self.folder, catalog)
+        # Bind consent to the selected channel and any local override without
+        # exposing a private manifest URL to the browser.
+        self.selection = dev_sources.identity([catalog, self.spec]) if catalog or self.spec else ""
+        self.tag = ("boardduet/escreen-ubuntu:jammy-"+catalog["dockerfile"]["sha256"][:16]
+                    if catalog else None)
+
+    def query_catalog(self, refresh=False):
+        try:
+            catalog, source = dev_sources.query(self.folder, refresh=refresh)
+        except Fault:
+            if not self.pinned:
+                raise
+            catalog, source = self.pinned, "offline"
+        self.select_catalog(self.pinned or catalog)
+        return dict(self.status(), catalogSource=source, updateAvailable=self.catalog != catalog)
+
+    def resource(self, key):
+        if not self.catalog:
+            self.select_catalog(dev_sources.query(self.folder)[0])
+        return dev_sources.resource(self.folder, self.catalog, key)
 
     def execute(self, args, *, timeout=30, check=True, stdout=subprocess.PIPE, **options):
         try:
@@ -89,10 +121,16 @@ class Container:
         image, volume = self.data.get("image",""), self.data.get("volume","")
         installed = bool(re.fullmatch("sha256:[a-f0-9]{64}", image) and not self.execute(
             ["image", "inspect", "--format", "{{.Id}}", image], check=False).returncode)
-        sdk = bool(installed and self.spec and self.data.get("sdk") == self.spec["sha256"]
-                   and re.fullmatch("bd-rk3506-[a-f0-9]{24}", volume) and not self.execute(
-                       ["volume", "inspect", volume], check=False).returncode)
-        size = self.spec["size"] if self.spec else 0
+        # A previously verified volume remains usable even if the remote catalog
+        # is unavailable. An explicit local override still requires its own digest.
+        saved = self.data.get("sdk")
+        custom = (self.folder/"rk3506-sdk.json").exists()
+        matches = bool(self.spec and saved == self.spec["sha256"])
+        sdk = bool(installed and isinstance(saved, str) and re.fullmatch("[0-9a-f]{64}", saved)
+                   and (matches or not custom and not self.data.get("catalog"))
+                   and isinstance(volume, str) and re.fullmatch("bd-rk3506-[a-f0-9]{24}", volume)
+                   and not self.execute(["volume", "inspect", volume], check=False).returncode)
+        size = self.spec["size"] if self.spec and (not sdk or matches) else 0
         online = bool(self.spec and dev_sources.https_url(self.spec.get("url")))
         offline = wrong_size = False
         partial = 0
@@ -115,9 +153,11 @@ class Container:
                 except OSError:
                     pass
         return dict(image=installed, sdk=sdk, size=size, offline=offline, sdkPartial=partial,
-                    sdkVersion=dev_sources.sdk_version(self.spec),
-                    imageSource=self.data.get("source", "build") if installed else ("pull" if self.reference else "build"),
-                    imageId=image if installed else "", imageRef=self.reference or "",
+                    sdkVersion=dev_sources.sdk_version(self.spec) if size else "",
+                    catalogId=self.selection,
+                    imageSource=self.data.get("source") if installed else ("pull" if self.reference else "missing"),
+                    imageId=image if installed else "",
+                    imageRef=(self.data.get("reference") if installed else self.reference) or "",
                     sdkSource="cache" if sdk else "manifest" if not size else "offline" if offline
                     else "download" if online else "size" if wrong_size else "missing")
 
@@ -143,14 +183,17 @@ class Container:
 
     def _image(self, local, report):
         cached = None
-        if self.reference and not local:
+        if not local:
+            require(self.reference, "BAD_SOURCES", dev_sources.INVALID)
             cached = self._release_image(report)
             ref, source = self.reference, "pull"
         else:
+            report("recipe")
+            recipe = self.resource("dockerfile")
             report("build")
             ref, source = self.tag, "build"
             result = self.execute(["build", "--platform=linux/amd64", "-t", ref, "-"],
-                                  input=self.recipe, timeout=2400, check=False)
+                                  input=recipe, timeout=2400, check=False)
             require(not result.returncode, "IMAGE_BUILD", "镜像制作失败。请检查 Docker Desktop 能否访问 Docker Hub 和 Ubuntu 软件源，再重试。")
         report("testImage")
         inspected = cached or self.execute(["image", "inspect", "--format", "{{.Id}}", ref])
@@ -171,6 +214,9 @@ class Container:
             status = self.status()
             if status[action]:
                 return status
+            if not self.catalog and (action == "image" or not self.spec):
+                report("catalog")
+                self.select_catalog(dev_sources.query(self.folder)[0])
             if action == "image":
                 updated = self._image(local, report)
             else:
@@ -189,6 +235,9 @@ class Container:
                     self.execute(["volume","rm",volume],check=False)
                     raise
                 updated = dict(self.data, sdk=self.spec["sha256"], volume=volume)
+            if self.catalog:
+                updated["catalog"] = self.catalog
+                self.pinned = self.catalog
             atomic_json(self.store, updated)
             self.data = updated
             return self.status()

@@ -14,6 +14,7 @@ from urllib.request import build_opener
 
 from boardduet import dev_container, dev_download, dev_sources, dev_volume
 from boardduet.core import Fault
+from tests.catalog_fixture import catalog
 
 
 class SDKRelease(unittest.TestCase):
@@ -26,14 +27,15 @@ class SDKRelease(unittest.TestCase):
         self.part = self.root/(self.spec["sha256"]+".part")
 
     def test_sdk_choice_keeps_local_install_and_uses_public_on_empty_profile(self):
-        with patch.object(dev_sources, "load", return_value=dict(sdk=self.spec)):
-            self.assertEqual(dev_container.checked_sdk(self.root), self.spec)
-            local = dict(self.spec, url=None, sha256="a"*64)
-            (self.root/"rk3506-sdk.json").write_text(json.dumps(local))
-            self.assertEqual(dev_container.checked_sdk(self.root), local)
+        current = catalog()
+        self.assertEqual(dev_container.checked_sdk(self.root, current), current["sdk"])
+        local = dict(self.spec, url=None, sha256="a"*64)
+        (self.root/"rk3506-sdk.json").write_text(json.dumps(local))
+        self.assertEqual(dev_container.checked_sdk(self.root, current), local)
 
     def test_sdk_partial_recovery_and_unrelated_offline_package(self):
         c = object.__new__(dev_container.Container)
+        c.selection = ""
         c.folder, c.spec, c.data, c.reference = self.root, self.spec, {}, None
         offline = self.root/"rk3506-sdk.tar.zst"
         offline.write_bytes(b"old")
@@ -65,11 +67,11 @@ class SDKRelease(unittest.TestCase):
             self.assertFalse(self.part.exists())
 
     def test_distribution_pins_public_toolchain_not_firmware(self):
-        spec = dev_sources.load()["sdk"]
+        spec = dev_sources.validate(catalog())["sdk"]
         self.assertTrue(dev_download.valid_spec(spec))
         self.assertRegex(spec["url"], r"^https://github\.com/PhageStudioEscreen/sdk/releases/download/"
                                       r"toolchain-v[0-9]+\.[0-9]+\.[0-9]+/rk3506-sdk\.tar\.zst$")
-        self.assertEqual(dev_container.checked_sdk(self.root), spec)
+        self.assertEqual(dev_container.checked_sdk(self.root, catalog()), spec)
         self.assertNotIn("?", spec["url"])
         self.assertTrue(dev_sources.sdk_version(spec))
         for url in (None, 123, self.spec["url"], "https://example.invalid/sdk?access=secret"):
@@ -77,7 +79,7 @@ class SDKRelease(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get("BOARDDUET_SDK_QA"), "explicit public SDK download")
     def test_public_sdk_resume_then_reuse(self):
-        spec = dev_sources.load()["sdk"]
+        spec = dev_sources.query(self.root)[0]["sdk"]
         endpoint = spec["url"].rsplit("/", 1)[0] + "/rk3506-sdk.json"
         with build_opener(dev_download.AssetRedirect()).open(endpoint, timeout=45) as stream:
             self.assertEqual(json.loads(stream.read(4096)), spec)
@@ -132,7 +134,7 @@ class SDKRelease(unittest.TestCase):
         reopened = dev_container.Container(self.root)
         self.assertTrue(reopened.status()["sdk"])
         self.assertEqual(reopened.data["volume"], container.data["volume"])
-        sources = dev_sources.checkout()
+        sources = dev_sources.checkout(container.folder)
         project = dev_volume.run(reopened, dict(op="clone", sources=sources))
         self.assertNotIn("error", project)
         checkout = project["checkout"]

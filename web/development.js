@@ -224,11 +224,11 @@ window.developmentGuide=(()=>{
       }
     });
   }
-  function assetPage(stage,info){
+  function assetPage(stage,info,force=false){
     part=stage;
     page(3,stage==="image"?"准备开发镜像":"准备应用 SDK","正在核对开发环境…","devAssets");
     $("devAssetList").replaceChildren();
-    const refresh=result=>assetPage(stage,result);
+    const refresh=result=>assetPage(stage,result,!result);
     const show=result=>{
       assets=result;
       $("devStorage").hidden=stage!=="image";
@@ -236,13 +236,27 @@ window.developmentGuide=(()=>{
       devPreparation.asset(stage,result,{call,run,primary,secondary,nextStep,refresh,
         advance:()=>stage==="image"?assetPage("sdk",assets):project(false,storedFolder)});
     };
-    if(info)return show(info);
-    secondary("重新检测",()=>refresh());nextStep(false);
+    const needsQuery=a=>!a.job&&(force||(!a[stage]&&
+      (stage==="image"?a.imageSource==="missing":!a.catalogId&&a.sdkSource==="manifest")));
+    if(info&&!needsQuery(info))return show(info);
+    $("devBuildInstead").hidden=true;
+    secondary("重新查询",()=>refresh());nextStep(false);
     run("正在核对本机缓存…",async live=>{
-      const result=await call("tools",{mode});
-      if(!live())return;
-      if(!result.editor||!result.containers||!result.assets)return tools();
-      env=result.docker;show(result.assets);
+      if(!info){
+        const result=await call("tools",{mode});
+        if(!live())return;
+        if(!result.editor||!result.containers||!result.assets)return tools();
+        env=result.docker;info=result.assets;
+      }
+      if(needsQuery(info)){
+        $("devStatus").textContent="正在查询官方开发资源…";
+        $("devHint").textContent="只查询可用版本，不会安装软件或覆盖已有工程。";
+        const result=await call("catalog",{refresh:force});
+        if(!live())return;
+        data.sources=result.sources;
+        info=result.assets;
+      }
+      show(info);
     });
   }
   $("devEditor").onchange=e=>tools(e.target.value.trim());

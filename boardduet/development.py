@@ -61,10 +61,13 @@ async def remote(direct, data, timeout):
     return json.loads(result.stdout)
 
 
-def execute(direct, op, *, container=None, **params):
+def execute(direct, op, *, container=None, assets=None, **params):
     data = dict(op=op, **params)
     if op in ("clone", "modules"):
-        data["sources"] = dev_sources.checkout()
+        if container is not None and container.catalog:
+            data["sources"] = dev_sources.project(container.catalog)
+        else:
+            data["sources"] = dev_sources.checkout(assets, refresh=op == "clone")
     try:
         if direct:
             timeout = {"contribution": 360, "package": 1920, "clone": 620, "modules": 1220, "doctor": 45}.get(op, 30)
@@ -91,6 +94,7 @@ class Development:
         self.lock = threading.RLock()
         self.build = threading.Lock()
         self.assets = AssetTask()
+        self.asset_dir = self.path.parent/"dev-assets"
         try:
             self.data = json.loads(read_private(self.path, 65536) or b"{}")
             if not isinstance(self.data, dict):
@@ -188,7 +192,7 @@ class Development:
                     "SOURCE_CHANGED", "当前电脑、账户或工程与上次不同，请重新选择。")
         else:
             require(p.get("trust") is True, "TRUST_REQUIRED", "请确认工程来源可信。")
-        facts = execute(direct, "clone" if create else "inspect", container=container, folder=folder)
+        facts = execute(direct, "clone" if create else "inspect", container=container, assets=self.asset_dir, folder=folder)
         checkout = facts["checkout"]
         if direct:
             require(valid_checkout(checkout), "NOT_PROJECT", ERRORS["NOT_PROJECT"])
@@ -256,15 +260,15 @@ class Development:
             if p["op"] == "doctor":
                 return self.container().doctor(checkout)
             if p["op"] == "modules":
-                return execute(None, "modules", container=self.container(), checkout=checkout)
+                return execute(None, "modules", container=self.container(), assets=self.asset_dir, checkout=checkout)
         require(p["op"] != "doctor" or direct or self.server.linux_server, "NO_COMPILER", "请准备 Linux 环境。")
-        return execute(direct, p["op"], checkout=checkout)
+        return execute(direct, p["op"], assets=self.asset_dir, checkout=checkout)
 
     def request(self, p):
         op = p["op"]
         if op == "status":
             try:
-                sources = dev_sources.checkout()
+                sources = dev_sources.checkout(self.asset_dir, online=False)
             except Fault:
                 sources = None
             return dict(self.status(), sources=sources)
@@ -322,6 +326,12 @@ class Development:
                     if job:
                         result["assets"]["job"] = job
             return result
+        if op == "catalog":
+            require(set(p) <= {"op","board","refresh"}, "BAD_INPUT", "请重新查询官方开发资源。")
+            require(not self.assets.status(), "BUSY", "准备任务进行中，请稍后查询。")
+            container = self.container()
+            assets = container.query_catalog(p.get("refresh") is True)
+            return dict(assets=assets, sources=dev_sources.project(container.catalog))
         if op == "firmwareWorkspace":
             from boardduet import dev_volume
             require(p.get("confirm") is True and set(p) <= {"op","board","confirm"},
@@ -335,7 +345,11 @@ class Development:
         if op == "prepareAsset":
             require(p.get("asset") in ("image", "sdk") and p.get("confirm") is True,
                     "CONFIRM_REQUIRED", "请先确认准备内容。")
-            return self.assets.start(self.container(), p["asset"], p.get("local") is True)
+            container = self.container()
+            require(set(p) <= {"op","board","confirm","asset","local","catalogId"}, "BAD_INPUT", "不接受自定义资源地址。")
+            require(container.selection and p.get("catalogId") == container.selection,
+                    "SOURCE_CHANGED", "开发资源版本已变化，请重新检测后确认。")
+            return self.assets.start(container, p["asset"], p.get("local") is True)
         if op == "assetProgress":
             return self.assets.status(p["id"])
         if op == "windowsSettings":

@@ -2,14 +2,13 @@
 import hashlib
 from http.client import HTTPException
 import os
-import re
 import shutil
 import urllib.error
 import urllib.parse
 import urllib.request
 
 from boardduet.core import Fault, https_context, require
-from boardduet.dev_sources import https_url
+from boardduet.dev_sources import https_url, valid_spec
 
 
 class AssetRedirect(urllib.request.HTTPRedirectHandler):
@@ -29,12 +28,6 @@ def digest(path):
         for chunk in iter(lambda: stream.read(1024*1024), b""):
             sha.update(chunk)
     return sha.hexdigest()
-
-
-def valid_spec(data):
-    return (isinstance(data, dict) and data.get("target") == "rk3506" and data.get("version") == 1
-            and isinstance(data.get("sha256"), str) and re.fullmatch("[0-9a-f]{64}", data["sha256"])
-            and type(data.get("size")) is int and 0 < data["size"] <= 4*1024**3)
 
 
 def obtain(folder, spec, report=lambda *args: None):

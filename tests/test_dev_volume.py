@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 
 from boardduet import dev_container, dev_sources, dev_volume, editor, windows_host
 from boardduet.core import Fault
+from tests.catalog_fixture import project, compose
 
 
 class VolumeTests(unittest.TestCase):
@@ -65,8 +66,8 @@ class VolumeTests(unittest.TestCase):
             return subprocess.CompletedProcess(args,0,b"")
         self.container.execute.side_effect = execute
         with patch("boardduet.dev_volume.secrets.token_hex",return_value="a"*24):
-            for params in [dict(op="clone",sources=dev_sources.checkout()),dict(op="inspect",folder=self.volume),
-                           dict(op="modules",checkout=self.checkout,sources=dev_sources.checkout())]:
+            for params in [dict(op="clone",sources=project()),dict(op="inspect",folder=self.volume),
+                           dict(op="modules",checkout=self.checkout,sources=project())]:
                 self.assertEqual(dev_volume.run(self.container,params)["checkout"],self.checkout)
         self.assertNotIn("type=bind",str(calls))
         self.assertNotIn("docker.sock",str(calls))
@@ -77,7 +78,7 @@ class VolumeTests(unittest.TestCase):
                                               subprocess.CompletedProcess([],0,json.dumps(self.info).encode()),
                                               subprocess.CompletedProcess([],0,b'{"error":"REPO_NETWORK"}'),None]
         with patch("boardduet.dev_volume.secrets.token_hex",return_value="a"*24):
-            result=dev_volume.run(self.container,dict(op="clone",sources=dev_sources.checkout()))
+            result=dev_volume.run(self.container,dict(op="clone",sources=project()))
         self.assertEqual(result["error"],"REPO_NETWORK")
         self.container.execute.assert_called_with(["volume","rm",self.volume],check=False)
 
@@ -94,13 +95,18 @@ class VolumeTests(unittest.TestCase):
         project = dev_volume.FIRMWARE_PROJECT
         self.container.cmd = ["docker"]
         self.container.prepare.return_value = dict(imageId=self.container.data["image"])
-        row = dict(Name="/"+project+"-ubuntu-1", Image=self.container.data["image"], HostConfig=dict(Privileged=False),
+        self.container.resource.return_value = json.dumps(compose()).encode()
+        row = dict(State={"Running":True}, Name="/"+project+"-ubuntu-1", Image=self.container.data["image"], HostConfig=dict(Privileged=False),
                    Config=dict(User="builder",Labels={"com.docker.compose.project":project,
                                                       "com.docker.compose.service":"ubuntu"}),
                    Mounts=[dict(Type="volume",Name=project+"_home",RW=True,Destination="/home/builder")])
         def execute(args,**kw):
             out = b""
-            if args[0]=="compose":
+            if args[0]=="ps":
+                self.assertIn("--no-trunc", args)
+            elif args[0]=="compose":
+                self.assertEqual(args[args.index("--file")+1], "-")
+                self.assertEqual(json.loads(kw["input"]), compose())
                 self.assertEqual(kw["env"]["BOARDDUET_IMAGE"],self.container.data["image"])
                 if "up" in args:
                     self.assertIn("--no-recreate",args)

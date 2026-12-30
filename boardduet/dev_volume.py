@@ -122,22 +122,49 @@ FIRMWARE_ROOT = "/home/builder/rk3506"
 FIRMWARE_LOCK = threading.Lock()
 
 
+def firmware_config(container):
+    # Parse the pinned upstream Compose file as JSON, not an arbitrary YAML
+    # document. Reject hooks, includes, host binds and privilege changes before up.
+    from boardduet.dev_sources import unique
+    try:
+        config = json.loads(container.resource("firmware"), object_pairs_hook=unique)
+        service = config["services"]["ubuntu"]
+        valid = (set(config) == {"name", "services", "volumes"} and config["name"] == FIRMWARE_PROJECT
+                 and set(config["services"]) == {"ubuntu"} and config["volumes"] == {"home": {}}
+                 and set(service) == {"platform", "image", "pull_policy", "working_dir", "init", "command",
+                                      "cap_drop", "security_opt", "volumes"}
+                 and service["platform"] == "linux/amd64" and service["init"] is True
+                 and re.fullmatch(r"\$\{BOARDDUET_IMAGE:\?[A-Za-z0-9 ._-]+\}", service["image"])
+                 and service["pull_policy"] == "never" and service["working_dir"] == FIRMWARE_ROOT
+                 and service["command"] == ["sleep", "infinity"] and service["cap_drop"] == ["ALL"]
+                 and service["security_opt"] == ["no-new-privileges:true"]
+                 and service["volumes"] == ["home:/home/builder"])
+    except (ValueError, KeyError, TypeError, RecursionError):
+        valid = False
+    require(valid, "BAD_FIRMWARE_CONFIG", "固件工作区配置与安全要求不符，未启动容器。请重新查询资源。")
+    return json.dumps(config).encode()
+
+
 def open_firmware(container, code):
     from boardduet import editor
-    compose = ["compose","--project-name",FIRMWARE_PROJECT,"--file",
-               str(ROOT/"environment/firmware/compose.yaml")]
     require(FIRMWARE_LOCK.acquire(blocking=False),"BUSY","正在准备固件工作区，请等待当前任务完成。")
     try:
-        # Use the exact image already verified for application builds. Compose
-        # must neither build another image nor resolve a mutable registry tag.
+        # An existing installation must be reopenable without a catalog, network
+        # or an installed Compose plug-in. Never recreate it on a lookup error.
+        cid = container.execute(["ps", "--all", "--no-trunc", "--quiet",
+                                 "--filter", "label=com.docker.compose.project="+FIRMWARE_PROJECT,
+                                 "--filter", "label=com.docker.compose.service=ubuntu"]).stdout.decode().strip()
+        config = None if cid else firmware_config(container)
         image = container.prepare("image")["imageId"]
-        env = dict(os.environ,BOARDDUET_IMAGE=image)
-        reply = container.execute([*compose,"up","--detach","--no-recreate","--no-build","--pull","never","ubuntu"],
-                                  env=env,check=False,timeout=2400)
-        require(not reply.returncode,"FIRMWARE_WORKSPACE",
-                "无法启动 Ubuntu 工作区。请检查 Docker Desktop、Linux 引擎、网络和数据盘空间，再重试。")
-        cid = container.execute([*compose,"ps","--quiet","ubuntu"],env=env).stdout.decode().strip()
-        require(re.fullmatch("[a-f0-9]{64}",cid),"DOCKER_FAILED","未找到运行中的固件工作区。")
+        if not cid:
+            compose = ["compose", "--project-name", FIRMWARE_PROJECT, "--file", "-"]
+            env = dict(os.environ, BOARDDUET_IMAGE=image, COMPOSE_DISABLE_ENV_FILE="1")
+            reply = container.execute([*compose,"up","--detach","--no-recreate","--no-build","--pull","never","ubuntu"],
+                                      input=config, env=env, check=False, timeout=2400)
+            require(not reply.returncode,"FIRMWARE_WORKSPACE",
+                    "无法启动 Ubuntu 工作区。请检查 Docker Desktop、Linux 引擎、网络和数据盘空间，再重试。")
+            cid = container.execute([*compose,"ps","--quiet","ubuntu"],input=config,env=env).stdout.decode().strip()
+        require(re.fullmatch("[a-f0-9]{64}",cid),"DOCKER_FAILED","未找到唯一的固件工作区。")
         row = json.loads(container.execute(["container","inspect","--format","{{json .}}",cid]).stdout)
         require(row.get("Image")==image, "IMAGE_CHANGED",
                 "固件工作区仍在使用其他镜像。请保存工作并停止编译，仅移除原固件容器后重新打开。请保留家目录卷。")
@@ -149,6 +176,8 @@ def open_firmware(container, code):
                 len(mounts)==1 and mounts[0]["Type"]=="volume" and mounts[0].get("RW") and
                 mounts[0]["Destination"]=="/home/builder" and mounts[0]["Name"]==FIRMWARE_PROJECT+"_home",
                 "PROJECT_CHANGED","固件工作区与预期不符，请在 Docker Desktop 中核对，不要删除原数据卷。")
+        if not row["State"]["Running"]:
+            container.execute(["start", cid])
         container.execute(["exec",cid,"sh","-ec",'test "$PWD" = "$HOME/rk3506" && test -w .'])
         if code and editor.extension_installed(code,"remote-containers"):
             editor.open_project(code,dict(container=row["Name"].lstrip("/"),checkout=dict(root=FIRMWARE_ROOT)))

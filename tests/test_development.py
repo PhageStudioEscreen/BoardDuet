@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from boardduet import dev_host, dev_sources, editor, simulator
 from boardduet.core import Fault
+from tests.catalog_fixture import catalog
 from boardduet.development import Development
 from tests.fixtures import SSHFixture, enroll, listener
 
@@ -17,6 +18,7 @@ class DevelopmentTests(SSHFixture):
         self.service = self.enterContext(listener(self.b))
         await asyncio.to_thread(enroll, self.service)
         self.dev = self.service.development
+        self.enterContext(patch.object(dev_sources, "fetch", return_value=json.dumps(catalog()).encode()))
         self.root = self.home/"escreen"
         (self.root/"tools").mkdir(parents=True)
         (self.root/"tools/escreen").touch()
@@ -63,6 +65,26 @@ class DevelopmentTests(SSHFixture):
             launch.assert_called_once_with(container.return_value,None)
             self.assertEqual(self.dev.data,before)
 
+    async def test_catalog_and_install_requests_are_separate_and_bound_to_the_selection(self):
+        with patch.object(self.dev, "container") as make, patch.object(self.dev.assets, "start") as start:
+            c = make.return_value
+            c.catalog = catalog()
+            c.selection = "c"*64
+            c.query_catalog.return_value = dict(catalogId=c.selection)
+            with self.assertRaises(Fault):
+                self.dev.request(dict(op="catalog", url="https://example.invalid"))
+            response = self.dev.request(dict(op="catalog", refresh=True))
+            selected = response["assets"]["catalogId"]
+            c.query_catalog.assert_called_once_with(True)
+            start.assert_not_called()
+            params = dict(op="prepareAsset", asset="image", confirm=True)
+            for fields in ({}, dict(catalogId="stale"), dict(catalogId=selected, url="untrusted")):
+                with self.assertRaises(Fault):
+                    self.dev.request(dict(params, **fields))
+            start.assert_not_called()
+            self.dev.request(dict(params, catalogId=selected))
+            start.assert_called_once_with(c, "image", False)
+
     async def test_windows_checks_and_gets_project_without_host_git(self):
         from boardduet import dev_volume, dev_tools, windows_host
         volume = "bd-escreen-"+"a"*24
@@ -72,7 +94,7 @@ class DevelopmentTests(SSHFixture):
             if data["op"]=="inspect":
                 self.assertEqual(data["folder"],volume)
             else:
-                self.assertEqual(data["sources"], dev_sources.checkout())
+                self.assertEqual(data["sources"], dev_sources.checkout(self.dev.asset_dir))
             return dict(checkout=checkout, writable=True, modules=True, free=123456)
         with patch("boardduet.development.sys.platform","win32"), \
                 patch.object(editor,"discover",return_value=Path("Code.exe")), \
@@ -82,6 +104,7 @@ class DevelopmentTests(SSHFixture):
                 patch.object(dev_tools,"winget",side_effect=AssertionError("WinGet probe")), \
                 patch.object(dev_host,"executable",side_effect=AssertionError("host Git")):
             image = make.return_value
+            image.catalog = {}
             image.status.return_value = dict(image=True,sdk=False)
             tools = self.dev.request(dict(op="tools",mode="local"))
             self.assertEqual(set(tools),{"editor","containers","docker","assets"})
@@ -185,7 +208,7 @@ class DevelopmentTests(SSHFixture):
         git("commit", "-qm", "incomplete", "--allow-empty")
         dest = self.home/"work"
         dest.mkdir()
-        config = dict(dev_sources.checkout(), repository=str(source))
+        config = dict(dev_sources.checkout(self.dev.asset_dir), repository=str(source))
         with patch.object(dev_sources, "checkout", return_value=config):
             with self.assertRaises(Fault) as partial:
                 self.select(folder=str(dest), create=True)
