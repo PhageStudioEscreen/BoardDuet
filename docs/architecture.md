@@ -196,6 +196,15 @@ python3 scripts/verify_dev_image.py 1.0.0 sha256:8f82ceb95daefdd40c17efb381132fd
 - `sdk` 固定应用工具包的目标、格式版本、大小和 SHA-256。当前固定到 [toolchain-v1.0.0](https://github.com/PhageStudioEscreen/sdk/releases/tag/toolchain-v1.0.0) 的 92,971,739 字节工具链，不跟随固件 Latest。清单的 `version: 1` 是数据格式版本，界面上的 1.0.0 是工具链版本。本机 `dev-assets/rk3506-sdk.json` 优先。HTTPS 下载按摘要隔离缓存，续传时核对响应范围，服务器不支持续传时从头下载。只允许同主机 HTTPS 跳转或 GitHub 官方发布资产存储。下载完成仍需校验并导入。
 - [准备任务](../boardduet/dev_tasks.py)在服务中单独运行。页面重新加载后只查询当前任务，不重复提交。界面报告实际阶段、已用时间和可核对的 SDK 字节数，不以等待时间估算完成百分比。
 
+### 完整 RK3506 源码 SDK 的混合分发
+
+这是独立于上方应用 SDK 的固件开发路径。维护者在 Linux 的 BoardDuet 根目录运行 `python3 scripts/repo_sdk/pack.py /path/to/sdk /new/output`。输入必须是已经同步、manifest 与其 Git 提交一致的 Repo 工程。只打包锁定提交和文件树，不复制现有工作区、原机 Git 配置、凭据目录、日志或编译输出。
+
+- `repository/` 是轻量引导仓库的内容；`assets/` 是 Release 附件和 SHA256SUMS，不放进 Git 历史。底包 Release 标签从生成的 `sdk.lock.json` 读取；代码版本可以复用不同标签的底包。先确认原厂第三方源码、二进制及随附密钥的分发范围，再上传附件。不要将完整源码包作为应用 SDK 的归档配置。
+- [SDK 仓库](https://github.com/PhageStudioEscreen/sdk) 在同一个提交发布 `default.xml`、`prepare.py` 和 `sdk.lock.json`。前者是完整清单，锁文件只描述底包及其内部基线，不再重复记录四个在线提交。更新这四项只改清单中的 revision，验证后发布新版本；不改底包或其标签。固定项目、链接、路径或工具变化需要新底包。
+- 底包包含锁定的 Repo 工具和本地清单快照，无需另行发布清单仓库。初始清单只含固定项目。可完全断网用原版 `.repo/repo/repo sync -l` 还原固定项目。引导脚本只按明确映射取回 u-boot、buildroot、device-rockchip 和 kernel 指定提交，全部校验后才将仓库清单快照原子切换为当前清单。可先准备对象再断网检出。已有工程的活动清单与新版本不同则停止，不跟随引导仓库的 git pull 改动源码。
+- 在全新目录测试，不在已修改工程上执行清单切换。参见[初始化和验证方法](../scripts/repo_sdk/README.md)及[打包脚本](../scripts/repo_sdk/pack.py)。完整源码同步不代表 Buildroot 已构建或可离线完成首次编译。
+
 ### 完整固件工作区
 
 [固件环境](../environment/firmware/compose.yaml)是可选的常驻 Ubuntu 开发机，不经过应用向导的临时打包任务。一个容器、一个持久化家目录 `/home/builder`，编译账户 UID 10001。使用固定的 `~/rk3506/sdk`、`~/rk3506/escreen` 相邻布局。SDK 源码树可写，Buildroot 的 dl、output、工具链、sysroot、各包的 stamp、内核和 U-Boot 构建结果直接留在原路径，无需另建缓存映射或搬动绝对软链接。家目录之外的容器可写层不是持久存储。镜像只含工具，不内置 SDK、工程、密钥。不开 SSH，不共享 Windows 目录、USB 或 Docker 套接字。
