@@ -39,6 +39,87 @@ def reopen(state):
     return True
 
 
+def station_directory(client):
+    """Only expose routes; never export the workstation's SSH profile."""
+    directory = client.call("station.list")["result"]
+    rows = [dict(id="local", kind="local", name=directory["host"], board=directory["local"])]
+    for row in directory["devices"]:
+        # Forward routes may use "account@host" as their display label.
+        rows.append(dict(id=row["id"], kind=row["id"].partition("-")[0],
+                         name=row["name"].rpartition("@")[2], board=row["board"]))
+    return rows
+
+
+def station_error(code, message):
+    raise rkctl_remote.ReplyError(dict(v=1, ok=False, code=code, error=message))
+
+
+def station_status(client, station):
+    # The outer response.board on older relays is just the caller's input.
+    status = client.call("doctor", station=station)["result"]
+    routed = bool(status.get("operator"))
+    if routed != (station != "local") or not status.get("workspace"):
+        station_error("UNVERIFIED_STATION", "无法核对目标站点，请检查工作台版本")
+    if status.get("board") != client.board or status["workspace"].get("board") != client.board:
+        station_error("WRONG_BOARD", "接板端的实际板卡别名与 --board 不符，请核对目标")
+    return status
+
+
+def station_scan(client, station, status):
+    scan = client.call("devices.list", station=station)["result"]
+    if "workspace" in scan:
+        after = scan
+    else:
+        # Older peers return just the lists. Require their cached scan to
+        # match in a second diagnostic on the very same session.
+        after = station_status(client, station)
+        if after.get("devices") != scan:
+            station_error("TARGET_CHANGED", "检测记录已变化，请重新核对站点")
+    if (after.get("board") != status["board"] or after.get("operator") != status.get("operator")
+            or after["workspace"] != status["workspace"]):
+        station_error("TARGET_CHANGED", "检测期间连接、绑定或检测记录已变化，请重新核对站点")
+    result = {}
+    for channel in ("adb", "serial", "fastboot", "rockusb"):
+        fields = ("port", "label") if channel == "serial" else ("id", "state", "mode")
+        result[channel] = [{k: row[k] for k in fields if k in row} for row in scan[channel]]
+        if channel + "_error" in scan:
+            result[channel + "_code"] = scan.get(channel + "_code", "DETECTION_FAILED")
+    if "scanned_at" in scan:
+        result["scanned_at"] = scan["scanned_at"]
+    return result
+
+
+def station_command(client, action, station):
+    """The directory advertises routes; only the selected host can verify its binding."""
+    if not client.local or action not in ("station.list", *rkctl_remote.STATION_READS):
+        raise ValueError("只支持本机工作台的站点查询")
+    rows = station_directory(client)
+    if action == "station.list":
+        return dict(v=1, ok=True, result={"stations": rows})
+
+    matches = [r for r in rows if r["id"] == station]
+    if not matches:
+        station_error("STATION_OFFLINE", "站点不存在或已离线，请用 station list 核对完整 ID")
+    if len(matches) != 1:
+        station_error("TARGET_AMBIGUOUS", "站点 ID 不唯一，请检查工作台连接")
+    status = station_status(client, station)
+
+    # Project public device fields only, never job data, server paths or pairing details.
+    target = matches[0]
+    target["board"] = status["board"]
+    result = dict(station=target, system=status["system"],
+                  tools={k: status["tools"][k] for k in ("adb", "fastboot", "rockusb")},
+                  workspace={key: status["workspace"][key] for key in
+                             ("board", "adb", "port", "baud", "fastboot", "rockusb")})
+    if action == "doctor":
+        result.update(board=status["board"], capabilities=list(rkctl_remote.STATION_READS),
+                      profile={k: status["profile"][k] for k in ("model", "soc", "storage")},
+                      serial={"open": status["serial"]["open"]}, active=status["active"])
+    else:
+        result.update(station_scan(client, station, status))
+    return dict(v=1, ok=True, board=status["board"], result=result)
+
+
 def main():
     state = Path(os.environ.get("RKCTL_HOME", Path.home() / ".rkctl")).resolve()
     if len(sys.argv) > 1 and sys.argv[1] in ("serve", "pair", "revoke", "tunnel", "stop", "install-remote"):
@@ -91,7 +172,7 @@ def main():
             (state / "connection.json").unlink(missing_ok=True)
             print("已撤销远程凭据")
         return 0
-    return rkctl_remote.main(state / "local.json")
+    return rkctl_remote.main(state / "local.json", station_reader=station_command)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,8 @@
 
 用模拟设备提交最小复现；安全问题请按 [安全说明](./SECURITY.md) 私下报告。
 
+涉及设备路由、Agent 授权或 PGS CLI 的修改，先看[硬件接入架构](./docs/architecture.md)，区分已经可用的接口和目标设计。
+
 ## 从源码运行
 
 建议使用标准版 CPython 3.12，Windows 和 macOS 支持 3.11–3.14，Linux 支持 3.10–3.14。在项目根目录执行。
@@ -36,7 +38,7 @@ python -m venv .venv
 | [scripts/](./scripts/) | 独立版、兼容包的构建脚本与[构建依赖](./scripts/requirements-build.txt)。 |
 | [integrations/](./integrations/) | 随远程客户端分发的 Agent 技能与接入资源。 |
 | [packaging/](./packaging/) | 操作系统安装资源，例如 Linux 桌面入口。 |
-| [docs/](./docs/) | 工作台使用手册、Agent 接入与命令参考。 |
+| [docs/](./docs/) | 硬件接入架构、工作台使用手册、Agent 接入与命令参考。 |
 | [tools/](./tools/) | 按平台隔离的 ADB、Fastboot、Rockchip 工具、USB 支持文件和随附声明；打包前检查摘要。 |
 | [licenses/](./licenses/) | 需额外随包分发的第三方许可。 |
 
@@ -61,6 +63,23 @@ python -m tests.browser_qa
 ```
 
 不要把真实设备、密钥或固件设为自动化测试的默认输入。涉及烧录、远程授权或设备选择的修改，请覆盖拒绝路径、任务去重和断线恢复；未进行实板测试时请明确说明。
+
+### 编译端 PGS CLI 联调
+
+[单端 SSH 回归](tests/test_direct.py)使用普通 Linux 账户、临时 SSH 服务、Unix 套接字、模拟 ADB 和串口回环，不启动第二个工作台。跨仓测试还会验证直连临时入口、二进制取回、网页与命令行截图。设置下方测试包及公钥后，可再指定 `ESCREEN_TEST_UPGRADE_PACKAGE` 为同一测试源、同一应用的较新签名包，验证真实包管理器在临时根目录中的两次安装、模拟桌面交接及回滚。不要提供正式私钥或真实设备目录。
+
+Linux 下可显式运行[跨仓测试](tests/pgs_cli_qa.py)。指定可信 EScreen 检出的编译端入口，不从浏览器接收路径。下面使用临时的 SSH、TLS 和模拟设备，不需要当前工作台或开发板。
+
+[单次截图专项](tests/test_screen.py)用内存中的模拟显示层验证取帧、切换、拒绝、过期和撤销。跨仓专项另外验证网页两端和 Agent 对同一合成帧生成的 PNG 一致。用 `python -m unittest -v tests.test_screen tests.test_pgs_web` 检查授权和传输；模拟结果不证明实际面板、ADB 权限或 Windows 驱动已验收。
+
+```bash
+export ESCREEN_TEST_CLI="$(realpath ../escreen/tools/escreen)"
+python -m unittest -v tests.pgs_cli_qa
+```
+
+默认验证同机、无本机 USB 的同名跨站、两端网页通过同一项目检查设备、错误站点、单次内核版本、断线和文件取回。设置 `ESCREEN_TEST_PACKAGE` 为测试用签名应用包、`ESCREEN_TEST_PUBLIC_KEY` 为其已核对的公钥后，再运行同一命令，可验证逐笔审批、字节一致及重复请求不再次写入。**不要提供私钥。** 常规测试用单一用户模拟账户映射，Windows 标签也是模拟值，不代替独立账户或 Windows 实板验收。
+
+单应用部署联调用临时非官方测试源，包旁保留同批签名索引和配套运行库，使用带 `deploy` 的 EScreen 工程。测试在临时设备根目录运行真实包管理器，覆盖来源未启用、依赖缺失、拒绝、批准、重复请求和安装核验，不触碰实板。另见[审批与中断测试](tests/test_deployment.py)。
 
 ## 桌面独立版与发布
 

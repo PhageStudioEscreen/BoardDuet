@@ -53,6 +53,20 @@ Review the [PowerShell](./scripts/install/install.ps1) or [Bash](./scripts/insta
 
 ## Build server agent setup
 
+**Development build: [direct Linux connection](./docs/user-guide.md#直连-linux-编译机).** Run BoardDuet on the USB computer only. Select **远程连接 → 直连 Linux 编译机**, verify the SSH fingerprint and approve the login account and device. Linux needs a non-root SSH login with Unix socket forwarding, Python 3.10+ and an existing EScreen checkout, not a second BoardDuet installation. Open the checkout in VS Code over Remote - SSH and use **复制给 Copilot** with the editor's built-in GitHub Copilot. There is no separate Copilot CLI. Use **接入已有工程** to select a trusted checkout and check it from the desktop. This does not provision an SDK or flash the board.
+
+Already connected to a trusted Linux workstation? On the USB host, choose **连接管理 → 本机程序授权 → 开启受限通道** to reuse SSH without another login or full device sharing. Request [short-lived access](./docs/agent-guide.md#独立程序授权) for a separate Linux account and approve it on the USB host. Use the resulting `--program` handle with `rkctl-remote` instead of the independent pairing flow below. Never give the program workstation credentials.
+
+**New requests preselect Full control (完全接管), not automatic trust.** The USB host must first approve the account and bound device. One grant covers board commands, file exchange, screenshots, app deployment and firmware. Full control can modify device data, including automatic flashing of `boot` and `rootfs`. **Ask every time (每次询问)** prompts for each operation beyond diagnostics, serial observation and notices. The USB host can switch these modes or revoke access. Read-only and single-purpose grants remain available; existing grants are not upgraded. Use matching workstations, the single-file client and PGS CLI 0.4.0 or newer.
+
+To exchange a test file without granting terminal access, choose [per-file approval](./docs/user-guide.md#逐个确认文件). The USB host approves each direction and file separately. The program cannot overwrite an existing file.
+
+With a matching EScreen checkout, use the [home page check](./docs/user-guide.md#编译与设备) to select the build host, USB workstation and approved account separately. In direct mode, attach the trusted checkout on the USB computer. With two workstations, copy the setup instructions to your existing agent. Once the account has registered the project, the web page can ask the same [PGS CLI](./docs/agent-guide.md#编译端-pgs-cli) to check the CLI version, SDK and bound device separately. This does not start a build, install software or capture the screen.
+
+Development builds also support [one screenshot at a time](./docs/user-guide.md#单次截图) with the same grant or a screenshot-only grant. Unless full control is active, the USB host approves each frame and its destination. The build account processes the pixels for both web previews and agent requests. A preview is not automatically sent to an AI conversation.
+
+With matching development firmware, [single-app deployment](./docs/user-guide.md#单应用部署) executes the verified plan under full control; otherwise the USB host reviews each installation, rollback or launch separately. Transferring a signed package is not approval to install it. Updating the workstation alone does not enable this on older firmware.
+
 A build-only host needs the restricted CLI, not the desktop app or a second BoardDuet service. Give the agent this prompt, replacing the placeholders:
 
 > Read https://raw.githubusercontent.com/PhageStudioEscreen/BoardDuet/main/docs/agent-setup.md and follow it on this build server. The USB host is [host or SSH alias] and the board alias is [escreen-191]. Check existing connections first. Choose the correct SSH direction, set up the restricted CLI, and tell me which steps need the board operator. Verify read-only access. Do not overwrite credentials, print secrets, reboot, or flash.

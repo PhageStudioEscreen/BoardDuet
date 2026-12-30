@@ -96,7 +96,7 @@ const guide=(()=>{
       $("guideNext").textContent="了解更新";
     }else{
       heading.textContent="先看更新方案，再决定是否写入";
-      text.textContent="请 AI 准备固件时，选择「仅提交方案」即可。在接板电脑的任务记录里核对设备、用途、影响和重启计划。看不懂或与需求不符时可以拒绝。";
+      text.textContent="只让 AI 准备固件时，选「仅提交方案」。独立配对请在「自定义权限」中选择。核对设备、用途、影响和重启计划后再决定。";
       tip.textContent="普通开发不需要进入下载模式。写入完成不等于启动成功；若中断或结果未知，先按原请求号核对，不要重复烧录。";
       $("guideTry").textContent="查看任务记录";
       $("guideNext").textContent="完成";

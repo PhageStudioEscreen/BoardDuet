@@ -27,6 +27,8 @@ class Journal:
             CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, request TEXT UNIQUE, data TEXT);
             CREATE TABLE IF NOT EXISTS approvals(
                 request TEXT PRIMARY KEY, owner TEXT, state TEXT, expires REAL, data TEXT);
+            CREATE TABLE IF NOT EXISTS file_jobs(
+                id TEXT PRIMARY KEY, request TEXT UNIQUE, state TEXT, data TEXT);
             CREATE INDEX IF NOT EXISTS approvals_by_owner ON approvals(owner);
             CREATE TRIGGER IF NOT EXISTS approval_to_job AFTER INSERT ON jobs
                 BEGIN DELETE FROM approvals WHERE request=NEW.request; END;
@@ -39,6 +41,10 @@ class Journal:
         # leftover snapshot files cannot be approved after a restart.
         self.db.execute("""UPDATE approvals SET state=CASE WHEN expires<=?
                            THEN 'expired' ELSE 'invalidated' END WHERE state='pending'""", (time.time(),))
+        # A lost write reply is never evidence that the device did not write.
+        self.db.execute("""UPDATE file_jobs SET state=CASE WHEN state='writing' THEN 'unknown'
+                           ELSE 'invalidated' END WHERE state IN
+                           ('pending','approved','uploading','reading','downloading','writing')""")
         self.serial_floor = self.db.execute("SELECT through FROM retention WHERE kind='serial'").fetchone()[0]
         # Keep only lengths in RAM. Rebuild them once on restart, including legacy logs.
         self.window = deque(self.db.execute("""
@@ -179,6 +185,20 @@ class Journal:
             self.db.execute("""INSERT INTO jobs VALUES(?,?,?)
                 ON CONFLICT(id) DO UPDATE SET data=excluded.data""",
                 (job["job_id"], job["request_id"], json.dumps(job, ensure_ascii=False)))
+
+    def save_operation(self, job):
+        """File and app receipts share the existing private table, never a resumable work queue."""
+        with self.lock:
+            self.db.execute("""INSERT INTO file_jobs VALUES(?,?,?,?)
+                ON CONFLICT(id) DO UPDATE SET state=excluded.state,data=excluded.data""",
+                (job["job_id"], job["request_id"], job["state"], json.dumps(job, ensure_ascii=False)))
+
+    def operation(self, value, by_request=False):
+        with self.lock:
+            column = "request" if by_request else "id"
+            row = self.db.execute(f"SELECT state,data FROM file_jobs WHERE {column}=?", (value,)).fetchone()
+            if row:
+                return dict(json.loads(row[1]), state=row[0])
 
     def find(self, value, by_request=False):
         with self.lock:

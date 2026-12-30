@@ -162,7 +162,8 @@ function renderConnection(){
   const link=state.link;
   if(!link||guest)return;
   const online=link.phase==="online", known=!!link.saved.host;
-  $("agent").textContent=(station?"本机 Agent 接入":"编译服务器 Agent 接入")+(online?"（已连接）":"");
+  $("agent").textContent=(directory?.program_link?.direct?"兼容入口 · 独立 Agent 配对":
+    station?"本机 Agent 接入":"编译服务器 Agent 接入")+(online?"（已连接）":"");
   if(!$("connection").open)return;
   $("peer").textContent=link.busy&&!online?"编译服务器":link.saved.host||"编译服务器";
   $("linkPhase").textContent=phases[link.phase];
@@ -191,7 +192,7 @@ function renderConnection(){
   $("revoke").parentElement.hidden=!link.paired&&!link.busy;
   $("disconnect").hidden=!link.busy;
   $("revoke").hidden=!link.paired;
-  $("grantTitle").textContent="Agent 权限 · "+(state.agent_propose?"仅提交方案":state.control?"可交互":state.agent_parts.length?"可暂存":"只读")+
+  $("grantTitle").textContent="Agent 权限 · 当前"+pairedAccess()+
     (state.agent_parts.length?" · 自动烧录 "+state.agent_parts.join(", "):"");
   if(link.busy)return;
   const reuse=known&&!editing;
@@ -205,7 +206,7 @@ function renderConnection(){
   $("startLink").textContent=reuse?"连接":!checkedHost?"检查服务器":$("existing").checked?"信任并连接":"信任并配对";
   $("pairHint").textContent=reuse?"配对已保存。断线会自动重连，关闭网页不影响连接。":
     $("existing").checked?"沿用已安装的客户端与配对文件，先断开旧的命令行隧道。":
-    "将在可信服务器的当前账户安装客户端及凭据。新配对从只读开始。";
+    "将在可信服务器的当前账户安装客户端及凭据。请在下方「Agent 权限」保存授权，保存前只读。";
 }
 function fillLink(){
   const s=state.link.saved;
@@ -226,7 +227,25 @@ function syncGrantOptions(){
   }
 }
 $("propose").onchange=syncGrantOptions;
+function syncAgentMode(){
+  const mode=$("agentMode").value;
+  $("agentCustom").hidden=mode!=="custom";
+  $("minutes").disabled=mode==="read";
+  $("agentPolicy").hidden=mode==="custom";
+  $("agentPolicy").dataset.mode=mode;
+  $("agentPolicy").textContent={
+    full:"保存后，独立 Agent 可直接操作串口和 ADB、读写文件、重启设备，自动烧录 boot 和 rootfs。请只授权可信账户。",
+    ask:"设备命令、文件收发和烧录逐次确认。设备状态和串口日志仍可读取，不开放连续输入终端。",
+    read:"只查看设备和串口输出、发送提示，不允许写入。"
+  }[mode]||"";
+}
+$("agentMode").onchange=syncAgentMode;
 function fillAccess(){
+  const supported=!!state.compiler?.profiles;
+  $("agentModeLabel").hidden=!supported;
+  $("agentMode").value=!supported?"custom":state.agent_ask?"ask":state.agent_propose||
+    (state.control||state.agent_parts.length)&&pairedAccess()!=="完全接管"?"custom":"full";
+  syncAgentMode();
   $("propose").checked=!!state.agent_propose;
   $("control").checked=state.control;
   for(const input of autoParts)input.checked=state.agent_parts.includes(input.value);
@@ -313,6 +332,14 @@ for(const [id,target] of [["copyCode","guestCode"],["copyUrl","guestUrl"]]){
   action(id,async()=>{await navigator.clipboard.writeText($(target).textContent);notify("已复制");});
 }
 async function saveAccess(readOnly){
+  const mode=readOnly?"read":$("agentMode").value;
+  if(state.compiler?.profiles&&mode!=="custom"){
+    cfg=await api("config.set",{agent_mode:mode,minutes:mode==="read"?0:Number($("minutes").value)});
+    await poll();fillAccess();
+    $("agentMode").value=mode;syncAgentMode();
+    notify("独立 Agent 当前权限："+pairedAccess());
+    return;
+  }
   const propose=!readOnly&&$("propose").checked;
   const parts=readOnly||propose?[]:autoParts.filter(input=>input.checked).map(input=>input.value);
   const control=!readOnly&&!propose&&$("control").checked;
@@ -386,7 +413,9 @@ action("tools",()=>{
   toolTab=tab;after=undefined;
   $("utilityTitle").textContent=tab==="adb"?"ADB 工具":"串口工具";
   $("operation").replaceChildren(...Object.entries(operations[tab])
-    .filter(([k])=>!guest||state.control||["wait","raw","expect"].includes(k)||k==="upload"&&(state.agent_propose||state.agent_parts.length)).map(([k,v])=>new Option(v,k)));
+    .filter(([k])=>!guest||state.control||["wait","raw","expect"].includes(k)||
+      (state.agent_ask&&["kernel","push","pull","log","reboot","hex","exec"].includes(k))||
+      k==="upload"&&(state.agent_ask||state.agent_propose||state.agent_parts.length)).map(([k,v])=>new Option(v,k)));
   $("utilityOutput").textContent="";$("value").value="";
   operationFields();$("utilities").showModal();
 });
@@ -411,7 +440,7 @@ $("utilityForm").onsubmit=async e=>{
     }
     if(op==="kernel"){name="adb.shell";params.args=["uname","-r"];}
     if(op==="reboot")params.target=$("rebootTarget").value;
-    if(op==="hex"){name="serial.send";params.hex=value;}
+    if(op==="hex"){name="serial.send";params.hex=value;delete params.timeout;}
     if(op==="exec")params.args=["sh","-c",value];
     if(op==="expect")Object.assign(params,{after,text:value});
     if(op==="raw"){name="serial.tail";params.raw=true;}
@@ -436,6 +465,7 @@ let directoryTimer=0, listRevision=0;
 function showOffline(){
   if(!station||lost||changing||$("login").open)return;
   lost=true;
+  compilerPanel.offline?.();
   cancelInput();
   for(const dialog of document.querySelectorAll("dialog[open]"))if(dialog.id!=="stations")dialog.close();
   document.querySelector("main").hidden=true;
@@ -445,7 +475,7 @@ function showOffline(){
   $("lostMessage").textContent="连接恢复前已暂停操作，不会改用本机设备。";
   $("online").textContent="远程离线";$("online").className="status";
 }
-async function chooseStation(id){
+async function chooseStation(id,openPrograms=false){
   $("station").value=station;
   if(changing)return;
   if(station===id){$("stations").close();return;}
@@ -456,6 +486,7 @@ async function chooseStation(id){
     try{await releaseInput();}catch{cancelInput();}
   }
   sessionStorage.setItem("rk-station",id);
+  if(!id&&openPrograms)sessionStorage.setItem("bd-open-programs","1");
   location.reload();
 }
 function renderStations(){
@@ -474,6 +505,8 @@ function renderStations(){
   $("linkLabel").textContent=d.busy?phases[d.phase]:d.devices.length?"连接管理":"远程连接";
   $("remote").classList.toggle("linked",connected||!!d.devices.length);
   $("agent").hidden=guest;
+  if(state.serial&&!guest)programAccess.render();
+  if(state.serial&&!guest)compilerPanel.render();
   homeView.renderSharing();
   if(station&&!selected)showOffline();
   if(lost&&selected&&!changing){
@@ -497,12 +530,15 @@ function renderStations(){
   $("stationName").textContent=connected?d.saved.host:$("serverHost").value||"Linux 工作台";
   $("stationPhase").textContent=phases[d.phase];
   $("stationPhase").className="state"+(connected?" on":"");
-  $("stationMessage").textContent=connected?"自动保活中。关闭网页不会断开连接。":d.message;
+  $("stationMessage").textContent=connected?(d.program_link?.direct?
+    "直连编译机 · "+d.program_link.user+"。键盘仍在本机，只有获准的程序可访问。":
+    "自动保活中。关闭网页不会断开连接。"):d.message;
   $("stationMessage").classList.toggle("error",d.phase==="error");
   $("stationForm").hidden=d.busy;
   $("endSession").hidden=!d.busy;
   $("leaveServer").textContent=connected?"断开连接":"取消连接";
-  $("shareState").textContent=connected?(d.saved.share?"已共享本机设备":"本机设备未共享"):"";
+  $("shareState").textContent=connected?(d.saved.share?"已共享本机设备":
+    d.program_link?.mode==="program"?"仅受限程序 · 工作台未共享":"本机设备未共享"):"";
   $("connectedClients").hidden=!d.clients.length;
   $("connectedClients").textContent="已连接到本机："+d.clients.join("、");
   $("forgetServer").hidden=!d.saved.host;
@@ -519,7 +555,9 @@ async function refreshStations(){
     if(pendingSwitch&&result.phase==="online"){
       pendingSwitch=false;
       const incoming=result.devices.find(d=>d.id.startsWith("server-"));
-      if(incoming&&!result.saved.share)await chooseStation(incoming.id);
+      if(result.program_link?.direct){
+        if($("stations").open)programAccess.open();
+      }else if(incoming&&!result.saved.share)await chooseStation(incoming.id);
       else $("stations").close();
     }else if(result.phase==="error")pendingSwitch=false;
   }catch(err){
@@ -535,6 +573,12 @@ function knownServer(){
   return cfg.host===$("serverHost").value.trim()&&cfg.port===Number($("serverPort").value);
 }
 function updateServerForm(){
+  const direct=$("serverMode").value==="direct";
+  $("shareOption").hidden=direct;
+  if(direct)$("shareDevice").checked=false;
+  $("serverHint").textContent=direct?
+    "使用运行 VS Code 工程的 Linux 普通账户。需要 Python 3.10+ 和 SSH 套接字转发，无需在编译机启动 BoardDuet。":
+    "使用已运行 BoardDuet 的 SSH 账户。可切换到对方的设备，也可按需共享本机设备。";
   checkedServer=null;
   $("serverPassword").value="";
   $("serverTrust").hidden=true;
@@ -544,12 +588,15 @@ function updateServerForm(){
 }
 function fillServer(){
   const cfg=directory.saved;
+  $("serverModeField").hidden=!directory.supports_direct;
+  $("serverMode").value=directory.supports_direct&&(!cfg.host||cfg.direct)?"direct":"station";
   $("serverHost").value=cfg.host||"";
   $("serverPort").value=cfg.port||"";
   $("serverAuto").checked=!!cfg.auto;
   $("shareDevice").checked=!!cfg.share;
   updateServerForm();
 }
+$("serverMode").onchange=updateServerForm;
 $("station").onchange=()=>{
   const id=$("station").value;
   $("station").value=station;
@@ -577,11 +624,12 @@ $("stationForm").onsubmit=async e=>{
   if(btn.disabled)return;
   btn.disabled=true;
   const params={host:$("serverHost").value.trim(),port:$("serverPort").value,
-    auto:$("serverAuto").checked,share:$("shareDevice").checked};
+    auto:$("serverAuto").checked,share:$("shareDevice").checked,direct:$("serverMode").value==="direct"};
   try{
     if(!checkedServer&&!knownServer()){
       const reply=await api("station.probe",params);
-      if(params.host!==$("serverHost").value.trim()||params.port!==$("serverPort").value)return;
+      if(params.host!==$("serverHost").value.trim()||params.port!==$("serverPort").value||
+          params.direct!==($("serverMode").value==="direct"))return;
       checkedServer=reply;
       $("serverKey").textContent=reply.fingerprint;
       $("serverTrust").hidden=$("serverLogin").hidden=false;

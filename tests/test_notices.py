@@ -53,7 +53,8 @@ class PairedNotices(SSHFixture):
             await asyncio.to_thread(Client(dict(profile, token="bad")).call, "notify", board=board, text="wrong")
         msg = "已构建。请核对界面。"
         result = await asyncio.to_thread(agent.call, "notify", text=msg)
-        for action in ("notices.list", "notices.clear", "notices.image", "adb.reboot"):
+        for action in ("notices.list", "notices.clear", "notices.image", "adb.reboot", "program.list",
+                       "program.request", "program.open", "program.invoke", "program.approve", "program.revoke"):
             with self.assertRaises(ReplyError):
                 await asyncio.to_thread(agent.call, action)
         self.assertNotIn(msg, str((await asyncio.to_thread(agent.call, "events"))["result"]))

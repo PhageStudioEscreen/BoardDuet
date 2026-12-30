@@ -52,7 +52,7 @@ class Notices:
         self.lock = threading.RLock()
         self.rows = deque(maxlen=MAX_NOTICES)
 
-    def publish(self, session, params):
+    def publish(self, session, params, *, program=None):
         require(isinstance(session, str) and re.fullmatch(r"[\w-]{1,64}", session),
                 "BAD_INPUT", "会话名无效")
         require(set(params) <= {"board", "title", "text", "image"}, "BAD_INPUT", "提示只能包含标题、文字和图片")
@@ -74,6 +74,8 @@ class Notices:
         with self.lock:
             row = dict(id=uuid.uuid4().hex, ts=time.time(), session=session, title=title.strip(),
                        text=text.strip(), mime=mime)
+            if program:
+                row["program"] = program
             self.rows.appendleft((row, image))
             return {"id": row["id"], "ts": row["ts"]}
 

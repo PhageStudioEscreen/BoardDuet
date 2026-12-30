@@ -6,7 +6,7 @@
   const picker=$("folderPicker"), trail=$("folderTrail"), list=$("folderList");
   const filter=$("folderFilter"), hidden=$("folderHidden"), drive=$("folderDrive");
   const info=$("folderInfo"), choose=$("chooseFolder"), up=$("folderUp");
-  let current=null, field=null, server=null, provider="", revision=0;
+  let current=null, field=null, server=null, provider="", revision=0, projectConnection="";
   new ResizeObserver(()=>{trail.scrollLeft=trail.scrollWidth;}).observe(trail);
 
   function showFolders(){
@@ -93,12 +93,16 @@
 
   function openPicker(input=null){
     field=input;
-    server=!field&&firmwarePanel.useSftp()?firmwarePanel.source().server:null;
-    provider=server?firmwarePanel.source().provider:"";
+    const project=field===$("projectFolder");
+    projectConnection=project?directory.program_link.connection:"";
+    const saved=directory?.saved;
+    server=project?[saved.host,saved.port,saved.fingerprint]:
+      !field&&firmwarePanel.useSftp()?firmwarePanel.source().server:null;
+    provider=project?"station":server?firmwarePanel.source().provider:"";
     current=null;
     filter.value="";hidden.checked=false;drive.hidden=true;
     trail.replaceChildren();trail.title="";
-    $("folderTitle").textContent=field&&field.name!=="source"?"选择工具目录":"选择固件目录";
+    $("folderTitle").textContent=project?"选择 EScreen 工程":field&&field.name!=="source"?"选择工具目录":"选择固件目录";
     $("folderOrigin").title=$("folderOrigin").textContent=server?"编译服务器 · "+server[0]:station?"Linux 服务器":"本机目录";
     choose.textContent=field?"选择此目录":"选择并扫描";
     picker.showModal();
@@ -110,6 +114,9 @@
   drive.onchange=()=>visit(drive.value);
   filter.oninput=hidden.onchange=showFolders;
   $("changeSource").onclick=()=>openPicker();
+  $("pickProject").onclick=()=>{
+    if(directory?.program_link?.direct)openPicker($("projectFolder"));
+  };
   for(const button of document.querySelectorAll("[data-folder]")){
     button.onclick=()=>openPicker(form[button.dataset.folder]);
   }
@@ -118,7 +125,11 @@
   choose.onclick=async()=>{
     const path=current.path;
     if(field){
+      if(projectConnection&&projectConnection!==directory?.program_link?.connection){
+        picker.close();notify("编译机已重新连接，请重新选择工程。");return;
+      }
       field.value=path;
+      if(projectConnection)field.dispatchEvent(new Event("input"));
       picker.close();
       return;
     }

@@ -9,7 +9,7 @@ import time
 import uuid
 from pathlib import Path
 
-from boardduet import serial_port
+from boardduet import access, adb_files, serial_port
 from boardduet.adb_console import AdbConsole
 from boardduet.core import (
     DEFAULT_PARTITIONS,
@@ -35,13 +35,14 @@ from boardduet.core import (
 from boardduet.events import Journal
 from boardduet.firmware import local_folders
 from boardduet.notices import Notices
+from boardduet.programs import BINDING, ProgramGrants
 from boardduet.storage import Storage, partition_layout
 
 
 def defaults():
     return dict(platform_tools="", rockchip_tools="", board="escreen-191", port="", hwid="",
                 baud=1500000, bits=8, parity="N", stop=1, flow="none", newline="CR",
-                adb="", fastboot="", rockusb="", source="", agent_propose=False, agent_control=False, agent_parts=[],
+                adb="", fastboot="", rockusb="", source="", agent_propose=False, agent_ask=False, agent_control=False, agent_parts=[],
                 expires=0, boot_text="login:", reboot=True, reset=True, abort=True)
 
 
@@ -55,8 +56,9 @@ def validate(cfg):
                                                        for k in cfg["agent_parts"]),
             "BAD_PARTS", "仅 boot 和 rootfs 可自动授权，其他操作须在接板端确认")
     require(isinstance(cfg["agent_propose"], bool) and isinstance(cfg["agent_control"], bool)
-            and not (cfg["agent_propose"] and (cfg["agent_control"] or cfg["agent_parts"])),
-            "BAD_GRANT", "仅提交方案不能同时授予交互控制或自动烧录权限")
+            and isinstance(cfg["agent_ask"], bool) and not (cfg["agent_ask"] and cfg["agent_propose"])
+            and not ((cfg["agent_propose"] or cfg["agent_ask"]) and (cfg["agent_control"] or cfg["agent_parts"])),
+            "BAD_GRANT", "每次询问、仅提交方案与直接控制或自动烧录不可同时启用")
     for key in ("adb", "fastboot", "rockusb", "port", "source", "boot_text", "platform_tools", "rockchip_tools"):
         require(isinstance(cfg[key], str) and len(cfg[key]) <= 2048, "BAD_CONFIG", key)
 
@@ -68,7 +70,7 @@ def timeout_for(p):
 
 
 class Backend:
-    def __init__(self, state, runner=invoke):
+    def __init__(self, state, runner=invoke, *, file_runner=adb_files.exchange):
         state.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.state = state
         self.file = state / "board.json"
@@ -82,6 +84,7 @@ class Backend:
         validate(self.cfg)
         self.tools = self.resolve_tools(self.cfg)
         self.run = runner
+        self.file_runner = file_runner
         self.console = None
         self.journal = Journal(state)
         self.notices = Notices()
@@ -91,6 +94,7 @@ class Backend:
         self.stopping = False
         self.active = None
         self.pending = {}
+        self.programs = ProgramGrants(self)
         self.expired_grant = 0
         self.snapshots = state / "snapshots"
         self.snapshots.mkdir(mode=0o700, exist_ok=True)
@@ -118,7 +122,7 @@ class Backend:
 
     def can_stage(self):
         cfg = self.cfg
-        return cfg["expires"] > time.time() and bool(cfg["agent_propose"] or cfg["agent_control"] or cfg["agent_parts"])
+        return cfg["expires"] > time.time() and bool(cfg["agent_ask"] or cfg["agent_propose"] or cfg["agent_control"] or cfg["agent_parts"])
 
     def pending_reviews(self):
         now = time.time()
@@ -130,6 +134,7 @@ class Backend:
         return {"profile": ESCREEN_191, "board": cfg["board"], "workspace": self.workspace(), "serial": self.term.state(), "active": self.active,
                 "devices": self.devices, "jobs": self.journal.recent(),
                 "control": granted and cfg["agent_control"], "agent_propose": granted and cfg["agent_propose"],
+                "agent_ask": granted and cfg["agent_ask"],
                 "agent_parts": cfg["agent_parts"] if granted else [],
                 "approvals": [] if remote else self.journal.approvals(),
                 "pending": [] if remote else self.pending_reviews(),
@@ -144,6 +149,7 @@ class Backend:
             raise Fault("DEVICE_BUSY", "设备正在执行其他操作", True)
         try:
             require(not self.stopping, "STOPPING", "本机服务正在退出")
+            require(not self.programs.worker, "DEVICE_BUSY", "正在传输数据或执行应用操作")
             require(not self.active, "DEVICE_BUSY", "烧录期间只可观察输出")
             if board:
                 require(board == self.cfg["board"], "WRONG_BOARD", "板卡绑定已改变")
@@ -156,6 +162,16 @@ class Backend:
     def configure(self, p):
         with self.exclusive(allow_lease=True):
             new = dict(self.cfg)
+            if "agent_mode" in p:
+                mode = p["agent_mode"]
+                require(mode in ("ask", "full", "read") and set(p) <= {"board", "agent_mode", "minutes"}
+                        and type(p.get("minutes")) is int and (p["minutes"] == 0 if mode == "read" else p["minutes"] > 0),
+                        "BAD_GRANT", "请选择授权模式和有效期")
+                require(p.get("board", new["board"]) == new["board"], "WRONG_BOARD", "设备已改变")
+                new.update(agent_control=mode == "full", agent_propose=False, agent_ask=mode == "ask",
+                           agent_parts=sorted(DEFAULT_PARTITIONS) if mode == "full" else [])
+            elif any(k in p for k in ("agent_control", "agent_propose", "agent_parts")):
+                new["agent_ask"] = False
             for key in ("board", "port", "baud", "bits", "parity", "stop", "flow", "newline",
                         "adb", "fastboot", "rockusb", "source", "platform_tools", "rockchip_tools",
                         "agent_propose", "agent_control", "agent_parts",
@@ -173,9 +189,9 @@ class Backend:
                 new["hwid"] = match["hwid"]
             if not new["port"]:
                 new["hwid"] = ""
-            if any(new[k] != self.cfg[k] for k in ("board", "port", "hwid", "adb", "fastboot",
-                                                      "rockusb", "platform_tools", "rockchip_tools")):
-                new.update(expires=0, agent_propose=False, agent_control=False, agent_parts=[])
+            rebound = any(new[k] != self.cfg[k] for k in BINDING)
+            if rebound:
+                new.update(expires=0, agent_propose=False, agent_ask=False, agent_control=False, agent_parts=[])
             if any(new[k] != self.cfg[k] for k in ("port", "hwid", "baud", "bits", "parity", "stop",
                                                      "flow", "newline", "board")):
                 require(not self.term.device, "DEVICE_BUSY", "修改绑定或串口参数前请先断开串口")
@@ -188,6 +204,8 @@ class Backend:
                         require(Path(new[key]).is_absolute() and all(executable(tools[m]) for m in modes),
                                 "BAD_TOOLS", f"请选择包含 {label} 的可信工具目录（绝对路径）")
             atomic_json(self.file, new)
+            if rebound:
+                self.programs.clear()
             if any(self.cfg[k] != new[k] for k in ("board", "adb", "rockusb", "fastboot", "port", "hwid")):
                 self.notices.clear()
             if any(self.cfg[k] != new[k] for k in ("board", "adb", "platform_tools")):
@@ -203,7 +221,7 @@ class Backend:
     def clear_access(self):
         """A fresh pairing must never inherit the previous peer's permissions."""
         with self.gate:
-            new = dict(self.cfg, expires=0, agent_parts=[], agent_control=False, agent_propose=False)
+            new = dict(self.cfg, expires=0, agent_parts=[], agent_control=False, agent_propose=False, agent_ask=False)
             atomic_json(self.file, new)
             self.cfg = new
             for plan in list(self.pending.values()):
@@ -258,6 +276,10 @@ class Backend:
         return shell.read()
 
     def release_remote(self):
+        for review in self.programs.commands.values():
+            if review.grant is None:
+                review.allowed = False
+                review.event.set()
         self.close_console("Agent/")
         owner = self.term.state()["owner"]
         if owner.startswith("Agent/"):
@@ -388,6 +410,7 @@ class Backend:
         if not self.gate.acquire(blocking=clear):
             return
         try:
+            self.programs.prune()
             now = time.time()
             expires = self.cfg["expires"]
             if expires and expires <= now and self.expired_grant != expires:
@@ -511,6 +534,7 @@ class Backend:
         require(not request_only or not local, "DENIED", "仅远端可提交审批")
         with self.gate:
             self.prune_plans()
+            require(not self.journal.operation(request, True), "REQUEST_CONFLICT", "请求号已用于程序任务")
             previous = self.journal.lookup(request)
             if previous:
                 require(previous["plan_id"] == p["plan"] and previous["board"] == p["board"],
@@ -524,12 +548,18 @@ class Backend:
                 plan = self.pending.get(p["plan"])
                 require(plan and plan["expires"] > time.time(), "STALE_PLAN", "计划已失效，请重新预览")
                 require(plan.get("requested_id", request) == request, "REQUEST_CONFLICT", "请使用原请求号")
+                # Recheck even at the final local approval. The operator is set
+                # on the stored plan by the authority, never from request params.
+                program = self.programs.proposal_scope(plan.get("operator", ""))
                 if not local:
                     require(plan.get("operator") == owner, "DENIED", "请使用创建方案的远程会话")
-                    require(not remote or self.can_stage(), "DENIED", "请先在接板电脑授权提交方案")
-                    if peer and not request_only:
+                    require(not program or (remote and (request_only or program in access.PROFILES) and not peer),
+                            "DENIED", "程序只能提交方案")
+                    require(not remote or program or self.can_stage(), "DENIED", "请先在接板电脑授权提交方案")
+                    if (peer or program) and not request_only:
                         require(p.get("confirm") == plan["plan_id"], "CONFIRM_REQUIRED", "请确认本会话预览的烧录计划")
-                    automatic = not plan["risks"] and (bool(peer) or set(plan["parts"]) <= set(self.cfg["agent_parts"]))
+                    automatic = not plan["risks"] and (bool(peer) or program == "full"
+                                                       or (not program and set(plan["parts"]) <= set(self.cfg["agent_parts"])))
                     # A proposal stays pending even if a later retry asks to run it.
                     if request_only or previous or not automatic:
                         if not previous:
@@ -690,11 +720,15 @@ class Backend:
                 raise Fault("BAD_ACTION", "未知 ADB 操作")
             return {"text": self.run(args, timeout=timeout)}
 
-    def serial(self, op, p, owner, remote):
+    def serial(self, op, p, owner, remote, *, since=None):
         term = self.term
         if op == "tail":
             n = max(1, min(int(p.get("lines", 100)), 2000))
-            result = self.journal.read(p.get("after"), "serial", limit=2000 if "after" not in p else 300,
+            after = p.get("after")
+            if since is not None:
+                after = max(since, int(p.get("after", 0)))
+            result = self.journal.read(after, "serial", limit=2000 if "after" not in p else 300,
+                                       latest=since is not None and "after" not in p,
                                        include_raw=bool(p.get("raw")))
             result["text"] = "".join(e["text"] for e in result["events"])
             if "after" not in p:
@@ -800,6 +834,9 @@ class Backend:
         if action == "doctor":
             self.prune_plans()
             result = self.status(remote or bool(peer))
+            if p.get("verify_board"):
+                require(p.get("board") == result["board"] == result["workspace"]["board"],
+                        "WRONG_BOARD", "板卡绑定与 --board 不符")
             result["can_bind_adb"] = not remote
             if remote or peer:
                 result["approvals"] = self.journal.approvals(owner)
@@ -808,7 +845,13 @@ class Backend:
             return result
         if action == "devices.list":
             with self.exclusive(allow_lease=True):
-                return self.discover()
+                if not p.get("verify_board"):
+                    return self.discover()
+                require(p.get("board") == self.cfg["board"], "WRONG_BOARD", "板卡绑定与 --board 不符")
+                # Capture the binding under the same lock as enumeration. Do not
+                # put per-caller metadata in the device cache shared with the UI.
+                return dict(self.discover(), board=self.cfg["board"], workspace=self.workspace(),
+                            operator=owner if peer else None)
         if action == "events":
             return self.journal.read(p.get("after"), job=p.get("job", ""), timeline=not p.get("job"),
                                      include_raw=False)
@@ -820,6 +863,9 @@ class Backend:
                 job = self.journal.lookup(p["request_id"], owner if remote or peer else None)
             else:
                 job = self.journal.find(p["job"])
+            if not job and not remote and not peer and action != "job.cancel":
+                job = (self.journal.operation(p["request_id"], True) if action == "job.find"
+                       else self.journal.operation(p["job"]))
             require(job, "NO_JOB", "未找到任务")
             if action == "job.cancel":
                 with self.gate:
@@ -876,11 +922,20 @@ class Backend:
             return self.close_request(action, p, owner, local=not (remote or peer))
         if action == "job.verify":
             return self.verify(p)
+        if remote and action in access.PAIRED:
+            with self.gate:
+                if self.cfg["agent_ask"] and self.cfg["expires"] > time.time():
+                    require(p.get("board") == self.cfg["board"], "WRONG_BOARD", "设备已改变")
+                    review = self.programs.review_command(action, p, owner)
+                else:
+                    review = None
+            if review:
+                return review.receive()
         control = not remote or (self.cfg["expires"] > time.time() and self.cfg["agent_control"])
         if action.startswith("artifact."):
             with self.storage.lock:
                 require(not remote or self.can_stage(), "DENIED", "请先在接板电脑授权「仅提交方案」")
-                require(not remote or self.cfg["agent_control"] or action != "artifact.read",
+                require(not remote or self.cfg["agent_control"] or self.cfg["agent_ask"] or action != "artifact.read",
                         "DENIED", "取回文件需要交互授权")
                 return self.storage.transfer(action, p, owner)
         if action.startswith("serial.") and (control or action in ("serial.tail", "serial.expect")):

@@ -5,6 +5,7 @@ import http.client
 import json
 import os
 import secrets
+import socket
 import ssl
 import sys
 import tempfile
@@ -388,6 +389,7 @@ class Workstation(unittest.TestCase):
             self.assertNotIn("source", call("workspace.info")["result"])
             for action in ("service.stop", "ui.update", "ui.upgrade", "link.status", "link.code", "link.revoke",
                            "link.client_update", "link.client_check",
+                           "program.request", "program.list", "program.approve", "program.revoke", "program.open",
                            "config.get", "config.set", "serial.takeover", "adb.shell"):
                 self.assertFalse(call(action, params={"board": self.b.cfg["board"]})["ok"], action)
 
@@ -655,6 +657,17 @@ class Connection(SSHFixture):
         await self.wait("error")
         self.assertEqual(self.link.paired.read_bytes(), original)
         self.assertEqual(self.ops.count("install"), 0)
+
+    async def test_occupied_agent_port_leaves_profiles_untouched(self):
+        with socket.socket() as occupied:
+            occupied.bind(("127.0.0.1", 0))
+            occupied.listen()
+            port = occupied.getsockname()[1]
+            self.link.dispatch("link.pair", dict(self.cfg, rpc=port))
+            await self.wait("error")
+            self.assertIn(str(port), self.link.message)
+            self.assertFalse(self.link.paired.exists() or (self.home / ".config/rkctl/client.json").exists())
+            self.assertEqual(self.ops, ["check"])
 
     async def test_wrong_key_and_existing_install(self):
         key = asyncssh.generate_private_key("ssh-ed25519").export_public_key().decode()

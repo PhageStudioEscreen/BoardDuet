@@ -57,7 +57,8 @@ const collaboration=(()=>{
       const card=el("article","","notice");
       const meta=el("div","","row");
       const time=new Date(message.ts*1000);
-      meta.append(el("strong","Agent · "+message.session),el("time",time.toLocaleString("zh-CN")));
+      const source=message.program?"受限程序 "+message.program.slice(-8):"Agent";
+      meta.append(el("strong",source+" · "+message.session),el("time",time.toLocaleString("zh-CN")));
       card.append(meta);
       if(message.title)card.append(el("h3",message.title));
       if(message.text)card.append(el("p",message.text));
@@ -129,10 +130,10 @@ const collaboration=(()=>{
       label="重新检测";action=()=>$("detect").click();
     }else{
       symbol="message";
-      const needsUpdate=online()&&!state.link.client?.notify;
-      title=needsUpdate?"连接成功，请检查 Agent 客户端":online()?"等待 Agent 的第一条提示":"在你常用的 AI 工具中继续";
+      const program=programAccess.activity(), needsUpdate=!program&&online()&&!state.link.client?.notify;
+      title=needsUpdate?"连接成功，请检查 Agent 客户端":online()||program?"等待 Agent 的第一条提示":"在你常用的 AI 工具中继续";
       hint=needsUpdate?"先检查图文功能。如果需要更新，只替换编译机上的客户端程序，不用重新配对。":
-        online()?"让编译服务器上的 Agent 发来进度、操作示意或界面预览。这里不会自动运行图片或文字中的指令。":
+        online()||program?"让编译服务器上的 Agent 发来进度、操作示意或界面预览。这里不会自动运行图片或文字中的指令。":
         "可以先复制当前情况给 AI。要在此接收图文提示，请连接编译服务器上的 Agent。";
       label=needsUpdate?"检查客户端":"查看给 AI 的说明";
       action=needsUpdate?()=>$("agent").click():()=>diagnostics.handoff();
@@ -166,14 +167,19 @@ const collaboration=(()=>{
     const outgoing=directory?.phase==="online";
     const sshState=peers&&directory.phase==="idle"?"已有电脑接入":phases[directory?.phase]||"未连接";
     const endpoints=[directory?.saved.host,peers?peers+" 台电脑接入本机":""].filter(Boolean);
-    row("工作台 SSH",sshState,endpoints.join(" · ")||"尚未连接其他工作台。",outgoing||peers>0);
+    row(directory?.program_link?.direct?"编译机 SSH 直连":"工作台 SSH",sshState,endpoints.join(" · ")||"尚未连接其他工作台。",outgoing||peers>0);
+    const route=compilerPanel.summary();
+    if(route)row("编译与设备",route.status,route.detail,route.good);
+    const program=programAccess.activity(), mode=directory?.program_link?.mode;
+    if(program||mode)row("本机程序授权",program||({off:"未开启",program:"已开启 · 等待授权",shared:"已有工作台共享",unsupported:"对端需升级"})[mode],
+      "仅接板端批准的程序可按范围访问。工作台连接、程序回连和独立配对是不同状态。",!!program);
     const provider=firmwarePanel.currentProvider(), firmware=firmwarePanel.useSftp();
     const readable=firmware&&firmwarePanel.online()&&provider.sftp==="readable";
     row("固件来源",!firmware?"未使用 SFTP":!firmwarePanel.online()?"未连接":readable?"SFTP 已读取":
       provider.sftp==="error"?"读取失败":"SSH 已连接 · 待读取",
       firmware?provider?.saved.host||"可选择已有 SSH 或新建独立连接。":$("inputMode").selectedOptions[0].textContent,readable);
     const link=state.link;
-    row("本机 Agent",clientLabel(link),online()?link.saved.host+" · "+(link.client?
+    row("独立 Agent 配对",clientLabel(link),online()?link.saved.host+" · "+(link.client?
       "上次验证 "+new Date(link.client.checked_at*1000).toLocaleString("zh-CN"):"请在连接管理中重新检查。"):
       link?.paired?"配对已保留，尚未验证当前通道。":"尚未配对 Agent。",!!link?.client?.notify);
     row("最近的 Agent 提示",recent?"已收到":"暂无提示",recent?new Date(recent*1000).toLocaleString("zh-CN"):
@@ -189,24 +195,31 @@ const collaboration=(()=>{
     panels();updateBadge();
     if($("healthDialog").open)showHealth();
     if(tab!=="assist")return;
-    const host=link?.saved.host;
-    $("agentStatus").textContent=homeView.active?"AI 协作":online()?"Agent 通道已连接 · "+host:host?"Agent 通道 · "+phases[link.phase]:"连接编译服务器上的 Agent";
+    const host=link?.saved.host, program=programAccess.activity(), available=!!directory?.program_link;
+    $("agentStatus").textContent=homeView.active?"AI 协作":program||(
+      online()?"Agent 通道已连接 · "+host:host?"Agent 通道 · "+phases[link.phase]:"连接编译服务器上的 Agent");
     $("agentState").hidden=!homeView.active;
-    $("agentState").textContent=online()?"本机 Agent 已连接":host?"本机 Agent · "+phases[link.phase]:"未连接 Agent";
-    $("agentState").classList.toggle("on",online());
-    const access=state.agent_propose?"仅提交方案":state.control?"可交互":state.agent_parts.length?"未开放交互":"只读";
-    $("agentDetail").textContent=station?"仅显示本机 Agent 的提示，设备操作在选中的电脑上执行。":online()?
+    const accepting=directory?.program_link?.mode==="program";
+    $("agentState").textContent=program||(online()?"本机 Agent 已连接":accepting?"受限通道已开启":host?"本机 Agent · "+phases[link.phase]:"未连接 Agent");
+    $("agentState").classList.toggle("on",online()||!!program);
+    const access=pairedAccess();
+    $("agentDetail").textContent=station?"仅显示本机 Agent 的提示，设备操作在选中的电脑上执行。":program?
+      "受限程序使用独立权限。图文提示不是系统审批。":online()?
       clientLabel(link)+" · "+access+(state.agent_parts.length?" · 自动烧录 "+state.agent_parts.join(", "):""):
+      directory?.program_link?.direct?"已直连编译机。请为 SSH 登录账户申请权限，再将命令交给 VS Code 内置 Copilot。":
+      accepting?"通道已开启，请为独立程序账户申请权限。批准后才可读取本机设备。":
+      directory?.program_link?.mode==="unsupported"?"请升级 Linux 工作台以复用连接，或使用原独立配对。":
+      available?"可在连接管理中复用已有 SSH，不需要重新配对。":
       homeView.active?"不用配对也能复制需求。连接 Agent 后可接收图文提示。":
       firmwarePanel.online()?"已有 SSH 可读取固件；只有接收 AI 图文提示才需要接入 Agent。":"在原来的 AI 工具中提需求，在这里接收图文提示。";
-    $("assistConnect").disabled=!link;
-    $("assistConnect").textContent=link?.client?.can_update?"查看更新":station?"本机 Agent":online()||link?.busy?"连接管理":"连接 Agent";
+    $("assistConnect").disabled=!link&&!available&&!program;
+    $("assistConnect").textContent=program?"程序授权":link?.client?.can_update?"查看更新":station?"本机 Agent":online()||link?.busy||available?"连接管理":"连接 Agent";
     $("approvalHint").hidden=homeView.active||!state.pending.length;
     $("approvalText").textContent="系统审批 · "+state.pending.length+" 个烧录请求待确认";
     nextStep();
     if(head&&head!==loaded&&head!==fetching)refresh(head);
   }
-  $("assistConnect").onclick=()=>$("agent").click();
+  $("assistConnect").onclick=()=>programAccess.activity()||!state.link?programAccess.open():$("agent").click();
   $("reviewRequests").onclick=()=>{
     if($("terminalPanel").classList.contains("expanded"))$("expand").click();
     firmwarePanel.showJobs();

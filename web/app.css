@@ -192,6 +192,17 @@ p{font-size:13px}
 .proposalNote p{unicode-bidi:plaintext}
 #allowed,#preview .actions{flex-wrap:wrap}
 #allowed{font-size:13px}
+.policyNote{padding:11px 13px;border:1px solid #c9e6df;border-radius:9px;background:#eef9f6;color:#245c53;line-height:1.6}
+.policyNote[data-mode=full]{color:#834609;border-color:#efce94;background:#fff8e9}
+.commandReview{overflow-wrap:anywhere}
+.commandReview code{display:block;white-space:pre-wrap;overflow-wrap:anywhere;padding:9px;background:white;border-radius:6px;font:12px/1.6 var(--mono)}
+.commandReview .row,#programRows .row{flex-wrap:wrap}
+#programRows .policyNote{font-size:13px}
+#programDialog .stack,#agentCustom,#grantForm{min-width:0}
+#directProject{grid-template-columns:minmax(0,1fr)}
+#directProject input{flex:1;min-width:0;font:13px var(--mono)}
+#directProject button{flex:none}
+#serverModeField select{max-width:100%;min-width:0}
 #preview .actions button{padding-inline:10px}
 #reject{margin-right:auto}
 #summary h3{margin:0;font-size:17px}
@@ -212,6 +223,24 @@ details[open]>summary{margin-bottom:12px}
 .body{grid-template-columns:minmax(0,1fr)}
 .linkState,#fingerprintBox{background:#f2f7f7;border-radius:9px;padding:14px;display:grid;gap:6px}
 .linkState .row{flex-wrap:wrap}
+#remote.needsReview{position:relative}
+#remote.needsReview::after{content:"";position:absolute;top:0;right:0;width:8px;height:8px;border-radius:50%;background:#c27715}
+#programRows .linkState,#programChannel,#reuseStation{overflow-wrap:anywhere;grid-template-columns:minmax(0,1fr);font-size:13px}
+#programChannel strong{min-width:0}
+#programChannel button,#reuseStation button{justify-self:start;margin-top:4px}
+#programChannel,#reuseStation{background:#eaf7f4}
+#programChannel.warn,#reuseStation.warn{background:#fff6e6}
+#programChannel .state{flex:none}
+#programRows code,#programResult code{font:12px/1.5 var(--mono);color:#526873}
+#programForm :is(select,input){max-width:100%;min-width:0}
+#programResult{overflow-wrap:anywhere;grid-template-columns:minmax(0,1fr)}
+#programRows .row{justify-content:flex-end;margin-top:5px}
+.programFile{display:grid;gap:7px;grid-template-columns:minmax(0,1fr);border:1px solid var(--edge);background:white;border-radius:8px;padding:12px;margin-top:6px}
+.programFile.pending{border-color:#e8cb9a;background:#fffaf0}
+#programRows .programFile .row:first-child{justify-content:space-between;align-items:start;margin:0}
+.programFile .state{white-space:normal;max-width:100%}
+.programFile.pending .state{color:#844d08;background:#ffedc4;border-radius:14px;padding:2px 8px}
+.programFile.pending .state:before{background:#c27715}
 #fingerprintBox{background:#fff6e6}
 #connection code,#toolList code{font:12px/1.6 var(--mono);overflow-wrap:anywhere;min-width:0}
 #guestInfo .row{flex-wrap:wrap}
@@ -503,7 +532,7 @@ input[type=file]{padding:5px;font-size:12px}
 #noticeViewer{width:fit-content;max-width:94vw;min-width:min(320px,94vw)}
 #largeNotice{overflow:auto;max-height:calc(90vh - 65px);background:#f4f7f8}
 #largeNotice img{display:block;max-width:100%;max-height:calc(90vh - 65px);object-fit:contain;margin:auto}
-#handoffText{display:block;width:100%;resize:vertical;border:1px solid var(--edge);border-radius:8px;padding:12px;font:inherit;line-height:1.7;color:var(--ink)}
+#handoffText,#programText{display:block;width:100%;resize:vertical;border:1px solid var(--edge);border-radius:8px;padding:12px;font:inherit;line-height:1.7;color:var(--ink)}
 #copyStatus:empty{display:none}
 @media(max-width:1160px){
  .hasAssist .dark{gap:7px;padding-inline:12px}

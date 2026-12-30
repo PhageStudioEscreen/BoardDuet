@@ -3,6 +3,9 @@ const $ = id => document.getElementById(id);
 const modelName=$("modelName").textContent;
 // The CLI alias is a stable protocol identifier, not the product's display name.
 const boardLabel=alias=>alias==="escreen-191"?modelName:alias;
+const combinedScope=scope=>scope==="full"||scope==="ask";
+const pairedAccess=()=>state.agent_ask?"每次询问":state.agent_propose?"仅提交方案":
+  state.control&&["boot","rootfs"].every(part=>state.agent_parts?.includes(part))?"完全接管":state.control?"可交互":state.agent_parts?.length?"可暂存":"只读";
 const paths = {
  shield:"M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5zM12 7v5m0 4v.1",
  spark:"m10 3 2.4 6.6L19 12l-6.6 2.4L10 21l-2.4-6.6L1 12l6.6-2.4zM19 2v6m-3-3h6",
@@ -60,6 +63,11 @@ const session = (reloading&&sessionStorage.getItem("bd-operator"))||"web-"+crypt
 sessionStorage.setItem("bd-operator",session);
 let station="", shared=false, guest=false, code="", owner="本机/"+session, stopped=false;
 let cfg={}, state={}, devices={}, tab="adb", paused=false;
+// Source checkouts can serve new HTML while the running service still
+// has an older static-file allowlist. Keep ordinary connections usable.
+let programAccess={render(){},activity(){return "";},open(){notify($("legacyPrograms").textContent);}};
+let compilerPanel={render(){},summary(){return "";}};
+let deploymentPanel=null;
 let events=[], cursor=null, timer, scanning=false;
 let vt, fit, terminalObserver, streamReady=false, logTimer=0, renderPending=false, writing=false, generation=0;
 let pendingInput="", sending=false, lastKey=0, dropped=false, wasOpen=false;
@@ -107,14 +115,14 @@ async function api(action, params={}) {
   const sentCode=code;
   if(sentCode)headers.Authorization="Bearer "+sentCode;
   // Device selection must never forward SSH credentials or private inbox requests.
-  const local=/^(station|link|sftp|notices)\./.test(action);
+  const local=/^(station|link|sftp|notices|program|pgs)\./.test(action);
   const response=await fetch("/v1",{method:"POST",headers,keepalive:action==="adb.console.close"||action==="flash.discard",
     body:JSON.stringify({v:1,station:local?"":station,action,params:{board:local?state.home_board||directory?.local||cfg.board:cfg.board,...params},session})});
   if(action==="notices.image"&&["image/png","image/jpeg"].includes(response.headers.get("Content-Type")))return response.blob();
-  if(action==="ui.usb"&&response.headers.get("Content-Type")==="application/octet-stream")return response.blob();
+  if((action==="ui.usb"||action==="program.client")&&response.headers.get("Content-Type")==="application/octet-stream")return response.blob();
   const data=await response.json();
   if(!data.ok){
-    if(data.code==="STATION_OFFLINE"&&station)showOffline();
+    if(data.code==="STATION_OFFLINE"&&station&&!action.startsWith("pgs."))showOffline();
     const unauthorized=data.code==="UNAUTHORIZED";
     const message=unauthorized?(guest?"访问码无效，请重新输入":"登录已过期，请输入工作台密码"):data.error+" · "+data.code;
     if(unauthorized&&sentCode===code)webSession.expired(message);
@@ -146,6 +154,8 @@ function renderState() {
   $("board").textContent=boardLabel(state.board);
   $("board").title=modelName+" · 设备别名："+state.board;
   renderConnection();
+  if(!guest)programAccess.render();
+  if(!guest)compilerPanel.render();
   firmwarePanel.render();
   guide.refresh();
   if(!guest)collaboration.render();
@@ -153,9 +163,8 @@ function renderState() {
   const serving=directory?.clients.length||directory?.phase==="online"&&directory.saved.share;
   const remoteName=directory?.devices?.find(item=>item.id===station)?.name;
   $("access").textContent=station?(remoteName||(shared?"共享设备":"服务器设备")):serving?"设备共享中":
-    guest?(state.agent_propose?"仅提交方案":state.control?"可交互":state.agent_parts.length?"可暂存":"只读"):
-    state.agent_propose?"Agent 仅提交方案":state.control?"Agent 可交互":state.agent_parts.length?"Agent 可暂存":"本机直连";
-  $("access").classList.toggle("open",!!station||!!serving||state.agent_propose||state.control||!!state.agent_parts.length);
+    guest?pairedAccess():pairedAccess()==="只读"?"本机直连":"Agent "+pairedAccess();
+  $("access").classList.toggle("open",!!station||!!serving||state.agent_ask||state.agent_propose||state.control||!!state.agent_parts.length);
   const check=diagnostics.connection();
   if(!guest)homeView.render(check);
   const fb=devices.fastboot?.find(d=>d.id===cfg.fastboot);
@@ -188,7 +197,7 @@ function renderState() {
   $("interrupt").hidden=isSerial?!s.open:!adbSession?.token;
   $("interrupt").disabled=!(isSerial?canType():canTypeAdb());
   $("inputHint").textContent=state.active?"烧录中 · 仅查看":paused?"继续显示后可输入":
-    guest&&!state.control?"只读 · 请在接板电脑授权":!isSerial?
+    guest&&state.agent_ask?"每次询问 · 请使用工具提交操作":guest&&!state.control?"只读 · 请在接板电脑授权":!isSerial?
     (adbSession?.token?"直接输入 · 回车执行":cfg.adb?"点击终端或直接键入":""):
     !s.open?"":!streamReady?"正在连接实时通道…":s.owner&&!mine?"其他会话输入中":mine?"本窗口输入中":"点击终端直接输入";
   if(adbVT)adbVT.options.disableStdin=!canTypeAdb();
@@ -196,7 +205,8 @@ function renderState() {
   $("terminal").classList.toggle("interactive",isSerial&&canType());
   if(vt)vt.options.disableStdin=!canType();
   $("emptyTitle").textContent=isSerial?"连接串口终端":cfg.adb?"进入 ADB Shell":"绑定 ADB 设备";
-  $("emptyText").textContent=guest&&!state.control?"当前只读，请在接板电脑上连接设备或授权":isSerial?
+  $("emptyText").textContent=guest&&state.agent_ask?"请从下方工具提交单次操作，由接板人确认。":
+    guest&&!state.control?"当前只读，请在接板电脑上连接设备或授权":isSerial?
     "选择串口和波特率，连接后直接输入":cfg.adb?"点击终端或直接键入，连接后按回车执行命令":"用 USB 连接键盘，在 VIA 的「通用配置」打开 USB HUB，然后检测。";
   $("bind").hidden=guest||(isSerial?s.open:!!cfg.adb);
   $("bind").querySelector("span").textContent=isSerial?"配置串口":"绑定 ADB";
@@ -221,7 +231,7 @@ async function poll() {
     if(stopped)return;
     if(station&&e.code==="STATION_OFFLINE")showOffline();
     $("online").className="status";$("online").textContent="服务已断开";
-    if(!guest)homeView.offline();
+    if(!guest){compilerPanel.offline?.();homeView.offline();}
     if(!(e instanceof TypeError)||e.message!=="Failed to fetch")console.warn(e.message);
   }
 }
@@ -706,6 +716,21 @@ async function init(){
   }
   await poll();
   if($("login").open)return;
+  if(!guest){
+    if(Array.isArray(state.programs)){
+      try{programAccess=(await import("/programs.js")).default;}
+      catch{$("legacyPrograms").hidden=false;}
+    }
+    if(state.compiler?.deploy){
+      try{deploymentPanel=(await import("/deployment.js")).default;}
+      catch{notify("部署面板未加载，请刷新。其他工具仍可使用。");}
+    }
+    if(state.compiler){
+      try{compilerPanel=(await import("/pgs.js")).default;}
+      catch{notify("编译端检查面板未加载，请刷新。其他工具仍可使用。");}
+    }
+    if(directory&&!("program_link" in directory))$("legacyPrograms").hidden=false;
+  }
   firmwarePanel.start();
   try{await loadTerminal();}catch(err){notify("终端组件未加载，请刷新页面。串口仍可使用基础按键模式。");vt=null;}
   stream();renderState();

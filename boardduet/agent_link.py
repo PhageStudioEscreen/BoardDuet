@@ -40,6 +40,28 @@ async def probe(cfg):
     return dict(key=key.export_public_key().decode().strip(), fingerprint=key.get_fingerprint())
 
 
+async def check_forward(conn, ports):
+    """sshd may ignore a requested loopback bind. Check before publishing any credentials."""
+    check = await conn.run(COMMAND + "ports", input=json.dumps(ports), timeout=10)
+    require(check.exit_status == 0, "BAD_FORWARD",
+            "未能确认反向端口仅监听服务器回环地址，请检查 SSH 转发权限和 GatewayPorts")
+
+
+async def reverse_port(conn, local_port):
+    """Allocate an ephemeral listener on the *existing*, host-key-verified SSH transport."""
+    import asyncssh
+    try:
+        listener = await conn.forward_remote_port("127.0.0.1", 0, "127.0.0.1", local_port)
+        try:
+            await check_forward(conn, [listener.get_port()])
+            return listener
+        except BaseException:
+            listener.close()
+            raise
+    except (OSError, asyncssh.ChannelListenError, asyncssh.Error, asyncio.TimeoutError) as exc:
+        raise Fault("BAD_FORWARD", "无法分配反向端口，可能端口被占用或 SSH 禁止转发。未开启新通道。") from exc
+
+
 class SSHConnection:
     """Common SSH lifecycle; setup and online monitoring depend on the connection type."""
     def __init__(self, backend):
@@ -130,7 +152,7 @@ class SSHConnection:
                         await self._monitor(conn)
                         raise ConnectionError("SSH 连接中断")
             except asyncssh.HostKeyNotVerifiable as exc:
-                raise Fault("HOST_CHANGED", "SSH 主机指纹已改变，请核对服务器后重新配对") from exc
+                raise Fault("HOST_CHANGED", "SSH 主机指纹已改变，连接已停止。请核对服务器身份，不要覆盖原配对。") from exc
             except asyncssh.PermissionDenied as exc:
                 raise Fault("SSH_LOGIN", "SSH 登录失败，请检查用户名、密码或 SSH 密钥") from exc
             except (OSError, asyncio.TimeoutError, asyncssh.Error) as exc:
@@ -394,6 +416,7 @@ class Link(SSHConnection):
             return self.start(cfg, p.get("password"), install, p.get("replace") is True)
 
     async def _setup(self, stack, conn, cfg, install, replace):
+        import asyncssh
         from boardduet.server import Listener
 
         async def run(op, data=""):
@@ -414,11 +437,11 @@ class Link(SSHConnection):
             threading.Thread(target=server.serve_forever, args=(0.1,), daemon=True).start()
             stack.callback(server.shutdown)
             stack.callback(setattr, server, "secret", "")
-            await conn.forward_remote_port("127.0.0.1", cfg[name], "127.0.0.1", server.server_port)
-        ports = json.dumps([cfg["rpc"], cfg["web"]])
-        check = await run("ports", ports)
-        require(check.exit_status == 0, "BAD_FORWARD",
-                "反向端口未正确绑定到服务器回环地址，请检查 SSH 的 GatewayPorts 设置")
+            try:
+                await conn.forward_remote_port("127.0.0.1", cfg[name], "127.0.0.1", server.server_port)
+            except (OSError, asyncssh.ChannelListenError) as exc:
+                raise Fault("BAD_FORWARD", f"端口 {cfg[name]} 被占用或 SSH 禁止反向转发，请检查已有隧道") from exc
+        await check_forward(conn, [cfg["rpc"], cfg["web"]])
         if install:
             self.update("connecting", "正在安装远端客户端…")
             result = await run("install" if replace else "create", payload(client))

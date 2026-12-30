@@ -482,6 +482,24 @@ const firmwarePanel=(()=>{
     const recent=[...state.jobs,...receipts].sort((a,b)=>b.started-a.started);
     const jobs=lookup?[recent.find(j=>j.request_id===lookup.request_id)||lookup]:recent;
     for(const job of jobs){
+      // A private file receipt is searchable after revocation or restart,
+      // but must never be rendered as a runnable flash plan.
+      if(job.kind==="deployment"){
+        list.append(deploymentPanel?.card(job,null)||el("p","应用任务 · "+job.state));
+        continue;
+      }
+      if(job.kind==="transfer"){
+        const card=el("div","","job receipt");
+        const direction=job.direction==="push"?"设备新建文件":"从设备取回文件";
+        card.append(el("strong",direction+" · "+(programAccess.fileStates?.[job.state]||job.state)),
+          el("p",boardLabel(job.board)+" · ADB "+job.target+" · "+job.user+"（UID "+job.uid+"）"),
+          el("code",job.path),el("p","请求号："+job.request_id),el("p","任务号："+job.job_id));
+        if(job.sha256)card.append(el("code",job.size+" 字节 · SHA-256："+job.sha256));
+        if(job.error)card.append(el("p",job.error,"error"));
+        if(job.state==="pending")card.append(el("p","请在本机程序授权中核对文件，不在这里批准。"));
+        list.append(card);
+        continue;
+      }
       if(job.kind==="approval"){
         if(!state.pending.some(p=>p.requested_id===job.request_id))list.append(receiptCard(job));
         continue;
@@ -532,7 +550,7 @@ const firmwarePanel=(()=>{
     });
   }
   function filesReady(){
-    if(guest&&!state.agent_propose&&!state.control&&!state.agent_parts?.length)return false;
+    if(guest&&!state.agent_ask&&!state.agent_propose&&!state.control&&!state.agent_parts?.length)return false;
     const entries=fileEntries();
     return entries.length&&entries.every(e=>e.file);
   }
@@ -560,8 +578,9 @@ const firmwarePanel=(()=>{
     $("fileRows").replaceChildren();addImage();
   }
   function fileHint(){
-    $("fileHint").textContent=guest&&state.agent_propose?"仅提交方案：上传后由接板人确认，不会自动写入。":
-      guest&&!state.control&&!state.agent_parts?.length?"请在接板电脑的 Agent 权限中勾选「仅提交方案」。":
+    $("fileHint").textContent=guest&&state.agent_ask?"每次询问：提交后由接板人逐次确认。":
+      guest&&state.agent_propose?"仅提交方案：上传后由接板人确认，不会自动写入。":
+      guest&&!state.control&&!state.agent_parts?.length?"请在接板电脑的 Agent 权限中选择授权模式并保存。":
       "按分区选择文件。整包或擦除须单独执行。";
   }
   $("addImage").onclick=addImage;

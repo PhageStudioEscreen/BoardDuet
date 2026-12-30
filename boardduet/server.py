@@ -17,7 +17,7 @@ from boardduet import updater
 from boardduet.agent_link import FirmwareSSH, Link
 from boardduet.backend import Backend
 from boardduet.core import ROOT, TOOL_DIRS, USB_SUPPORT, Fault, atomic_json, instance_lock, require
-from boardduet.pairing import profile
+from boardduet.pairing import client_program, profile
 from boardduet.stations import Stations
 from boardduet.updates import VERSION, check_update
 from boardduet.web_assets import WEB_FILES
@@ -41,13 +41,13 @@ class Listener(ThreadingHTTPServer):
         self.instance = secrets.token_hex(12)
         self.closing = threading.Event()
         self.station_rpc = None
-        self.stations = None if remote else Stations(backend)
         self.sftp = None if remote else FirmwareSSH(backend)
         self.backend, self.remote = backend, remote
         self.secret = "" if guest else secrets.token_urlsafe(32)
         self.private_ui = not remote
         self.linux_server = self.private_ui and sys.platform == "linux"
         self.auth = WebAuth(backend.state) if self.private_ui else None
+        self.stations = None if remote else Stations(backend, self.auth)
         self.tls = None
         self.lan_tls = None
         if listen == "0.0.0.0":
@@ -301,6 +301,16 @@ class Handler(BaseHTTPRequestHandler):
         if manager:
             result["notice_head"] = self.server.backend.notices.head()
             result["home_board"] = self.server.backend.cfg["board"]
+            result["compiler"] = {"local": self.server.linux_server, "screen": True, "deploy": True, "profiles": True}
+            programs = self.server.backend.programs.summary()
+            commands = self.server.backend.programs.command_summary()
+            result["command_reviews"] = [] if station else commands
+            result["programs"] = [] if station else programs
+            result["home_programs"] = len(commands) + sum(
+                (row["status"] == "pending") + sum(row.get(k, {}).get("state") == "pending"
+                                                  for k in ("file", "screen", "deployment"))
+                for row in programs)
+            result["file_transfers"] = not station
             result["firmware_sources"] = [s.source_status() for s in
                                           (self.server.stations, self.server.link, self.server.sftp) if s]
             if station:
@@ -396,7 +406,31 @@ class Handler(BaseHTTPRequestHandler):
             elif action in ("firmware.browse", "firmware.scan", "firmware.plan"):
                 require(manager, "DENIED", "仅管理工作台可读取编译服务器")
                 result = self.firmware_request(action, p, station, session)
+            elif action.startswith("pgs."):
+                require(manager and not station, "DENIED", "只有本机管理网页可操作编译端项目")
+                if action == "pgs.attach":
+                    require(not self.lan and not self.server.auth.setup, "DENIED", "请在接板机本机登录后选择可信工程")
+                result = self.server.stations.compiler(action, p, self.server.linux_server)
+            elif action.startswith("program.") and not self.server.station_rpc:
+                require(self.server.private_ui and not station, "DENIED", "请在对应的管理工作台操作程序授权")
+                if action == "program.client":
+                    require(manager, "DENIED", "只能在管理网页下载单文件客户端")
+                    return self.send_content(client_program(), "application/octet-stream", attachment="rkctl-remote.py")
+                if action in ("program.approve_screen", "program.reject_screen", "program.approve_deploy", "program.reject_deploy",
+                              "program.mode", "program.approve_ask", "program.approve_command", "program.reject_command"):
+                    require(manager and not self.server.auth.setup, "DENIED", "请在接板端管理网页确认本次操作")
+                if action in ("program.request", "program.request_connected", "program.approve", "program.approve_file"):
+                    require(not self.server.auth.setup, "SETUP_REQUIRED", "请先为管理工作台设置登录密码")
+                if action == "program.request":
+                    result = self.server.stations.request_program(p)
+                elif action == "program.request_connected":
+                    result = self.server.stations.request_connected(p)
+                elif action == "program.targets":
+                    result = self.server.stations.program_targets()
+                else:
+                    result = backend.programs.manage(action, p)
             elif self.server.station_rpc:
+                require(not station, "DENIED", "站点连接不能再次转发")
                 result = self.server.station_rpc.rpc(self.headers["Authorization"][7:], action, p, session,
                                                      self.server.closing)
             elif station:
@@ -417,9 +451,18 @@ class Handler(BaseHTTPRequestHandler):
                 result = {"stopping": True}
             else:
                 result = backend.dispatch(action, p, self.server.remote, session)
-            if not unlock and action == "doctor":
+            board = p.get("board") if station else backend.cfg["board"]
+            if not unlock and action == "program.request":
+                board = result["board"]
+            elif not unlock and action == "doctor":
+                # A routed diagnostic must report the peer's actual alias, not
+                # the requester's copy (which may be stale after rebinding).
+                board = result["board"]
                 self.describe_workstation(result, station, manager, paired_cli)
-            response.update(ok=True, board=p.get("board") if station else backend.cfg["board"], result=result)
+            elif not unlock and action == "devices.list" and p.get("verify_board"):
+                # Legacy peers return only the device lists, not a verified alias.
+                board = result.get("board")
+            response.update(ok=True, board=board, result=result)
         except Exception as e:
             response.update(ok=False, code=getattr(e, "code", "BAD_REQUEST"), error=str(e),
                             retryable=getattr(e, "retry", False))

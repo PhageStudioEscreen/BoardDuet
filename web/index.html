@@ -54,6 +54,12 @@
     <div><strong>本机设备允许远程操作</strong><p id="shareScope"></p></div>
     <button id="manageShare">管理连接</button>
   </section>
+  <section id="pgsRoute" class="panel" hidden aria-label="编译与设备">
+    <div><span data-i="monitor">编译端</span><strong id="pgsHomeCompiler"></strong></div>
+    <div><span data-i="chip">接板电脑</span><strong id="pgsHomeTarget"></strong></div>
+    <div><span data-i="shield">程序授权</span><strong id="pgsHomeGrant"></strong></div>
+    <button id="pgsOpen" aria-haspopup="dialog" data-i="settings"><span id="pgsOpenLabel">配置与检查</span></button>
+  </section>
   <section class="channels" id="channels" aria-label="设备状态"></section>
   <div class="workspace">
     <section class="term panel" id="terminalPanel">
@@ -136,6 +142,7 @@
         <div id="taskSummary" role="status"><strong id="taskTitle"></strong><p id="taskHint"></p></div>
         <button id="taskAction" class="primary" hidden></button>
         <button id="localReviews" hidden></button>
+        <button id="programAlert" aria-haspopup="dialog" hidden></button>
       </section>
       <section class="panel" aria-labelledby="shortcutsHeading">
         <h2 id="shortcutsHeading">常用工具</h2>
@@ -328,8 +335,11 @@
       <p id="stationMessage" role="status"></p>
     </div>
     <form class="stack" id="stationForm" autocomplete="off">
-      <h3>连接 Linux 工作台</h3>
-      <p>默认只使用服务器上的设备和固件，不会反向共享本机设备。请使用启动服务器工作台的 SSH 账户。</p>
+      <label id="serverModeField">连接方式<select id="serverMode">
+        <option value="direct">直连 Linux 编译机（无需安装工作台）</option>
+        <option value="station">连接另一台 BoardDuet 工作台</option>
+      </select></label>
+      <p id="serverHint"></p>
       <div class="serverFields">
         <label>服务器<input id="serverHost" required placeholder="用户名@服务器地址 或 SSH 别名" spellcheck="false"></label>
         <label>SSH 端口<input type="number" id="serverPort" min="1" max="65535" placeholder="默认"></label>
@@ -352,7 +362,123 @@
       <button id="leaveServer">断开连接</button>
     </div>
     <p id="connectedClients" hidden></p>
+    <button id="pgsStation" aria-haspopup="dialog" data-i="monitor" hidden><span id="pgsStationLabel"></span></button>
+    <p id="legacyPrograms" hidden>本机服务尚未加载新版程序通道。请在空闲时更新并重启工作台；现有连接仍可使用。</p>
+    <button id="programAccess" data-i="shield" aria-haspopup="dialog" hidden><span id="programAccessLabel">本机程序授权</span></button>
     <button id="agent" class="ghost">编译服务器 Agent 接入</button>
+  </div>
+</dialog>
+<dialog id="pgsDialog" aria-labelledby="pgsTitle">
+  <div class="title"><h2 id="pgsTitle" data-i="monitor">编译与设备</h2><button class="icon" data-i="x" data-close aria-label="关闭"></button></div>
+  <div class="body">
+    <p>选择运行项目的电脑和接键盘的电脑。检查不会切换终端、安装或烧录。</p>
+    <div class="pgsPair">
+      <label>编译端<select id="pgsCompiler"></select></label>
+      <label>接板电脑<select id="pgsTarget"></select></label>
+      <label>程序授权<select id="pgsGrant"></select></label>
+      <label>EScreen 项目<select id="pgsProject"></select></label>
+    </div>
+    <div id="pgsReport" class="linkState" role="status">
+      <div class="row"><strong id="pgsSummary"></strong><span class="spacer"></span><small id="pgsTime"></small></div>
+      <p id="pgsHint"></p>
+      <dl>
+        <dt>PGS CLI</dt><dd id="pgsCli"></dd>
+        <dt>交叉编译环境</dt><dd id="pgsSdk"></dd>
+        <dt>键盘屏幕</dt><dd id="pgsDevice"></dd>
+      </dl>
+    </div>
+    <div class="row" id="pgsOptions">
+      <button id="pgsConnect" class="link">连接编译机</button>
+      <button id="pgsAuthorize" class="link">管理程序授权</button>
+      <button id="pgsCopy" class="link" hidden>复制接入说明给 AI</button>
+      <button id="screenAccess" class="link" hidden>仅申请截图</button>
+      <button id="deployAccess" class="link" hidden>仅申请部署</button>
+    </div>
+    <section id="directProject" class="linkState" hidden>
+      <label for="projectFolder">编译机上的 EScreen 工程</label>
+      <div class="row">
+        <input id="projectFolder" placeholder="选择已有工程根目录" spellcheck="false" autocomplete="off">
+        <button id="pickProject" data-i="folder">选择目录</button>
+      </div>
+      <p>检查会使用 SSH 登录账户运行所选工程的 PGS CLI。只选择可信工程，不会安装 SDK 或修改键盘。</p>
+      <button id="attachProject" class="primary" disabled>接入并检查</button>
+    </section>
+    <label id="pgsManual" hidden>请手动复制给 AI<textarea id="pgsText" rows="5" readonly></textarea></label>
+    <section id="deployPanel" aria-label="单应用部署" hidden>
+      <div class="row"><strong>单应用部署</strong><span class="spacer"></span>
+        <button id="deployList" data-i="refresh" disabled>读取应用</button>
+      </div>
+      <p id="deployHint" role="status"></p>
+      <div class="row deployChoice">
+        <select id="deployPick" aria-label="应用操作" disabled></select>
+        <button id="deploySubmit" disabled>预检并提交方案</button>
+      </div>
+      <div id="deployReceipt" aria-live="polite" hidden></div>
+    </section>
+    <section id="screenPanel" aria-label="单次实机截图" hidden>
+      <div class="row">
+        <strong>实机截图</strong><span class="spacer"></span>
+        <button id="screenSave" data-i="download" hidden>保存 PNG</button>
+        <button id="screenCancel" hidden>取消申请</button>
+        <button id="screenStart" disabled>申请一次截图</button>
+      </div>
+      <p id="screenStatus" role="status"></p>
+      <div id="screenReview" hidden></div>
+      <img id="screenImage" width="536" height="240" alt="本次获准的 ESCREEN 1.91‘ 画面" hidden>
+    </section>
+  </div>
+  <div class="actions"><button id="pgsRefresh" data-i="refresh">刷新列表</button><button id="pgsCheck" class="primary" disabled>检查设备状态</button></div>
+</dialog>
+<dialog id="programDialog" aria-labelledby="programTitle">
+  <div class="title"><h2 id="programTitle" data-i="shield">本机程序授权</h2><button class="icon" data-i="x" data-close aria-label="关闭"></button></div>
+  <div class="body">
+    <div class="linkState" id="programChannel" hidden>
+      <div class="row"><strong id="programHost"></strong><span class="spacer"></span><span id="programMode" class="state"></span></div>
+      <p id="programHint"></p>
+      <button type="button" id="toggleProgramChannel">开启受限通道</button>
+    </div>
+    <p>授权只对指定账户和当前连接有效。你可以切换模式，也可以随时撤销。</p>
+    <div id="commandReviews" class="stack" hidden></div>
+    <div class="stack" id="programRows" aria-live="polite"></div>
+    <label id="manualProgramCopy" hidden>无法写入剪贴板，请手动复制以下说明
+      <textarea id="programText" readonly rows="6" spellcheck="false"></textarea>
+    </label>
+    <p id="programRevokeHint" hidden>撤销会停止文件传输、清理暂存和待审方案。已写入的文件不会回滚，已开始的部署或烧录不会中断。工作台共享和原有 Agent 配对权限不受影响。</p>
+    <details id="programApply" hidden>
+      <summary>为编译程序申请权限</summary>
+      <form id="programForm" class="stack" autocomplete="off">
+        <label>编译电脑<select id="programCompiler" required></select></label>
+        <label>接板电脑<select id="programTarget" required></select></label>
+        <label><span id="programUserTitle">运行程序的独立账户</span><input id="programUser" required maxlength="64" spellcheck="false" placeholder="不是工作台登录账户"></label>
+        <p id="programUserHint">填 Linux 上实际运行 AI 工具的独立用户名，不填密码。不要使用工作台账户或 root。</p>
+        <label>授权模式<select id="programScope">
+          <option value="full" selected>完全接管（默认）</option>
+          <option value="ask">每次询问</option>
+          <option value="read">只读</option>
+          <optgroup label="仅开放指定功能">
+          <option value="version">查看并查询一次内核版本</option>
+          <option id="programScreen" value="screen" hidden disabled>申请实机截图，每张单独确认</option>
+          <option id="programDeploy" value="deploy" hidden disabled>申请单应用安装、回滚或启动，逐次确认</option>
+          <option value="propose">查看并提交固件方案，不执行写入</option>
+          <option id="programFiles" value="files" hidden disabled>申请收发文件，每个文件单独确认</option>
+          </optgroup>
+        </select></label>
+        <p id="programPolicy" class="policyNote" aria-live="polite"></p>
+        <label>有效期（分钟）<input id="programMinutes" required type="number" min="1" max="60" value="30"></label>
+        <button id="programSubmit" class="primary" type="submit">发送申请</button>
+        <div id="programResult" class="linkState" hidden role="status">
+          <p id="programHelp"></p><code id="programArgs"></code>
+          <button id="copyProgram" type="button">复制给 AI</button>
+        </div>
+      </form>
+    </details>
+    <details>
+      <summary>客户端太旧或无法发送图文？</summary>
+      <div class="stack">
+        <p>在编译电脑运行 rkctl-remote capabilities --json。若不支持此命令，请把新版单文件客户端交给独立账户，用 Python 3.9 或更高版本运行。无需覆盖旧脚本、配对文件或重新登录 SSH。</p>
+        <button type="button" id="downloadProgram" data-i="download">下载单文件客户端</button>
+      </div>
+    </details>
   </div>
 </dialog>
 <dialog id="sftpDialog" aria-labelledby="sftpTitle">
@@ -381,12 +507,17 @@
     <div id="healthFacts"></div>
     <p>工作台连接用于操作设备，SFTP 用于读固件，Agent 通道用于协作。只取固件不需要配对 Agent。</p>
   </div>
-  <div class="actions"><button data-close>关闭</button><button id="healthAgent" class="primary">管理本机 Agent</button></div>
+  <div class="actions"><button data-close>关闭</button><button id="pgsHealth" hidden>编译与设备</button><button id="healthAgent" class="primary">管理本机 Agent</button></div>
 </dialog>
 <dialog id="connection">
   <div class="title"><h2 data-i="link">编译服务器 Agent 接入</h2><button class="icon" data-i="x" data-close aria-label="关闭"></button></div>
   <div class="body">
     <p id="localAgentHint" hidden>这里管理的是本机的 Agent 连接，不会为当前远程设备授权。更改设备权限请切回本机直连。</p>
+    <div id="reuseStation" class="linkState" hidden>
+      <strong id="reuseHost"></strong><p id="reuseHint"></p>
+      <button id="reuseProgram" class="primary" aria-haspopup="dialog">使用已有连接</button>
+    </div>
+    <h3 id="independentAgent" hidden>独立 Agent 配对</h3>
     <div class="linkState"><div class="row"><strong id="peer">编译服务器</strong><span class="spacer"></span><span class="state" id="linkPhase"></span></div>
       <p id="linkMessage" role="status"></p>
     </div>
@@ -417,7 +548,7 @@
       </div>
       <label id="passwordLabel" hidden>SSH 密码（密钥登录请留空）<input id="password" type="password" autocomplete="new-password" placeholder="仅本次连接和掉线重试使用，不写入磁盘"></label>
       <label class="check"><input type="checkbox" id="auto">下次启动自动连接（需免密 SSH）</label>
-      <p id="pairHint">首次配对将安装单文件客户端和凭据，仅限你信任的服务器。默认只读。</p>
+      <p id="pairHint">首次配对将安装单文件客户端和凭据，仅限你信任的服务器。保存授权前只读。</p>
       <div class="row"><button type="button" id="editLink" hidden>重新配对</button><span class="spacer"></span><button class="primary" id="startLink">检查服务器</button></div>
     </form>
     <div id="guestInfo" hidden class="stack">
@@ -426,10 +557,19 @@
       <div class="row" id="codeBox" hidden><code id="guestCode"></code><button id="copyCode">复制访问码</button></div>
     </div>
     <div class="row"><button id="revoke" class="link danger">撤销配对</button><span class="spacer"></span><button id="disconnect" hidden>断开连接</button></div>
-    <details id="grants"><summary id="grantTitle">Agent 权限 · 默认只读</summary>
+    <div id="pairedReviews" class="stack" hidden></div>
+    <details id="grants"><summary id="grantTitle">Agent 授权模式</summary>
       <form id="grantForm" class="stack">
+        <label id="agentModeLabel">授权模式<select id="agentMode">
+          <option value="full" selected>完全接管（默认）</option>
+          <option value="ask">每次询问</option>
+          <option value="read">只读</option>
+          <option value="custom">自定义权限</option>
+        </select></label>
+        <p id="agentPolicy" class="policyNote" aria-live="polite"></p>
+        <div id="agentCustom" class="stack" hidden>
         <div class="proposalOption">
-          <label class="check"><input id="propose" type="checkbox">仅提交方案（推荐）</label>
+          <label class="check"><input id="propose" type="checkbox">仅提交方案</label>
           <p>允许暂存固件。每次写入都要你确认，不开放终端、重启或自动烧录。</p>
         </div>
         <label class="check"><input id="control" type="checkbox">交互控制：允许串口、ADB、文件传输和重启，可修改设备数据</label>
@@ -437,6 +577,7 @@
           自动烧录（无需确认）
           <label class="check"><input type="checkbox" value="boot">boot</label>
           <label class="check"><input type="checkbox" value="rootfs">rootfs</label>
+        </div>
         </div>
         <label>授权时长<select id="minutes"><option value="30">30 分钟</option><option value="120">2 小时</option><option value="480">8 小时</option></select></label>
         <p id="expires"></p>

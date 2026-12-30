@@ -35,6 +35,7 @@ if sys.argv[1] == 'join':
 elif sys.argv[1] == 'ports':
     # An SSH daemon with GatewayPorts=yes silently widens a loopback request.
     ports = json.load(sys.stdin)
+    found = set()
     for name in ('tcp', 'tcp6'):
         table = pathlib.Path('/proc/net') / name
         if not table.is_file():
@@ -42,8 +43,13 @@ elif sys.argv[1] == 'ports':
         for row in table.read_text().splitlines()[1:]:
             fields = row.split()
             address, port = fields[1].split(':')
-            if fields[3] == '0A' and int(port, 16) in ports and not int(address, 16):
-                sys.exit('Wildcard listener')
+            if fields[3] == '0A' and int(port, 16) in ports:
+                if address not in ('0100007F', '00000000000000000000000001000000'):
+                    sys.exit('Non-loopback listener')
+                if name == 'tcp':
+                    found.add(int(port, 16))
+    if sys.platform == 'linux' and found != set(ports):
+        sys.exit('Loopback listener not found')
 elif sys.argv[1] in ('verify', 'update-client'):
     import hashlib, http.client, re, stat
     update = sys.argv[1] == 'update-client'

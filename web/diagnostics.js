@@ -137,16 +137,22 @@ const diagnostics=(()=>{
   };
   function summary(job,problem){
     const check=connection(), online=state.link?.phase==="online", v=job?.verification;
+    const direct=!station&&directory?.program_link?.direct;
+    const grants=direct?state.programs.filter(g=>g.direct&&g.status==="active"&&g.expires*1000>Date.now()):[];
     const lines=[
       "我正在用 BoardDuet，请用简单中文说明，一次给我一个能做的步骤。",
       "预期机型："+modelName+"（RK3506 / eMMC），不是实物识别结果。",
       "USB 调试："+check.badge+"；串口："+(state.serial.open?"已连接":"未连接")+"；下载设备："+check.mode+"。",
       station?"当前操作远程站点的设备。本机 Agent 通道不代表已获远端设备权限。":
-        "本机 Agent 通道："+(online?"SSH 已连接":"未连接")+"；Agent 交互："+(state.agent_propose?"仅提交方案":state.control?"已授权":"未授权")+"；自动烧录："+(state.agent_parts.length?"部分授权":"未授权")+"。",
+        direct?"使用 BoardDuet 直连编译机，设备操作由接键盘的电脑授权。":
+        "本机 Agent 通道："+(online?"SSH 已连接":"未连接")+"；Agent 权限："+pairedAccess()+"；自动烧录："+(state.agent_parts.join("、")||"未授权")+"。",
     ];
     if(job!==null)lines.push("烧录任务："+(job?jobLabels[job.state]||"状态未知":"无记录")+"；启动验证："+(v?.ok===true?"通过":v?.ok===false?"未通过":"未验证")+"。");
     if(problem)lines.push(problem.title+"。"+problem.impact+problem.next);
-    if(!station&&online&&state.link.client?.notify)lines.push("若在已配对的编译机上，先用 rkctl-remote doctor --json 只读核对，核实板卡别名后可用 notify 发送进度或预览图。");
+    if(direct)lines.push(grants.length===1&&compilerPanel.instructions?compilerPanel.instructions(grants[0]):
+      "请先核对本机程序授权，使用我从对应账户复制的本次入口，不要猜测设备或换用原配对。");
+    else if(!station&&programAccess.activity())lines.push("已批准受限程序。请使用此次申请的 --program 和 --board 参数执行 doctor --json，核对授权后可用 notify 发送进度或预览图。不要切换到原配对。");
+    else if(!station&&online&&state.link.client?.notify)lines.push("若在已配对的编译机上，先用 rkctl-remote doctor --json 只读核对，核实板卡别名后可用 notify 发送进度或预览图。");
     lines.push("不要索要或输出凭据，不要自动配对、重启、执行写入或重试烧录。");
     return lines.join("\n");
   }
@@ -169,7 +175,7 @@ const diagnostics=(()=>{
   $("copyHandoff").onclick=async()=>{
     try{
       await navigator.clipboard.writeText($("handoffText").value);
-      $("copyStatus").textContent="已复制，请粘贴到你正在使用的 AI 工具。";
+      $("copyStatus").textContent=directory?.program_link?.direct?"已复制，请粘贴到 VS Code 内置 Copilot。":"已复制，请粘贴到你正在使用的 AI 工具。";
     }catch{
       $("handoffText").select();
       $("copyStatus").textContent="已选中文字，请手动复制。";

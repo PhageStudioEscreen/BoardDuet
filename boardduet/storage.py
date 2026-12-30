@@ -61,6 +61,12 @@ class Storage:
     def __init__(self, state):
         self.root = state / "cache"
         self.root.mkdir(exist_ok=True)
+        # A one-shot transfer is never an artifact addressable by its digest.
+        self.exchange = state / "transfers"
+        self.exchange.mkdir(mode=0o700, exist_ok=True)
+        for path in self.exchange.iterdir():
+            if re.fullmatch(r"[a-f0-9]{32}\.part", path.name):
+                path.unlink(missing_ok=True)
         self.lock = threading.RLock()
         self.uploads = {}
         self.exports = set()
@@ -70,7 +76,8 @@ class Storage:
         with self.lock:
             cutoff = time.time() - 86400
             for path in self.root.iterdir():
-                if path.is_file() and path.name not in protected and path.stat().st_mtime < cutoff:
+                abandoned = re.fullmatch(r"[a-f0-9]{32}\.part", path.name) and path.stem not in self.uploads
+                if path.is_file() and path.name not in protected and (abandoned or path.stat().st_mtime < cutoff):
                     path.unlink(missing_ok=True)
 
     def file(self, sha):
@@ -80,6 +87,10 @@ class Storage:
 
     def temp(self):
         return self.root / (uuid.uuid4().hex + ".part")
+
+    def require_space(self, size):
+        require(0 <= size < shutil.disk_usage(self.root).free - 64 * 1024**2,
+                "NO_SPACE", "暂存区空间不足")
 
     def commit(self, tmp, expected=None, export=False):
         sha = digest(tmp)
@@ -102,6 +113,12 @@ class Storage:
                     del self.uploads[key]
                     tmp.unlink(missing_ok=True)
 
+    def discard_upload(self, key, owner):
+        """An unsuccessful seal may already have removed the staged file."""
+        with self.lock:
+            if key in self.uploads:
+                self.transfer("artifact.abort", {"upload": key}, owner)
+
     def transfer(self, action, params, owner="", *, snapshot=None):
         with self.lock:
             if action == "artifact.read":
@@ -115,9 +132,8 @@ class Storage:
                 # Hash the sealed snapshot on the workstation and show it before confirmation.
                 sha = identifier(params["sha256"]) if action == "artifact.begin" else None
                 size = int(params["size"])
-                require(0 <= size < shutil.disk_usage(self.root).free - 64 * 1024**2,
-                        "NO_SPACE", "暂存区空间不足")
-                tmp = self.temp()
+                self.require_space(size)
+                tmp = self.temp() if snapshot is None else self.exchange / (uuid.uuid4().hex + ".part")
                 tmp.touch()
                 self.uploads[tmp.stem] = (tmp, size, sha, owner)
                 return {"upload": tmp.stem}

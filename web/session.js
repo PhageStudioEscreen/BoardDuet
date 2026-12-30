@@ -160,6 +160,7 @@ const webSession=(()=>{
       forgetDevice();
       sessionStorage.removeItem(tabKey());
       sessionStorage.removeItem("rk-station");
+      sessionStorage.removeItem("bd-open-programs");
       sessionStorage.removeItem("bd-operator");
       location.reload();
     }
@@ -211,6 +212,10 @@ const webSession=(()=>{
     document.body.classList.remove("locked");
     if(document.activeElement===document.body)focusTerminal();
     if(!guest&&!station){
+      if(sessionStorage.getItem("bd-open-programs")){
+        sessionStorage.removeItem("bd-open-programs");
+        programAccess.open();
+      }
       $("updates").hidden=false;
       $("updateChannel").value=localStorage.getItem("boardduet-channel")==="preview"?"preview":"stable";
       $("autoUpdate").checked=localStorage.getItem("boardduet-check-updates")==="1";
