@@ -35,6 +35,7 @@ if sys.argv[1] == 'join':
 elif sys.argv[1] == 'ports':
     # An SSH daemon with GatewayPorts=yes silently widens a loopback request.
     ports = json.load(sys.stdin)
+    found = set()
     for name in ('tcp', 'tcp6'):
         table = pathlib.Path('/proc/net') / name
         if not table.is_file():
@@ -42,28 +43,74 @@ elif sys.argv[1] == 'ports':
         for row in table.read_text().splitlines()[1:]:
             fields = row.split()
             address, port = fields[1].split(':')
-            if fields[3] == '0A' and int(port, 16) in ports and not int(address, 16):
-                sys.exit('Wildcard listener')
-elif sys.argv[1] == 'verify':
-    import http.client
-    rpc, web = json.load(sys.stdin)
-    if json.loads(files[1].read_text())['port'] != rpc:
+            if fields[3] == '0A' and int(port, 16) in ports:
+                if address not in ('0100007F', '00000000000000000000000001000000'):
+                    sys.exit('Non-loopback listener')
+                if name == 'tcp':
+                    found.add(int(port, 16))
+    if sys.platform == 'linux' and found != set(ports):
+        sys.exit('Loopback listener not found')
+elif sys.argv[1] in ('verify', 'update-client'):
+    import hashlib, http.client, re, stat
+    update = sys.argv[1] == 'update-client'
+    request = json.load(sys.stdin)
+    rpc, web = request['ports'] if update else request
+    program, profile = files
+    credentials = profile.read_bytes()
+    if json.loads(credentials)['port'] != rpc:
         sys.exit('Agent port mismatch')
     c = http.client.HTTPConnection('127.0.0.1', web, timeout=5)
     c.request('GET', '/role')
     if not json.load(c.getresponse())['remote']:
         sys.exit('Web port mismatch')
     c.close()
-    env = dict(os.environ, RKCTL_PROFILE=str(files[1]))
-    r = subprocess.run([sys.executable, str(files[0]), 'doctor', '--json'],
-                       env=env, capture_output=True, timeout=10)
-    if r.returncode or not json.loads(r.stdout)['ok']:
-        sys.exit('Pairing check failed')
-    print('RK_BENCH_OK')
+    env = dict(os.environ, RKCTL_PROFILE=str(profile))
+
+    def verify(path):
+        cli = [sys.executable, str(path)]
+        doctor = subprocess.run(cli + ['doctor', '--json'], env=env, capture_output=True, timeout=10)
+        if doctor.returncode or not json.loads(doctor.stdout).get('ok'):
+            sys.exit('Pairing check failed')
+        help_text = subprocess.run(cli + ['--help'], env=env, capture_output=True, timeout=5)
+        return help_text.returncode == 0 and bool(re.search(b'[{,]notify[,}]', help_text.stdout))
+
+    def digest(path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def replaceable():
+        info = program.lstat()
+        return (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
+                and not profile.is_symlink() and profile.is_file())
+
+    if update:
+        if not replaceable() or digest(program) != request['before']:
+            sys.exit('Client changed')
+        data = base64.b64decode(request['program'], validate=True)
+        if hashlib.sha256(data).hexdigest() != request['after']:
+            sys.exit('Client checksum mismatch')
+        fd, name = tempfile.mkstemp(dir=program.parent)
+        tmp = pathlib.Path(name)
+        try:
+            with os.fdopen(fd, 'wb') as f:
+                os.fchmod(f.fileno(), 0o700)
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            if not verify(tmp) or digest(tmp) != request['after']:
+                sys.exit('Client verification failed')
+            if not replaceable() or digest(program) != request['before'] or profile.read_bytes() != credentials:
+                sys.exit('Client changed')
+            os.replace(tmp, program)
+        finally:
+            tmp.unlink(missing_ok=True)
+        notify = True
+    else:
+        notify = verify(program)
+    print(json.dumps(dict(sha256=digest(program), notify=notify, replaceable=replaceable())))
 elif sys.argv[1] == 'check':
     if any(p.exists() or p.is_symlink() for p in files):
         sys.exit('Existing rkctl installation; specify --replace to replace it.')
-else:
+elif sys.argv[1] in ('create', 'install'):
     os.umask(0o077)
     data = json.load(sys.stdin)
     for path, contents, mode in zip(files, data, (0o700, 0o600)):
@@ -79,6 +126,8 @@ else:
         finally:
             pathlib.Path(f.name).unlink(missing_ok=True)
     print('Installed ~/.local/bin/rkctl-remote and ~/.config/rkctl/client.json')
+else:
+    sys.exit('Unknown operation')
 """
 COMMAND = "python3 -c " + shlex.quote(INSTALL) + " "
 
@@ -87,7 +136,7 @@ _cert_lock = threading.Lock()
 
 
 def profile(state, port):
-    # A user can start a device link and a legacy Agent link simultaneously.
+    # A user can start a workstation and an Agent connection simultaneously.
     with _cert_lock:
         return _profile(state, port)
 
@@ -117,9 +166,17 @@ def _profile(state, port):
     return dict(v=1, port=port, pin=pin, token=secrets.token_urlsafe(40))
 
 
+def client_program():
+    # The downloadable single file must run the same fixed simulator as the
+    # desktop, under the project user's own UID, not the USB manager's.
+    client = (ROOT / "rkctl_remote.py").read_bytes().replace(b"\r\n", b"\n")
+    helper = (ROOT / "boardduet/sim_session.py").read_text("utf-8")
+    return client.replace(b"SIM_SOURCE = None", b"SIM_SOURCE = " + ascii(helper).encode("ascii"), 1)
+
+
 def payload(client):
     return json.dumps([base64.b64encode(data).decode() for data in
-                       ((ROOT / "rkctl_remote.py").read_bytes(), json.dumps(client).encode())])
+                       (client_program(), json.dumps(client).encode())])
 
 
 def activate(state, client):

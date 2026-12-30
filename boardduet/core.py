@@ -1,4 +1,4 @@
-"""Shared, GUI-independent Rockchip/fastboot conventions and process helpers."""
+"""Shared Rockchip/fastboot conventions and process helpers."""
 import contextlib
 import hashlib
 import json
@@ -10,6 +10,7 @@ import subprocess
 import sys
 import uuid
 from pathlib import Path
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
 # Distributions keep native SSH/TLS wheels separate by CPU architecture.
@@ -17,41 +18,40 @@ _native = ROOT / "native" / platform.machine().lower()
 if _native.is_dir():
     sys.path.insert(0, str(_native))
 
+# Keep the lock identity stable: two installed tools must not drive the same USB device.
 INSTANCE_MUTEX = r"Global\RKBenchDeviceOwner-v1"
 
-# 烧录项规格: (key, 显示名称, upgrade_tool 参数模板, 默认文件名)
-# 顺序即烧录执行顺序（与原 bash 脚本 all 模式一致）
-SPECS = [
-    ("loader",    "Loader (引导加载器)",   ["ul", "-noreset", "{path}"],   "MiniLoaderAll.bin"),
-    ("parameter", "Parameter (分区表)",    ["di", "-p", "{path}"],         "parameter.txt"),
-    ("uboot",     "U-Boot",                ["di", "-uboot", "{path}"],     "uboot.img"),
-    ("trust",     "Trust (ATF)",           ["di", "-trust", "{path}"],     "trust.img"),
-    ("boot",      "Boot (内核)",           ["di", "-b", "{path}"],         "boot.img"),
-    ("recovery",  "Recovery",              ["di", "-r", "{path}"],         "recovery.img"),
-    ("misc",      "Misc",                  ["di", "-m", "{path}"],         "misc.img"),
-    ("oem",       "OEM",                   ["di", "-oem", "{path}"],       "oem.img"),
-    ("userdata",  "Userdata",              ["di", "-userdata", "{path}"],  "userdata.img"),
-    ("rootfs",    "Rootfs (根文件系统)",   ["di", "-rootfs", "{path}"],    "rootfs.img"),
-    ("update",    "整包升级 (update.img)", ["uf", "{path}"],               "update.img"),
-    ("erase",     "擦除闪存 (ef, 危险)",   ["ef", "{path}"],               "MiniLoaderAll.bin"),
-]
-PART_KEYS = [s[0] for s in SPECS if s[0] not in ("update", "erase")]
-KEY2SPEC = {s[0]: s for s in SPECS}
+# Management and Agent endpoints on the USB host; the last two are on the SSH host.
+WEB_PORT = 29191
+AGENT_TLS_PORT = 29192
+SSH_WEB_PORT = 29193
+SSH_RPC_PORT = 29194
 
-# ---------------- fastboot 模式 ----------------
-# fastboot 仅支持烧录以下分区（默认全部勾选）；分区名 → (显示名, 对应镜像)
-FB_PART_SPECS = [
-    ("uboot",    "U-Boot",      "uboot.img"),
-    ("boot",     "Boot",        "boot.img"),
-    ("oem",      "OEM",         "oem.img"),
-    ("userdata", "Userdata",    "userdata.img"),
-    ("rootfs",   "Rootfs",      "rootfs.img"),
-]
-FB_DEFAULT_ON = {p[0] for p in FB_PART_SPECS}
-FB_KEY = {p[0]: p for p in FB_PART_SPECS}
+
+class ImageSpec(NamedTuple):
+    filename: str
+    args: tuple[str, ...]
+
+
+# Mapping order defines the write order. The same filenames drive local and SFTP scans.
+ROCKUSB_PARTS = {
+    "loader": ImageSpec("MiniLoaderAll.bin", ("ul", "-noreset", "{path}")),
+    "parameter": ImageSpec("parameter.txt", ("di", "-p", "{path}")),
+    "uboot": ImageSpec("uboot.img", ("di", "-uboot", "{path}")),
+    "trust": ImageSpec("trust.img", ("di", "-trust", "{path}")),
+    "boot": ImageSpec("boot.img", ("di", "-b", "{path}")),
+    "recovery": ImageSpec("recovery.img", ("di", "-r", "{path}")),
+    "misc": ImageSpec("misc.img", ("di", "-m", "{path}")),
+    "oem": ImageSpec("oem.img", ("di", "-oem", "{path}")),
+    "userdata": ImageSpec("userdata.img", ("di", "-userdata", "{path}")),
+    "rootfs": ImageSpec("rootfs.img", ("di", "-rootfs", "{path}")),
+    "update": ImageSpec("update.img", ("uf", "{path}")),
+    "erase": ImageSpec("MiniLoaderAll.bin", ("ef", "{path}")),
+}
+FASTBOOT_PARTS = ("uboot", "boot", "oem", "userdata", "rootfs")
 DEFAULT_PARTITIONS = frozenset(("boot", "rootfs"))
-# PGS escreen 191 eMMC, RK3506 SDK parameter-escreen-191-emmc.txt (512-byte sectors).
-ESCREEN_191 = {"model": "PGS escreen 191", "soc": "RK3506", "storage": "eMMC",
+# ESCREEN 1.91‘ eMMC, RK3506 SDK parameter-escreen-191-emmc.txt (512-byte sectors).
+ESCREEN_191 = {"model": "ESCREEN 1.91‘", "soc": "RK3506", "storage": "eMMC",
                "capacities": {"uboot": 0x2000 * 512, "boot": 0x6000 * 512, "rootfs": 0x300000 * 512}}
 ESCREEN_LAYOUT = ("0x00002000@0x00002000(uboot),0x00006000@0x00004000(boot),"
                   "0x00300000@0x0000a000(rootfs),-@0x0030a000(userdata:grow)")
@@ -66,6 +66,16 @@ class Fault(Exception):
 def require(ok, code, message):
     if not ok:
         raise Fault(code, message)
+
+
+def https_context():
+    """Use system trust plus bundled CA roots in the standalone desktop build."""
+    import ssl
+    context = ssl.create_default_context()
+    if getattr(sys, "frozen", False):
+        import certifi
+        context.load_verify_locations(cafile=certifi.where())
+    return context
 
 
 def atomic_json(path, data):
@@ -88,7 +98,7 @@ def instance_lock():
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
-                raise Fault("INSTANCE_BUSY", "已有 RK 后端或旧版 GUI 在运行") from exc
+                raise Fault("INSTANCE_BUSY", "已有工作台在运行，请先退出再启动") from exc
             yield
         return
     import ctypes
@@ -102,7 +112,7 @@ def instance_lock():
     if not handle:
         raise ctypes.WinError(error)
     try:
-        require(error != 183, "INSTANCE_BUSY", "已有 RK 后端或旧版 GUI 在运行")
+        require(error != 183, "INSTANCE_BUSY", "已有工作台在运行，请先退出再启动")
         yield
     finally:
         kernel.CloseHandle(handle)
@@ -120,7 +130,8 @@ USB_SUPPORT = {
 
 
 def tool_paths(platform_tools="", system=sys.platform, root=ROOT, *, rockchip_tools=""):
-    """Prefer explicit settings, then the platform bundle, legacy locations, SDK and PATH."""
+    """Prefer explicit settings, then bundled tools, the system SDK and PATH."""
+    require(system in TOOL_DIRS, "UNSUPPORTED_PLATFORM", "仅支持 Windows、macOS 和 Linux")
     windows = system == "win32"
     default_sdk = Path.home() / ("Library/Android/sdk" if system == "darwin" else "Android/Sdk")
     if windows and os.environ.get("LOCALAPPDATA"):
@@ -135,20 +146,13 @@ def tool_paths(platform_tools="", system=sys.platform, root=ROOT, *, rockchip_to
         if configured:
             result[mode] = Path(configured) / name
             continue
-        dirs = [root / "Android" if windows and mode == "adb" else root]
-        if system in TOOL_DIRS:
-            dirs.insert(0, root / "tools" / TOOL_DIRS[system])
+        dirs = [root / "tools" / TOOL_DIRS[system]]
         if mode != "rockusb":
-            dirs.extend([root / "platform-tools", sdk / "platform-tools"])
-            if windows and mode == "fastboot":
-                dirs.append(root / "Android")
-        if system == "linux":
-            if mode == "rockusb":
-                dirs.append(root / "linux" / "x86_64")
-            else:
+            dirs.append(sdk / "platform-tools")
+            if system == "linux":
                 dirs.append(Path("/usr/lib/android-sdk/platform-tools"))
         if system == "darwin":
-            dirs.extend([root / "mac", Path("/opt/homebrew/bin"), Path("/usr/local/bin")])
+            dirs.extend([Path("/opt/homebrew/bin"), Path("/usr/local/bin")])
         candidates = [d / name for d in dirs]
         external = shutil.which(name)
         if external:
@@ -229,11 +233,11 @@ def check_escreen_layout(text):
     lines = [line.split("#", 1)[0] for line in text.lstrip("\ufeff").splitlines()]
     layouts = [re.sub(r"\s+", "", line).lower() for line in lines if re.search(r"(mtd|blkdev)parts\s*=", line, re.I)]
     require(layouts == ["cmdline:mtdparts=rk29xxnand:" + ESCREEN_LAYOUT],
-            "WRONG_LAYOUT", "分区表与 PGS escreen 191 eMMC 不一致，229 暂不支持")
+            "WRONG_LAYOUT", f"分区表与 {ESCREEN_191['model']} eMMC 不一致，229 暂不支持")
 
 
-def rock_targets(out):
-    """No inferred default device: unknown ld formats are not safe to flash."""
+def rock_devices(out):
+    """Keep the tool's explicit mode separate from the identity used for writes."""
     count = re.search(r"connected\s*\(\s*(\d+)\s*\)", out, re.I)
     found = []
     for line in out.splitlines():
@@ -241,13 +245,19 @@ def rock_targets(out):
             continue
         location = re.search(r"(?:location\s*id|location|path)\s*[:=]\s*([^\s,;]+)", line, re.I)
         serial = re.search(r"(?:serialno|serial|sn)\s*[:=]\s*([^\s,;]+)", line, re.I)
-        if location or serial:
-            found.append("/".join(x[1] for x in (location, serial) if x))
-        elif re.search(r"devno\s*=", line, re.I):
-            found.append("")
+        if location or serial or re.search(r"devno\s*=", line, re.I):
+            key = "/".join(x[1] for x in (location, serial) if x)
+            mode = re.search(r"\bmode\s*[:=]\s*(loader|maskrom)\b", line, re.I)
+            found.append(dict(id=key, state="rockusb", mode=mode[1].lower() if mode else "unknown"))
     if count and int(count[1]) != len(found):
-        return [""] * min(100, max(int(count[1]), len(found)))
+        # Never turn a partially parsed list into a unique flash target.
+        return [dict(id="", state="rockusb", mode="unknown")
+                for _ in range(min(100, max(int(count[1]), len(found))))]
     return found
+
+
+def rock_targets(out):
+    return [row["id"] for row in rock_devices(out)]
 
 
 def parse_devices(text, fastboot=False):
@@ -256,16 +266,20 @@ def parse_devices(text, fastboot=False):
         fields = line.split()
         if len(fields) >= 2 and fields[1] in (("fastboot",) if fastboot else
                                               ("device", "offline", "unauthorized", "recovery", "sideload")):
-            rows.append({"id": fields[0], "state": fields[1]})
+            row = {"id": fields[0], "state": fields[1]}
+            if not fastboot and fields[1] == "device":
+                model = next((s[6:] for s in fields[2:] if s.startswith("model:")), "")
+                if model and len(model) <= 80 and model.isprintable():
+                    row["model"] = model.replace("_", " ")
+            rows.append(row)
     return rows
 
 
-def scan(directory, overrides=None):
+def scan(directory):
     files = {f.name.lower(): f for f in Path(directory).iterdir() if f.is_file()}
     results = {}
-    for key, _, _, name in SPECS:
-        override = (overrides or {}).get(key)
-        path = Path(override) if override and Path(override).is_file() else files.get(name.lower())
+    for key, spec in ROCKUSB_PARTS.items():
+        path = files.get(spec.filename.lower())
         if key == "parameter" and not path:
             path = files.get("parameter")
         if path:
@@ -275,7 +289,7 @@ def scan(directory, overrides=None):
 
 def ordered(mode, parts):
     require(mode in ("fastboot", "rockusb"), "BAD_MODE", "请选择 fastboot 或 rockusb")
-    allowed = FB_KEY if mode == "fastboot" else KEY2SPEC
+    allowed = FASTBOOT_PARTS if mode == "fastboot" else ROCKUSB_PARTS
     require(isinstance(parts, list) and parts and all(isinstance(p, str) and p in allowed for p in parts)
             and len(set(parts)) == len(parts), "BAD_PARTS", "请指定有效且不重复的分区")
     require(len(parts) == 1 or not {"update", "erase"}.intersection(parts),
@@ -290,7 +304,7 @@ def commands(mode, tool, target, images, reboot):
         if mode == "fastboot":
             args = ["-s", target, "flash", part, path]
         else:
-            args = [arg.replace("{path}", path) for arg in KEY2SPEC[part][2]]
+            args = [arg.replace("{path}", path) for arg in ROCKUSB_PARTS[part].args]
             if sys.platform in ("darwin", "linux"):
                 # Unix SDK tools document UL <Loader> [-noreset] and these aliases.
                 if part == "loader":

@@ -25,11 +25,29 @@ class Journal:
             CREATE TABLE IF NOT EXISTS events(
                 seq INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, kind TEXT, text TEXT, job TEXT, raw TEXT);
             CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, request TEXT UNIQUE, data TEXT);
+            CREATE TABLE IF NOT EXISTS approvals(
+                request TEXT PRIMARY KEY, owner TEXT, state TEXT, expires REAL, data TEXT);
+            CREATE TABLE IF NOT EXISTS file_jobs(
+                id TEXT PRIMARY KEY, request TEXT UNIQUE, state TEXT, data TEXT);
+            CREATE INDEX IF NOT EXISTS deployment_by_device ON file_jobs(
+                json_extract(data, '$.board'), json_extract(data, '$.target'))
+                WHERE json_extract(data, '$.kind')='deployment';
+            CREATE INDEX IF NOT EXISTS approvals_by_owner ON approvals(owner);
+            CREATE TRIGGER IF NOT EXISTS approval_to_job AFTER INSERT ON jobs
+                BEGIN DELETE FROM approvals WHERE request=NEW.request; END;
             CREATE INDEX IF NOT EXISTS events_by_kind ON events(kind,seq);
             CREATE INDEX IF NOT EXISTS events_nonserial ON events(seq) WHERE kind!='serial';
             CREATE TABLE IF NOT EXISTS retention(kind TEXT PRIMARY KEY, through INTEGER);
             INSERT OR IGNORE INTO retention VALUES('serial', 0);
         """)
+        # A job atomically supersedes its receipt. Plans are memory-only;
+        # leftover snapshot files cannot be approved after a restart.
+        self.db.execute("""UPDATE approvals SET state=CASE WHEN expires<=?
+                           THEN 'expired' ELSE 'invalidated' END WHERE state='pending'""", (time.time(),))
+        # A lost write reply is never evidence that the device did not write.
+        self.db.execute("""UPDATE file_jobs SET state=CASE WHEN state='writing' THEN 'unknown'
+                           ELSE 'invalidated' END WHERE state IN
+                           ('pending','approved','uploading','reading','downloading','writing')""")
         self.serial_floor = self.db.execute("SELECT through FROM retention WHERE kind='serial'").fetchone()[0]
         # Keep only lengths in RAM. Rebuild them once on restart, including legacy logs.
         self.window = deque(self.db.execute("""
@@ -135,11 +153,75 @@ class Journal:
             return dict(events=events, cursor=rows[-1][0] if len(rows) == limit and not tail and not latest else end,
                         gap=not tail and (missed or serial_gap or start < first - 1))
 
+    def request_approval(self, plan, request, owner):
+        # Persist only the receipt, never a runnable plan, file path or SSH details.
+        receipt = {k: plan[k] for k in ("board", "mode", "parts", "plan_id", "expires")}
+        receipt.update(kind="approval", request_id=request, owner=owner, started=time.time())
+        with self.lock:
+            self.db.execute("INSERT INTO approvals VALUES(?,?,'pending',?,?)",
+                            (request, owner, plan["expires"], json.dumps(receipt, ensure_ascii=False)))
+        return dict(receipt, state="pending")
+
+    def close_approval(self, request, state):
+        with self.lock:
+            self.db.execute("UPDATE approvals SET state=? WHERE request=? AND state='pending'", (state, request))
+
+    def approvals(self, owner=None):
+        with self.lock:
+            sql = "SELECT state,data FROM approvals"
+            if owner is not None:
+                sql += " WHERE owner=?"
+            rows = self.db.execute(sql + " ORDER BY rowid DESC LIMIT 100", () if owner is None else (owner,))
+            return [dict(json.loads(data), state=state) for state, data in rows]
+
+    def lookup(self, request, owner=None):
+        with self.lock:
+            job = self.find(request, True)
+            if job:
+                return job
+            row = self.db.execute("SELECT owner,state,data FROM approvals WHERE request=?", (request,)).fetchone()
+            if row and (owner is None or row[0] == owner):
+                return dict(json.loads(row[2]), state=row[1])
+
     def save(self, job):
         with self.lock:
             self.db.execute("""INSERT INTO jobs VALUES(?,?,?)
                 ON CONFLICT(id) DO UPDATE SET data=excluded.data""",
                 (job["job_id"], job["request_id"], json.dumps(job, ensure_ascii=False)))
+
+    def save_operation(self, job):
+        """File and app receipts share the existing private table, never a resumable work queue."""
+        with self.lock:
+            self.db.execute("""INSERT INTO file_jobs VALUES(?,?,?,?)
+                ON CONFLICT(id) DO UPDATE SET state=excluded.state,data=excluded.data""",
+                (job["job_id"], job["request_id"], job["state"], json.dumps(job, ensure_ascii=False)))
+
+    def operation(self, value, by_request=False):
+        with self.lock:
+            column = "request" if by_request else "id"
+            row = self.db.execute(f"SELECT state,data FROM file_jobs WHERE {column}=?", (value,)).fetchone()
+            if row:
+                return dict(json.loads(row[1]), state=row[0])
+
+    def app_receipts(self, board, target):
+        """Recent display-only history. The column, not stale JSON, owns crash recovery."""
+        if not target:
+            return []
+        with self.lock:
+            rows = self.db.execute("""
+                SELECT state,data FROM file_jobs
+                WHERE json_extract(data, '$.kind')='deployment'
+                  AND json_extract(data, '$.board')=? AND json_extract(data, '$.target')=?
+                ORDER BY rowid DESC LIMIT 100""", (board, target)).fetchall()
+        receipts = []
+        for state, data in rows:
+            job = json.loads(data)
+            plan = job["plan"]
+            receipts.append(dict(state=state, started=job["started"], request_id=job["request_id"],
+                                 app=plan["app"], version=plan["version"],
+                                 action="backup" if plan.get("backup_only") else plan["pick"].partition(":")[0],
+                                 verified=job.get("verified", "") if state == "succeeded" else ""))
+        return receipts
 
     def find(self, value, by_request=False):
         with self.lock:
@@ -149,4 +231,4 @@ class Journal:
 
     def recent(self):
         with self.lock:
-            return [json.loads(r[0]) for r in self.db.execute("SELECT data FROM jobs ORDER BY rowid DESC LIMIT 30")]
+            return [json.loads(r[0]) for r in self.db.execute("SELECT data FROM jobs ORDER BY rowid DESC LIMIT 100")]

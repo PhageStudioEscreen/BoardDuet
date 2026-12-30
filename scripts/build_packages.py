@@ -9,22 +9,31 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from boardduet.core import ROOT, TOOL_DIRS, USB_SUPPORT
+from boardduet.pairing import client_program
 from boardduet.updates import VERSION
+from boardduet.web_assets import WEB_FILES
 
 OUT = ROOT / "dist" / "release"
 COMMON = """
 boardduet/__init__.py boardduet/__main__.py boardduet/backend.py boardduet/core.py
-boardduet/events.py boardduet/serial_port.py boardduet/storage.py boardduet/server.py
-boardduet/agent_link.py boardduet/pairing.py boardduet/stations.py boardduet/web_auth.py
-boardduet/updates.py boardduet/updater.py VERSION
+boardduet/events.py boardduet/serial_port.py boardduet/storage.py boardduet/server.py boardduet/loader.py
+boardduet/programs.py boardduet/program_memory.py boardduet/program_bridge.py boardduet/pgs.py boardduet/adb_files.py boardduet/transfers.py
+boardduet/screen.py boardduet/drm_reader.py boardduet/deployment.py boardduet/access.py
+boardduet/dev_tools.py boardduet/dev_container.py boardduet/dev_volume.py boardduet/dev_sources.py boardduet/dev_download.py boardduet/dev_tasks.py boardduet/contribute.py
+environment/Dockerfile environment/sources.json
+environment/.dockerignore environment/firmware/compose.yaml
+boardduet/windows_host.py boardduet/connectivity.py boardduet/development.py boardduet/dev_host.py boardduet/editor.py boardduet/ssh_identity.py
+boardduet/direct.py boardduet/ssh_session.py boardduet/github_login.py boardduet/signing.py boardduet/developer_identity.py boardduet/identity_files.py boardduet/workspace.py boardduet/device_apps.py boardduet/official_apps.py boardduet/publisher.py boardduet/publish_host.py
+boardduet/mirror.py boardduet/mirror_device.py boardduet/simulator.py boardduet/sim_session.py
+boardduet/agent_link.py boardduet/pairing.py boardduet/stations.py boardduet/web_assets.py boardduet/web_auth.py
+boardduet/updates.py boardduet/updater.py boardduet/adb_console.py boardduet/firmware.py boardduet/notices.py VERSION
 rkctl.py rkctl_remote.py requirements.txt
-web/boardduet.svg web/app.css web/app.js web/workstation.js web/index.html docs/user-guide.md docs/agent-guide.md
-web/vendor/xterm.css web/vendor/xterm.mjs web/vendor/addon-fit.mjs
-web/vendor/xterm.LICENSE web/vendor/addon-fit.LICENSE
+docs/user-guide.md docs/agent-guide.md
+web/vendor/xterm.LICENSE web/vendor/addon-fit.LICENSE web/vendor/novnc.LICENSE
 LICENSE SECURITY.md THIRD_PARTY_NOTICES.md tools/README.md
 licenses/pyserial.LICENSE licenses/libffi.LICENSE licenses/OpenSSL.LICENSE
-""".split()
-WINDOWS = ["rkctl.bat", "BoardDuet.bat", "legacy/__init__.py", "legacy/flash_gui.py", "legacy/flash_gui.bat"]
+""".split() + ["web/" + (url[1:] or "index.html") for url in WEB_FILES]
+WINDOWS = ["rkctl.bat", "BoardDuet.bat"]
 MAC = ["BoardDuet.command", "BoardDuet.sh"]
 LINUX = "Linux-x86_64"
 DIST_FILES = {"Windows": WINDOWS, "macOS": MAC, LINUX: ["BoardDuet.sh"]}
@@ -171,23 +180,35 @@ Description: BoardDuet device workstation
         return out
 
 
+def package_source(name):
+    """Launchers live together in source but stay at the root of the user ZIP."""
+    if "/" not in name and name.endswith((".bat", ".sh", ".command")):
+        return ROOT / "scripts/launch" / name
+    return ROOT / name
+
+
+def write_package(archive, system, folder):
+    with ZipFile(archive, "w", ZIP_DEFLATED) as z:
+        for name in COMMON + DIST_FILES[system] + tool_files(SYSTEMS[system]):
+            source = package_source(name)
+            if name.endswith((".sh", ".command")) or is_tool_binary(name):
+                executable(z, name, source.read_bytes())
+            else:
+                z.write(source, name)
+        dependencies(z, folder, system)
+
+
 def build(folder):
     OUT.mkdir(parents=True, exist_ok=True)
     packages = []
-    for system, extra in DIST_FILES.items():
+    for system in DIST_FILES:
         archive = OUT / f"BoardDuet-{system}.zip"
-        with ZipFile(archive, "w", ZIP_DEFLATED) as z:
-            for name in COMMON + extra + tool_files(SYSTEMS[system]):
-                if name.endswith((".sh", ".command")) or is_tool_binary(name):
-                    executable(z, name, (ROOT / name).read_bytes())
-                else:
-                    z.write(ROOT / name, name)
-            dependencies(z, folder, system)
+        write_package(archive, system, folder)
         packages.append(archive)
         if system == LINUX and shutil.which("dpkg-deb"):
             packages.append(debian_package(system, archive))
     with ZipFile(OUT / "rkctl-remote.zip", "w", ZIP_DEFLATED) as z:
-        executable(z, "rkctl-remote", (ROOT / "rkctl_remote.py").read_bytes().replace(b"\r\n", b"\n"))
+        executable(z, "rkctl-remote", client_program())
         z.write(ROOT / "docs/agent-guide.md", "AGENT_GUIDE.md")
         z.write(ROOT / "integrations/skills/boardduet/SKILL.md", "boardduet/SKILL.md")
         z.write(ROOT / "LICENSE", "LICENSE")

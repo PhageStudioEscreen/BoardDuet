@@ -18,6 +18,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 from boardduet.core import TOOL_DIRS, USB_SUPPORT
 from boardduet.updates import VERSION, asset_names, version_tuple
+from boardduet.web_assets import WEB_FILES
 from rkctl_remote import Client
 from scripts.build_packages import COMMON, ROOT, install_linux_resources, is_tool_binary, tool_files
 
@@ -27,7 +28,9 @@ OUT = ROOT / "dist/native"
 def collect_files(folder, version):
     """Copy only runtime resources and license files, never the checkout or state."""
     for name in COMMON:
-        if name.endswith(".py") and name != "rkctl_remote.py":
+        if name.endswith(".py") and name not in ("rkctl_remote.py", "boardduet/drm_reader.py", "boardduet/ssh_session.py",
+                                                "boardduet/mirror_device.py", "boardduet/sim_session.py", "boardduet/dev_host.py", "boardduet/contribute.py",
+                                                "boardduet/publish_host.py"):
             continue
         dest = folder / name
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -69,18 +72,19 @@ def smoke_test(executable, version):
             address = f"http://127.0.0.1:{info['port']}"
             with opener.open(address + "/role", timeout=8) as response:
                 role = json.load(response)
-            if not role["setup"] or role["version"] != version:
+            if not role["setup"] or not role["github"] or role["version"] != version:
                 raise RuntimeError(f"Incorrect first-run state: {role}")
-            for path in ("/", "/boardduet.svg", "/app.js", "/workstation.js", "/vendor/xterm.mjs"):
+            for path in WEB_FILES:
                 with opener.open(address + path, timeout=8) as response:
                     if not response.read():
                         raise RuntimeError(f"Empty resource: {path}")
+            # Keep the smoke offline. The packaged app must not accept local signup.
             password = secrets.token_urlsafe(20)
             body = json.dumps({"v": 1, "setup": True, "password": password, "confirm": password}).encode()
             request = Request(address + "/unlock", body, {"Origin": address, "Content-Type": "application/json"})
             with opener.open(request, timeout=15) as response:
-                if not json.load(response)["ok"]:
-                    raise RuntimeError("First-run password setup failed")
+                if json.load(response).get("code") != "GITHUB_REQUIRED":
+                    raise RuntimeError("Expected GitHub enrollment on a fresh workstation")
             client = Client(info, True)
             status = client.call("doctor")["result"]
             for mode, flag in (("adb", "version"), ("fastboot", "--version"), ("rockusb", "-v")):
@@ -171,7 +175,9 @@ def build(version):
             options.extend([kind, f"{ROOT / name}:{Path(name).parent.as_posix()}"])
         if win:
             options.extend(["--windowed", "--version-file", windows_version(work, version)])
+        # AsyncSSH registers SSH modules by name at import time, before the login page opens.
         subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--noupx",
+                        "--collect-submodules", "asyncssh",
                         "--name", "BoardDuet", "--distpath", work / "dist", "--workpath", work / "build",
                         "--specpath", work, "--add-data", f"{data}:.", "--log-level", "WARN",
                         "--paths", ROOT, *options, ROOT / "scripts/native_launcher.py"], cwd=ROOT, check=True)

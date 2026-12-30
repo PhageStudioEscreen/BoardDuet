@@ -3,10 +3,10 @@
     "tasks": [{
         "label": "BoardDuet: 启动本机工作台",
         "type": "process",
-        "command": "./BoardDuet.sh",
+        "command": "./scripts/launch/BoardDuet.sh",
         "args": [],
-        "osx": {"command": "./BoardDuet.command", "args": []},
-        "windows": {"command": "cmd.exe", "args": ["/d", "/c", ".\\BoardDuet.bat"]},
+        "osx": {"command": "./scripts/launch/BoardDuet.command", "args": []},
+        "windows": {"command": "cmd.exe", "args": ["/d", "/c", ".\\scripts\\launch\\BoardDuet.bat"]},
         "isBackground": false,
         "problemMatcher": []
     }]

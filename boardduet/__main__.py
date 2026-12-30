@@ -37,7 +37,7 @@ def launch():
         if child.poll() is not None:
             break
         time.sleep(.1)
-    sys.exit("启动失败，请检查 8765 端口和启动日志：" + str(log))
+    sys.exit("工作台启动失败，请查看启动日志：" + str(log))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,61 @@
 "use strict";
 const $ = id => document.getElementById(id);
+// Share the same five choices between account, Agent and browser approvals.
+for(const input of document.querySelectorAll('#programTerm input')){
+  const label=input.parentElement.textContent.trim();
+  for(const [id,initial] of [["minutes","0"],["rememberMinutes","10080"]]){
+    const selected=input.value===initial;
+    $(id).add(new Option(label,input.value,selected,selected));
+  }
+}
+// Protocol aliases are never replaced in commands or permission records.
+const boardLabel=alias=>alias==="escreen-191"?"键盘屏幕":alias;
+function connectedModel(){
+  const id=devices.identity;
+  if(!cfg.adb||id?.adb!==cfg.adb||typeof id.model!=="string"||devices.adb_error)return "";
+  const matches=(devices.adb||[]).filter(row=>row.id===cfg.adb);
+  return matches.length===1&&matches[0].state==="device"?id.model:"";
+}
+function renderIdentity(online){
+  const raw=online?connectedModel():"";
+  const match=/^(?:PhageStudio )?EScreen (\d+\.\d+)$/i.exec(raw);
+  const model=match?"ESCREEN "+match[1]+"‘":raw;
+  const alias=state.board==="escreen-191"?"":state.board;
+  const ready=online&&diagnostics.connection().kind==="ready";
+  const fallback=ready?"已连接设备":"未连接设备";
+  const name=model||(online&&(!devices.adb||ready||!cfg.adb)&&alias)||fallback;
+  if($("board").textContent!==name){
+    if(match)$("board").replaceChildren(name.slice(0,-1),el("span","‘","modelMark"));
+    else $("board").textContent=name;
+  }
+  $("board").title=[raw,"设备别名："+state.board].filter(Boolean).join(" · ");
+  $("modelName").textContent=raw||fallback;
+  $("modelDetails").textContent=raw?"设备上报":"";
+  $("modelDetails").hidden=!raw;
+  document.title="BoardDuet · "+name;
+}
+const combinedScope=scope=>scope==="full"||scope==="ask";
+const grantInTime=g=>g.expires===null&&g.minutes===0||Number.isFinite(g.expires)&&g.expires*1000>Date.now();
+const pairedAccess=()=>state.agent_ask?"每次询问":state.agent_propose?"仅提交方案":
+  state.control&&["boot","rootfs"].every(part=>state.agent_parts?.includes(part))?"完全接管":state.control?"可交互":state.agent_parts?.length?"可暂存":"只读";
 const paths = {
+ minimize:"M4 9h5V4M20 9h-5V4M4 15h5v5M20 15h-5v5",
+ shield:"M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5zM12 7v5m0 4v.1",
+ spark:"m10 3 2.4 6.6L19 12l-6.6 2.4L10 21l-2.4-6.6L1 12l6.6-2.4zM19 2v6m-3-3h6",
+ edit:"m14 5 5 5M4 20l5-1L21 7a2 2 0 0 0 0-3l-1-1a2 2 0 0 0-3 0L5 15z",
+ compare:"M4 4h16v16H4zM12 4v16M7 9h2m6 0h2M7 13h2m6 0h2",
+ trash:"M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7",
+ restore:"M3 11a9 9 0 1 1 2 7M3 4v7h7M12 7v5l3 2",
+ search:"M18 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0zm-2 6 5 5",
+ message:"M21 14a4 4 0 0 1-4 4H9l-6 4V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3zM7 9h10M7 13h6",
+ copy:"M8 8h12v13H8zM4 16H3V3h12v1",
+ book:"M12 6v15C9 18 5 18 2 19V4c4-1 7-1 10 2 3-3 6-3 10-2v15c-3-1-7-1-10 2",
+ logout:"M10 4H4v16h6m-1-8h12m-5-5 5 5-5 5",
+ chevron:"m6 9 6 6 6-6",
+ camera:"M3 7h4l2-3h6l2 3h4v13H3zM16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0",
+ monitor:"M3 4h18v13H3zM8 21h8m-4-4v4",
+ arrow:"M4 12h16m-6-6 6 6-6 6",
+ check:"m5 12 4 4 10-10",
  link:"M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71",
  settings:"M4 6h7m4 0h5M4 18h3m4 0h9M4 12h12m4 0h0M11 4v4m5 2v4M7 16v4",
  plug:"M9 2v6m6-6v6M5 8h14M7 8v4a5 5 0 0 0 10 0V8m-5 9v5",
@@ -12,6 +67,8 @@ const paths = {
  list:"M9 5h11M9 12h11M9 19h11M4 5h.1M4 12h.1M4 19h.1",
  clear:"m4 13 9-9 7 7-9 9H8l-4-4zm4-4 7 7m-4 4h10",
  folder:"M3 6V4h7l2 3h9v12H3V6zm0 4h18",
+ home:"M3 10l9-7 9 7v11h-7v-7h-4v7H3z",
+ up:"M12 20V4m-7 7 7-7 7 7",
  pause:"M8 5v14m8-14v14", play:"M7 4v16l13-8z",
  expand:"M9 4H4v5M15 4h5v5M4 15v5h5m6 0h5v-5",
  collapse:"M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5",
@@ -37,10 +94,18 @@ const el = (tag, text="", css="") => {
   const item = document.createElement(tag);
   item.textContent = text; item.className = css; return item;
 };
-const session = "web-" + crypto.randomUUID().slice(0,12);
-let station="", shared=false, guest=false, code="", owner="本机/"+session, stopped=false, working=false;
-let cfg={}, state={}, devices={}, tab="serial", mode="rockusb", paused=false, activePlan=null;
-let events=[], adbText="", cursor=null, images={}, timer, lastJobs="", scanning=false, overrides={};
+// Reuse the requesting tab's identifier on refresh, never on a newly opened tab.
+const reloading=performance.getEntriesByType("navigation")[0]?.type==="reload";
+const session = (reloading&&sessionStorage.getItem("bd-operator"))||"web-"+crypto.randomUUID().slice(0,12);
+sessionStorage.setItem("bd-operator",session);
+let station="", shared=false, guest=false, code="", owner="本机/"+session, stopped=false;
+let cfg={}, state={}, devices={}, tab="adb", paused=false;
+// Source checkouts can serve new HTML while the running service still
+// has an older static-file allowlist. Keep ordinary connections usable.
+let programAccess={render(){},activity(){return "";},open(){notify($("legacyPrograms").textContent);}};
+let compilerPanel={render(){},summary(){return "";}};
+let deploymentPanel=null;
+let events=[], cursor=null, timer, scanning=false;
 let vt, fit, terminalObserver, streamReady=false, logTimer=0, renderPending=false, writing=false, generation=0;
 let pendingInput="", sending=false, lastKey=0, dropped=false, wasOpen=false;
 
@@ -75,26 +140,30 @@ class RecentText {
 const historyText=new RecentText(512*1024,2048);
 const displayQueue=new RecentText(128*1024,512);
 const plainText=new RecentText(64*1024,512);
-let scanId=0, layoutHash="", parameterPath="";
 const form = $("configForm").elements;
 function notify(msg) {
   if(stopped||$("login").open)return;
-  const toast = document.querySelector("dialog[open]") || document.body;
+  const toast = document.activeElement?.closest("dialog[open]")||document.querySelector("dialog[open]")||document.body;
   toast.append($("toast")); $("toast").hidden=false; $("toast").textContent=msg;
   clearTimeout(timer);timer=setTimeout(()=>{if(!stopped)$("toast").hidden=true;},5000);
 }
 async function api(action, params={}) {
   const headers={"Content-Type":"application/json","X-RK-UI":"1"};
-  if(code)headers.Authorization="Bearer "+code;
-  const response=await fetch("/v1",{method:"POST",headers,
-    body:JSON.stringify({v:1,station:action.startsWith("station.")?"":station,action,params:{board:cfg.board,...params},session})});
-  if(action==="ui.usb"&&response.headers.get("Content-Type")==="application/octet-stream")return response.blob();
+  const sentCode=code;
+  if(sentCode)headers.Authorization="Bearer "+sentCode;
+  // Device selection must never forward SSH credentials or private inbox requests.
+  const local=/^(station|link|sftp|notices|program|pgs)\./.test(action);
+  const response=await fetch("/v1",{method:"POST",headers,keepalive:action==="adb.console.close"||action==="flash.discard"||
+      action==="ui.development"&&params.op==="progress",
+    body:JSON.stringify({v:1,station:local?"":station,action,params:{board:local?state.home_board||directory?.local||cfg.board:cfg.board,...params},session})});
+  if(action==="notices.image"&&["image/png","image/jpeg"].includes(response.headers.get("Content-Type")))return response.blob();
+  if((action==="ui.usb"||action==="program.client")&&response.headers.get("Content-Type")==="application/octet-stream")return response.blob();
   const data=await response.json();
   if(!data.ok){
-    if(data.code==="STATION_OFFLINE"&&station)showOffline();
+    if(data.code==="STATION_OFFLINE"&&station&&!action.startsWith("pgs."))showOffline();
     const unauthorized=data.code==="UNAUTHORIZED";
-    const message=unauthorized?(guest?"访问码无效，请重新输入":"登录已过期，请输入工作台密码"):data.error+" · "+data.code;
-    if(unauthorized&&!stopped&&!$("login").open)login(message);
+    const message=unauthorized?(guest?"访问码无效，请重新输入":"登录已过期，请重新登录"):data.error+" · "+data.code;
+    if(unauthorized&&sentCode===code)webSession.expired(message);
     throw Object.assign(new Error(message),{code:data.code});
   }
   return data.result;
@@ -120,30 +189,41 @@ function card(key,label,sub,status,up,field) {
 function renderState() {
   if(stopped||!state.serial) return;
   const s=state.serial, isSerial=tab==="serial", mine=s.owner===owner;
-  $("board").textContent=state.board;
+  renderIdentity($("online").classList.contains("on")&&!lost);
   renderConnection();
-  if($("inputMode").value!=="folder")fileHint();
+  if(!guest)programAccess.render();
+  if(!guest)compilerPanel.render();
+  if(!guest)developerIdentity.refresh();
+  if(!guest)appWorkspace.sync();
+  firmwarePanel.render();
+  if(!guest)loaderSetup.refresh();
+  guide.refresh();
+  if(!guest)collaboration.render();
   $("tools").textContent=isSerial?"串口工具":"ADB 工具";
   const serving=directory?.clients.length||directory?.phase==="online"&&directory.saved.share;
-  $("access").textContent=station?(shared?"共享设备":"服务器设备"):serving?"设备共享中":
-    guest?(state.control?"可交互":state.agent_parts.length?"可下载":"只读"):
-    state.control?"Agent 可交互":state.agent_parts.length?"Agent 可下载":"本机直连";
-  $("access").classList.toggle("open",!!station||!!serving||state.control||!!state.agent_parts.length);
-  const adb=devices.adb?.find(d=>d.id===cfg.adb);
+  const remoteName=directory?.devices?.find(item=>item.id===station)?.name;
+  $("access").textContent=station?(remoteName||(shared?"共享设备":"服务器设备")):serving?"设备共享中":
+    guest?pairedAccess():pairedAccess()==="只读"?"本机直连":"Agent "+pairedAccess();
+  $("access").classList.toggle("open",!!station||!!serving||state.agent_ask||state.agent_propose||state.control||!!state.agent_parts.length);
+  const check=diagnostics.connection();
+  if(!guest)homeView.render(check);
   const fb=devices.fastboot?.find(d=>d.id===cfg.fastboot);
   const rk=devices.rockusb?.find(d=>d.id&&d.id===cfg.rockusb);
-  const pending=(list)=>list===undefined?"待检测":list.length?"待绑定":"未检测到";
-  const names=[...(devices.fastboot||[]),...(devices.rockusb||[])];
+  const adbOnline=!!adbSession?.token||check.kind==="ready";
+  const downloadBound=!!(rk||fb)&&check.mode!=="多台下载设备";
+  const savedLoader=adbOnline&&cfg.rockusb&&!devices.rockusb?.length&&!devices.fastboot?.length&&!devices.rockusb_error;
   const cards=[
-    card("plug","串口", (cfg.port||"未选择端口")+" · "+cfg.baud+" bps",s.open?"已连接":"未连接",s.open,"port"),
-    card("box","ADB",cfg.adb||"Android Debug Bridge",adb?.state==="device"?"在线":adb?.state||pending(devices.adb),adb?.state==="device","adb"),
-    card("chip","下载设备",rk?.id||fb?.id||"Rockusb / Fastboot",rk?"Rockusb":fb?"Fastboot":pending(devices.fastboot?names:undefined),!!(fb||rk),fb&&!rk?"fastboot":"rockusb")
+    card("box","ADB",cfg.adb||"未绑定",adbOnline?"在线":check.badge,adbOnline,"adb"),
+    card("plug","串口",cfg.port?cfg.port+" · "+cfg.baud+" bps":"仅高级调试需要",s.open?"已连接":"未连接",s.open,"port"),
+    card("chip","下载设备",savedLoader?"未进入下载模式 · "+cfg.rockusb:rk?.id||fb?.id||(devices.rockusb?.length||devices.fastboot?.length?"未绑定":"Rockusb / Fastboot"),
+      savedLoader?"已绑定":check.mode,downloadBound,devices.fastboot?.length&&!devices.rockusb?.length?"fastboot":"rockusb")
   ];
   const fingerprint=cards.map(c=>c.textContent).join("-");
   if($("channels").dataset.key!==fingerprint){$("channels").replaceChildren(...cards);$("channels").dataset.key=fingerprint;}
   $("details").textContent=paused?"显示已暂停 · 仍在采集":isSerial?
     (s.open?s.port+" · "+cfg.baud+" · "+cfg.bits+cfg.parity+cfg.stop+" / "+cfg.newline:"未连接 · "+cfg.bits+cfg.parity+cfg.stop+" / "+cfg.newline):
-    "ADB · "+(cfg.adb||"未绑定")+" · 设备端 Shell";
+    (adbSession?.token?"已连接":adbSession?"连接中…":cfg.adb?"等待连接":"未绑定设备");
+  $("details").classList.toggle("live",isSerial?s.open:!!adbSession?.token);
   if(wasOpen!==s.open){
     cancelInput();wasOpen=s.open;
     if(s.open){vt?.reset();historyText.clear();plainText.clear();displayQueue.clear();dropped=false;}
@@ -151,49 +231,65 @@ function renderState() {
   $("lease").hidden=!isSerial||!s.open||!s.owner||((guest||station)&&!mine);
   $("lease").textContent=mine?"释放输入权":"接管输入权";
   $("lease").disabled=!!state.active;
-  $("connect").textContent=isSerial?(s.open?"断开串口":"连接串口"):"读取内核版本";
-  $("connect").disabled=!!state.active||(guest&&!state.control);
-  $("interrupt").hidden=!isSerial||!s.open;
-  $("interrupt").disabled=!canType();
-  $("sendForm").hidden=isSerial;
-  $("send").disabled=!!state.active||!cfg.adb||(guest&&!state.control);
-  $("serialStatus").hidden=!isSerial||!s.open;
-  $("inputHint").textContent=state.active?"烧录中 · 仅查看":paused?"继续显示后可输入":!streamReady?"正在连接实时通道…":
-    guest&&!state.control?"只读 · 请在接板电脑授权":s.owner&&!mine?s.owner+(station||guest?" 正在输入 · 请等待释放":" 正在输入 · 接管后可操作"):mine?"本窗口输入中 · 按键直达设备":"点击终端直接输入";
-  $("dropped").hidden=!dropped;
+  $("connect").textContent=isSerial?(s.open?"断开串口":"连接串口"):adbSession?"断开 Shell":cfg.adb?"连接 Shell":"绑定 ADB";
+  $("connect").hidden=!isSerial&&!cfg.adb&&!guest;
+  $("connect").disabled=!!state.active||(guest&&!state.control)||(!isSerial&&
+    (adbSession?!adbSession.token:paused||!adbVT));
+  $("interrupt").hidden=isSerial?!s.open:!adbSession?.token;
+  $("interrupt").disabled=!(isSerial?canType():canTypeAdb());
+  $("inputHint").textContent=state.active?"烧录中 · 仅查看":paused?"继续显示后可输入":
+    guest&&state.agent_ask?"每次询问 · 请使用工具提交操作":guest&&!state.control?"只读 · 请在接板电脑授权":!isSerial?
+    (adbSession?.token?"直接输入 · 回车执行":cfg.adb?"点击终端或直接键入":""):
+    !s.open?"":!streamReady?"正在连接实时通道…":s.owner&&!mine?"其他会话输入中":mine?"本窗口输入中":"点击终端直接输入";
+  if(adbVT)adbVT.options.disableStdin=!canTypeAdb();
+  $("dropped").hidden=!(isSerial?dropped:adbDropped);
   $("terminal").classList.toggle("interactive",isSerial&&canType());
   if(vt)vt.options.disableStdin=!canType();
-  const selection=selected();
-  $("plan").disabled=working||!!state.active||($("inputMode").value==="folder"?
-    !layoutHash||!selection.length||selection.some(key=>!images[key]?.path&&!overrides[key]):!filesReady());
-  $("emptyTitle").textContent=isSerial?"等待串口连接":"ADB Shell";
-  $("emptyText").textContent=guest&&!state.control?"当前只读，请在接板电脑上连接设备或授权":isSerial?"选择端口与波特率，连接后直接输入":
-    (cfg.adb?"在下方输入设备命令，或点击上方读取内核版本":"先在设备设置中绑定 ADB 序列号");
+  $("emptyTitle").textContent=isSerial?"连接串口终端":cfg.adb?"进入 ADB Shell":"绑定 ADB 设备";
+  $("emptyText").textContent=guest&&state.agent_ask?"请从下方工具提交单次操作，由接板人确认。":
+    guest&&!state.control?"当前只读，请在接板电脑上连接设备或授权":isSerial?
+    "选择串口和波特率，连接后直接输入":cfg.adb?"点击终端或直接键入，连接后按回车执行命令":"用 USB 连接键盘，在 VIA 的「通用配置」打开 USB HUB，然后检测。";
   $("bind").hidden=guest||(isSerial?s.open:!!cfg.adb);
-  $("bind").lastChild.textContent=isSerial?"配置串口":"绑定 ADB";
+  $("bind").querySelector("span").textContent=isSerial?"配置串口":"绑定 ADB";
+  $("openGuide").hidden=guest||(!isSerial&&!!cfg.adb);
   if(!installing&&!$("applyUpdate").hidden&&$("applyUpdate").disabled!==!!state.active)displayUpdate();
   updateScreen();
-  $("source").textContent=cfg.source||"未设置固件目录";$("source").title=cfg.source||"";
-  const jobsKey=JSON.stringify([state.jobs,state.pending]);
-  if(lastJobs!==jobsKey){lastJobs=jobsKey;renderJobs();}
 }
+let nextPresence=0;
 async function poll() {
   if(stopped||lost||changing||$("login").open)return;
   try {
     state=await api("doctor");devices=state.devices;
     if(stopped)return;
-    if(!guest&&cfg.board!==state.board&&!$("setup").open){
+    if(!guest&&(cfg.board!==state.board||cfg.adb!==state.workspace.adb)&&!$("setup").open){
       location.reload();
       return;
     }
     if(guest)cfg=state.workspace;
+    if(!guest&&!station&&state.loader?.phase==="done"&&state.loader.adb===cfg.adb&&
+      state.loader.rockusb===state.workspace.rockusb&&cfg.rockusb!==state.workspace.rockusb){
+      cfg.rockusb=state.workspace.rockusb;
+      deviceOptions();
+    }
+    // The live preview already checks the bound board at each connection.
+    // Other views refresh ADB alone, without scanning firmware or serial ports.
+    // The panel can belong to a detached window, outside this document.
+    const checkPresence=!homeView.active||station||!devices.adb||!window.screenMirror?.receiving;
+    if(checkPresence&&!guest&&cfg.adb&&!scanning&&!state.active&&!state.loader?.busy&&!document.hidden&&performance.now()>=nextPresence){
+      nextPresence=performance.now()+6000;
+      try{devices=await api("devices.list",{adb_only:true});}
+      catch(err){if(err.code!=="DEVICE_BUSY")throw err;}
+      if(stopped||changing||lost)return;
+    }
     if(station)owner=state.operator;
     $("online").className="status on";$("online").textContent=guest||station?"远端在线":"本机在线";
     renderState();
+    if(!guest)appActions.review();
   } catch(e) {
     if(stopped)return;
     if(station&&e.code==="STATION_OFFLINE")showOffline();
-    $("online").className="status";$("online").textContent="服务已断开";
+    $("online").className="status";$("online").textContent="服务已断开";renderIdentity(false);
+    if(!guest){deviceApps.offline();compilerPanel.offline?.();homeView.offline();}
     if(!(e instanceof TypeError)||e.message!=="Failed to fetch")console.warn(e.message);
   }
 }
@@ -208,34 +304,41 @@ function deviceOptions() {
     if(current && !Array.from(select.options).some(o=>o.value===current)) select.add(new Option(current+" · 已保存",current));
     select.value=current;
   }
-  $("adbList").replaceChildren(...(devices.adb||[]).map(d=>new Option(d.state,d.id)));
+  $("adbList").replaceChildren(...(devices.adb||[]).map(d=>new Option(diagnostics.statusNames[d.state]||"未就绪",d.id)));
+  const check=diagnostics.connection();
+  $("setupHint").hidden=["ready","candidate"].includes(check.kind);
+  $("setupHintText").textContent=check.hint;
+  $("setupVia").hidden=!["start","empty","partial"].includes(check.kind);
 }
 function usbNotFound() {
   return ["adb","fastboot","rockusb"].every(k=>devices[k]?.length===0);
 }
-async function detect() {
+async function detect(quiet=false) {
   if(scanning)return;
-  scanning=true;$("scanTime").textContent="正在检测…";
+  scanning=true;$("detect").classList.add("scanning");$("scanTime").textContent="正在检测…";
+  renderState();
   try {
     devices=await api("devices.list");deviceOptions();
     $("scanTime").textContent="上次检测 "+new Date().toLocaleTimeString("zh-CN");
-    const errors=Object.keys(devices).filter(k=>k.endsWith("_error")).map(k=>devices[k]);
-    if(errors.length){
-      const missing=Object.keys(state.tools).filter(k=>!state.tools[k]);
-      notify(missing.length?"未找到 "+missing.join("、")+"。请在接板电脑的设备设置中检查工具路径。":errors.join(" / "));
-    }else if(devices.adb.some(d=>d.state==="unauthorized")){
-      notify("ADB 尚未授权，请在设备上允许 USB 调试后重新检测。");
-    }else if(usbNotFound()){
-      notify("未发现 ADB、Fastboot 或 Rockusb 设备，请检查数据线、USB 端口和板卡模式。"+
-        (guest||station?"":"接板说明见「设备设置 → 设备工具与路径」。"));
+    $("detect").title=$("scanTime").textContent;
+    if(!quiet&&(!homeView.active||$("setup").open)){
+      const check=diagnostics.connection();
+      if(check.kind==="empty")notify("未发现 ADB、Fastboot 或 Rockusb 设备。请用 USB 连接键盘，在 VIA 打开 USB HUB。");
+      else if(!["candidate","ready"].includes(check.kind))notify(check.title+"。"+check.hint);
+      else if(devices.rockusb_error||devices.fastboot_error||devices.serial_error)notify("部分设备检测失败，请查看设备工具和权限。");
     }
     if(!guest&&!station&&$("setup").open&&usbNotFound())$("toolDetails").open=true;
-    if(devices.rockusb.some(d=>d.id&&d.id===cfg.rockusb))setMode("rockusb");
-    else if(devices.fastboot.some(d=>d.id===cfg.fastboot))setMode("fastboot");
+    if(!homeView.active){
+      if(devices.rockusb.some(d=>d.id&&d.id===cfg.rockusb))firmwarePanel.setMode("rockusb");
+      else if(devices.fastboot.some(d=>d.id===cfg.fastboot))firmwarePanel.setMode("fastboot");
+    }
     await poll();
-  } finally {scanning=false;}
+  } catch(err){
+    $("scanTime").textContent="检测未完成";
+    throw err;
+  } finally {scanning=false;$("detect").classList.remove("scanning");renderState();}
 }
-function settings(field="board") {
+function settings(field) {
   if(guest){notify("请在接板电脑上修改设备绑定");return;}
   if(!station){
     showTools();
@@ -249,7 +352,12 @@ function settings(field="board") {
       if(input.type==="checkbox") input.checked=cfg[key];else input.value=cfg[key];
     }
   }
-  $("setup").showModal();form[field].focus();
+  $("setup").showModal();loaderSetup.refresh();
+  if(field)form[field].focus();
+  else{
+    $("setup").querySelector(".title [data-close]").focus();
+    $("setup").querySelector(".body").scrollTop=0;
+  }
   api("serial.ports").then(ports=>{
     if($("setup").open){devices.serial=ports;deviceOptions();}
   }).catch(e=>notify(e.message));
@@ -259,16 +367,21 @@ $("configForm").onsubmit=async e=>{
   const data=Object.fromEntries(new FormData(e.target));
   for(const k of ["baud","bits","stop"])data[k]=Number(data[k]);
   try {
-    const source=cfg.source;
+    const source=cfg.source, previous=cfg.adb;
     cfg=await api("config.set",data);$("setup").close();
-    if(source!==cfg.source){parameterPath="";setMode(mode,true);}
-    await poll();notify("设备设置已保存");
+    if(previous!==cfg.adb){nextPresence=0;disconnectAdb();adbHistory.clear();adbQueue.clear();adbDropped=false;adbVT?.reset();}
+    if(source!==cfg.source)firmwarePanel.reloadFolder(true);
+    await poll();notify("设备设置已保存");focusTerminal();
   }catch(err){notify(err.message);}
 };
 action("settings",()=>settings());
-action("bind",()=>settings(tab==="serial"?"port":"adb"));
+action("bind",async()=>{
+  const field=tab==="serial"?"port":"adb";
+  settings(field);
+  if(field==="adb"&&!devices.adb)await detect();
+});
 action("detect",detect);action("rescan",detect);
-action("changeSource",()=>settings("source"));
+action("editSource",()=>settings("source"));
 function canType(){
   const s=state.serial;
   return !!((!guest||state.control)&&s?.open && tab==="serial" && !paused && streamReady && !state.active &&
@@ -277,22 +390,30 @@ function canType(){
 function updateScreen(){
   const serial=tab==="serial";
   const show=serial&&(state.serial?.open||historyText.length);
-  $("empty").hidden=serial?!!show:!!adbText;
+  $("empty").hidden=serial?!!show:!!(adbSession||adbHistory.length);
   $("serialTerminal").hidden=!show||!vt;
-  $("terminal").hidden=serial&&!!vt;
+  $("adbTerminal").hidden=serial||!adbVT||!cfg.adb&&!adbHistory.length;
+  $("terminal").hidden=!serial||!!vt;
+  $("dimensions").hidden=serial?!show:!adbSession;
 }
 function focusTerminal(){
-  if(tab!=="serial"||!state.serial?.open||document.querySelector("dialog[open]"))return;
-  if(vt){resizeTerminal();vt.focus();}
-  else $("terminal").focus({preventScroll:true});
+  if(tab==="assist"||document.querySelector("dialog[open]"))return;
+  resizeTerminal();
+  if(tab==="adb"){if(canTypeAdb())adbVT.focus();return;}
+  if(state.serial?.open){
+    if(vt)vt.focus();
+    else $("terminal").focus({preventScroll:true});
+  }
 }
 function resizeTerminal(){
-  if(stopped||!vt||!$("serialTerminal").clientWidth)return;
-  fit.fit();
-  $("dimensions").textContent=vt.cols+" × "+vt.rows;
+  const serial=tab==="serial",term=serial?vt:adbVT;
+  if(stopped||!term||!$(serial?"serialTerminal":"adbTerminal").clientWidth)return;
+  const fontSize=innerWidth<620?13:14;
+  if(term.options.fontSize!==fontSize)term.options.fontSize=fontSize;
+  (serial?fit:adbFit).fit();
+  $("dimensions").textContent=term.cols+" × "+term.rows;
 }
 async function loadTerminal(){
-  if(!state.web_terminal)return;
   // Offline assets: @xterm/xterm 6.0.0 + @xterm/addon-fit 0.11.0.
   const link=el("link");link.rel="stylesheet";link.href="/vendor/xterm.css";
   const styles=new Promise((resolve,reject)=>{link.onload=resolve;link.onerror=reject;});
@@ -300,44 +421,45 @@ async function loadTerminal(){
   const [{Terminal},{FitAddon}]=await Promise.all([
     import("/vendor/xterm.mjs"),import("/vendor/addon-fit.mjs"),styles
   ]);
-  vt=new Terminal({
-    cursorBlink:true,scrollback:2000,disableStdin:true,logLevel:"off",
+  const options={
+    cursorBlink:true,reflowCursorLine:true,scrollback:2000,disableStdin:true,logLevel:"off",
     fontFamily:'"Cascadia Mono", Consolas, monospace',fontSize:14,lineHeight:1.2,
-    theme:{background:"#12212c",foreground:"#dcf7ee",cursor:"#65e5c4",cursorAccent:"#12212c",
+    theme:{background:"#101d29",foreground:"#dcf7ee",cursor:"#65e5c4",cursorAccent:"#12212c",
       selectionBackground:"#36546b",green:"#62dcb3",red:"#ff8787",blue:"#84baff"}
-  });
-  fit=new FitAddon();vt.loadAddon(fit);
-  const host=$("serialTerminal");
-  host.hidden=false;vt.open(host);
-  vt.textarea.setAttribute("aria-label","串口终端，按键直接发送");
+  };
   terminalObserver=new ResizeObserver(resizeTerminal);
-  terminalObserver.observe(host);
-  // Native paste lets xterm handle bracketed paste and IME. Ctrl+C sends ETX.
-  vt.attachCustomKeyEventHandler(e=>{
-    if(e.metaKey||e.ctrlKey&&e.key.toLowerCase()==="v")return false;
-    if(e.ctrlKey&&e.shiftKey&&e.key.toLowerCase()==="c"){
-      if(e.type==="keydown"&&vt.hasSelection())navigator.clipboard.writeText(vt.getSelection()).catch(()=>notify("无法复制选区"));
-      return false;
+  function createTerminal(host,label,send){
+    const term=new Terminal(options),addon=new FitAddon();
+    term.loadAddon(addon);
+    host.hidden=false;term.open(host);
+    term.textarea.setAttribute("aria-label",label);
+    terminalObserver.observe(host);
+    term.attachCustomKeyEventHandler(e=>{
+      if(e.metaKey||e.ctrlKey&&e.key.toLowerCase()==="v")return false;
+      if(e.ctrlKey&&e.shiftKey&&e.key.toLowerCase()==="c"){
+        if(e.type==="keydown"&&term.hasSelection())navigator.clipboard.writeText(term.getSelection()).catch(()=>notify("无法复制选区"));
+        return false;
+      }
+      return true;
+    });
+    let inputEvent;
+    for(const name of ["keydown","keypress","input","compositionend","paste"]){
+      host.addEventListener(name,event=>{inputEvent=event;},true);
     }
-    return true;
-  });
-  // Parsing recorded terminal queries must never claim a lease or emit bytes.
-  // Input comes from the focused keyboard, IME or clipboard, not the output parser.
-  let inputEvent;
-  for(const name of ["keydown","keypress","input","compositionend","paste"]){
-    host.addEventListener(name,event=>{inputEvent=event;},true);
+    term.onData(text=>{
+      if(document.activeElement!==term.textarea)return;
+      // Output parsing (DA/DSR replies) must never claim or type into a shell.
+      if(text.startsWith("\x1b")&&!inputEvent?.eventPhase)return;
+      send(text);
+    });
+    return [term,addon];
   }
-  vt.onData(text=>{
-    if(document.activeElement!==vt.textarea)return;
-    // xterm can emit DA/DSR responses while rendering. IME text may arrive
-    // asynchronously; only automatic escape sequences need to be excluded.
-    if(text.startsWith("\x1b") && !inputEvent?.eventPhase)return;
-    typeSerial(text);
-  });
-  resizeTerminal();
+  [vt,fit]=createTerminal($("serialTerminal"),"串口终端，按键直接发送",typeSerial);
+  [adbVT,adbFit]=createTerminal($("adbTerminal"),"ADB Shell，直接输入，回车执行",typeAdb);
+  updateScreen();resizeTerminal();
 }
 function markDrop(){
-  dropped=true;$("dropped").hidden=false;
+  dropped=true;if(tab==="serial")$("dropped").hidden=false;
 }
 function appendSerial(text){
   if(!text)return;
@@ -366,13 +488,12 @@ function scheduleDisplay(){
 }
 function renderTerminal(){
   updateScreen();
+  if(tab==="assist")return;
   if(tab==="serial"){
     if(!vt)$("terminal").textContent=plainText.read();
     scheduleDisplay();return;
   }
-  if(!paused){
-    const t=$("terminal");t.textContent=adbText;t.scrollTop=t.scrollHeight;
-  }
+  displayAdb();
 }
 function renderLogs(){
   if(stopped)return;
@@ -396,9 +517,8 @@ function stream(){
   if(stopped||lost||changing)return;
   if($("login").open){setTimeout(stream,1500);return;}
   const ws=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/stream");
-  const ack=!!state.web_terminal;
   ws.onopen=()=>{
-    ws.send(JSON.stringify({after:cursor,ack,code,station}));
+    ws.send(JSON.stringify({after:cursor,ack:true,code,station}));
     streamReady=true;renderState();
   };
   ws.onclose=()=>{
@@ -422,52 +542,145 @@ function stream(){
       if(events.length>500)events.splice(0,events.length-500);
       if(!logTimer)logTimer=setTimeout(renderLogs,250);
     }
-    if(ack && ws.readyState===WebSocket.OPEN)ws.send(String(cursor));
+    if(ws.readyState===WebSocket.OPEN)ws.send(String(cursor));
   };
 }
 $("query").oninput=$("filter").onchange=renderLogs;
-$("serialTab").onclick=$("adbTab").onclick=async e=>{
-  tab=e.currentTarget.id==="serialTab"?"serial":"adb";
-  $("serialTab").classList.toggle("active",tab==="serial");$("adbTab").classList.toggle("active",tab==="adb");
-  renderState();renderTerminal();
-  if(tab==="serial")focusTerminal();
-  else{
-    $("command").focus();
+function showPanel(name){
+  tab=name;
+  for(const key of ["assist","adb","serial"]){
+    $(key+"Tab").classList.toggle("active",tab===key);
+    $(key+"Tab").setAttribute("aria-pressed",String(tab===key));
+  }
+  $("assist").hidden=tab!=="assist";
+  $("terminalPanel").classList.toggle("assisting",tab==="assist");
+  $("terminalPanel").classList.toggle("hasAssist",!guest);
+  $("expand").title=($("terminalPanel").classList.contains("expanded")?"还原":"展开")+(tab==="assist"?"协作区":"终端");
+}
+$("assistTab").onclick=$("serialTab").onclick=$("adbTab").onclick=async e=>{
+  showPanel(e.currentTarget.id.slice(0,-3));
+  renderState();renderTerminal();focusTerminal();
+  if(tab!=="serial"){
     try{await releaseInput();}catch(err){notify(err.message);}
   }
 };
 action("pause",()=>{
   paused=!paused;$("pause").replaceChildren(icon(paused?"play":"pause"));$("pause").title=paused?"继续显示":"暂停显示";
-  if(paused)cancelInput();
+  if(paused){cancelInput();if(adbSession)adbSession.pending="";}
   renderTerminal();if(!paused)focusTerminal();
 });
 action("expand",()=>{
   const expanded=$("terminalPanel").classList.toggle("expanded");
   $("expand").replaceChildren(icon(expanded?"collapse":"expand"));
-  $("expand").title=expanded?"还原布局":"展开终端";
+  $("expand").title=(expanded?"还原":"展开")+(tab==="assist"?"协作区":"终端");
   $("expand").setAttribute("aria-pressed",String(expanded));
-  if(tab==="serial")focusTerminal();else $("command").focus();
+  focusTerminal();
 });
 action("clear",()=>{
   if(tab==="serial"){
     historyText.clear();plainText.clear();displayQueue.clear();dropped=false;
     vt?.clear();focusTerminal();
-  }else adbText="";
+  }else{adbHistory.clear();adbQueue.clear();adbDropped=false;adbVT?.clear();focusTerminal();}
   renderTerminal();
 });
-action("download",()=>save(tab==="serial"?historyText.read():adbText,tab+".log"));
+action("download",()=>save(tab==="serial"?historyText.read():adbHistory.read(),tab+".log"));
 action("export",()=>{
   const safe=events.map(({kind,ts,seq,text,job})=>({kind,ts,seq,job,text:
     text.replace(/\/(?:Users|Volumes|home)\/[^\s]+/g,"[路径]").replace(/(?:[a-z]:\\|\\\\)[^\s]+/ig,"[路径]").replace(/(password|token|secret)\s*[:=]\s*\S+/ig,"$1=***")}));
   save(JSON.stringify(safe,null,2),"rk-diagnostic.json");
 });
-async function shell(cmd) {
-  adbText+="\n$ "+cmd+"\n";
-  try {adbText+=(await api("adb.shell",{args:["sh","-c",cmd]})).text;}
-  catch(e){adbText+=e.message+"\n";}
-  adbText=adbText.slice(-512*1024);
-  renderTerminal();
+// The remote PTY owns echo, history, completion, signals and working directory.
+// Never replay pending keystrokes into a new shell after disconnect.
+let adbVT,adbFit,adbSession=null,adbRendering=false,adbDropped=false;
+const adbHistory=new RecentText(512*1024,2048),adbQueue=new RecentText(128*1024,512);
+function canTypeAdb(){
+  return !!(adbVT&&tab==="adb"&&cfg.adb&&!state.active&&!paused&&!stopped&&!lost&&!changing&&
+    (!guest||state.control)&&!$("login").open);
 }
+function displayAdb(){
+  if(!adbVT||adbRendering||paused||tab!=="adb"||!adbQueue.length)return;
+  adbRendering=true;
+  adbVT.write(adbQueue.take(),()=>{adbRendering=false;displayAdb();});
+}
+function appendAdb(text){
+  if(!text)return;
+  const truncated=adbHistory.push(text);
+  if(adbQueue.push(text)||truncated){
+    adbDropped=true;
+    if(tab==="adb")$("dropped").hidden=false;
+  }
+  updateScreen();displayAdb();
+}
+async function disconnectAdb(message=""){
+  const current=adbSession;
+  if(!current)return;
+  adbSession=null;
+  if(message)appendAdb("\r\n\x1b[0;33m"+message+"\x1b[0m\r\n");
+  renderState();
+  if(current.token){
+    try{await api("adb.console.close",{token:current.token});}catch{}
+  }
+}
+async function readAdb(current){
+  try{
+    while(adbSession===current&&!stopped){
+      const packet=await api("adb.console.read",{token:current.token});
+      if(adbSession!==current)return;
+      appendAdb(packet.text);
+      if(packet.closed){await disconnectAdb("会话已结束 · 点击连接 Shell 可重新连接");return;}
+    }
+  }catch(err){
+    if(adbSession===current)disconnectAdb("连接已断开，未重发输入 · "+err.message);
+  }
+}
+async function connectAdb(){
+  if(!canTypeAdb()||adbSession)return;
+  const current=adbSession={target:cfg.adb,pending:"",token:null,sending:false};
+  renderState();focusTerminal();
+  try{
+    const {token}=await api("adb.console.open",{target:current.target});
+    if(adbSession!==current){
+      api("adb.console.close",{token}).catch(()=>{});return;
+    }
+    current.token=token;
+    renderState();readAdb(current);flushAdb(current);
+  }catch(err){
+    if(adbSession===current){adbSession=null;renderState();notify(err.message);}
+  }
+}
+function typeAdb(text){
+  if(!canTypeAdb()||!text)return;
+  if(!adbSession){
+    if(adbHistory.length){notify("连接已结束，请先重新连接 Shell");return;}
+    connectAdb();
+  }
+  if(new TextEncoder().encode(adbSession.pending+text).length>65536){
+    notify("一次输入最多 64 KiB，本次输入未发送");return;
+  }
+  adbSession.pending+=text;
+  flushAdb(adbSession);
+}
+async function flushAdb(current){
+  if(!current.token||current.sending)return;
+  current.sending=true;
+  try{
+    while(current===adbSession&&current.pending&&canTypeAdb()){
+      const text=current.pending;
+      current.pending="";
+      await api("adb.console.write",{token:current.token,text});
+    }
+  }catch(err){
+    if(current===adbSession)disconnectAdb("输入已停止，未重发 · "+err.message);
+  }finally{current.sending=false;current.pending="";}
+}
+$("adbTerminal").addEventListener("click",()=>{
+  if(!adbSession&&!adbHistory.length)connectAdb();
+});
+window.addEventListener("pagehide",()=>{
+  firmwarePanel.discardPreview();
+  if(adbSession?.token)api("adb.console.close",{token:adbSession.token}).catch(()=>{});
+});
+
 function cancelInput(){
   generation++; pendingInput="";lastKey=0;
 }
@@ -496,12 +709,13 @@ async function flushInput(){
   const token=generation;
   try{
     while(token===generation&&pendingInput&&canType()){
-      if((guest||!!station||!state.web_terminal) && (state.serial.owner!==owner || Date.now()-lastKey>25000)){
+      const held=guest||!!station;
+      if(held && (state.serial.owner!==owner || Date.now()-lastKey>25000)){
         state.serial=await api("serial.claim");
         if(token!==generation||!canType())break;
       }
       const text=pendingInput;pendingInput="";
-      await api("serial.send",{text,no_eol:true,interactive:true,held:guest||!!station||!state.web_terminal});
+      await api("serial.send",{text,no_eol:true,interactive:true,held});
       if(token!==generation)break;
       lastKey=Date.now();
       if(state.serial.owner!==owner){state.serial.owner=owner;renderState();}
@@ -515,7 +729,11 @@ async function flushInput(){
   }
 }
 action("connect",async()=>{
-  if(tab==="adb")return cfg.adb?shell("uname -r"):settings("adb");
+  if(tab==="adb"){
+    if(!cfg.adb)return settings("adb");
+    if(adbSession)return disconnectAdb();
+    return connectAdb();
+  }
   if(!cfg.port)return settings("port");
   cancelInput();
   state.serial=await api(state.serial.open?"serial.close":"serial.open");
@@ -525,8 +743,8 @@ action("lease",async()=>{
   if(state.serial.owner===owner){await releaseInput();return;}
   state.serial=await api("serial.takeover");renderState();focusTerminal();
 });
-action("interrupt",()=>{typeSerial("\x03");focusTerminal();});
-// Basic direct input remains available until a running legacy backend restarts.
+action("interrupt",()=>{(tab==="adb"?typeAdb:typeSerial)("\x03");focusTerminal();});
+// The serial terminal still accepts basic input if xterm cannot load.
 $("terminal").onkeydown=e=>{
   if(vt||!canType()||e.metaKey||e.isComposing)return;
   if(e.ctrlKey&&(e.key.toLowerCase()==="v"||e.shiftKey))return;
@@ -540,218 +758,17 @@ $("terminal").onpaste=e=>{
   if(vt||!canType())return;
   e.preventDefault();typeSerial(e.clipboardData.getData("text/plain").replace(/\r?\n/g,"\r"));
 };
-$("sendForm").onsubmit=async e=>{
-  e.preventDefault();
-  if(tab!=="adb"||!$("command").value||$("send").disabled)return;
-  const text=$("command").value;$("command").value="";
-  await shell(text);
-};
-
-function selected(){return Array.from($("parts").querySelectorAll("input:checked"),i=>i.value);}
-function updateSelection(){
-  const keys=selected();
-  $("selected").textContent="已选 "+keys.length+" 项";
-  const box=$("overrides");box.replaceChildren();
-  for(const key of keys){
-    if(key==="parameter")continue;
-    const label=el("label",key),input=el("input");
-    input.placeholder=images[key].name||"缺少镜像，请指定完整路径";
-    input.value=overrides[key]||"";
-    input.classList.toggle("missing",!images[key].path&&!input.value);
-    input.oninput=()=>{
-      overrides[key]=input.value.trim();
-      input.classList.toggle("missing",!images[key].path&&!overrides[key]);renderState();
-    };
-    label.append(input);box.append(label);
-  }
-  box.hidden=!box.childElementCount;
-  renderState();
-}
-function setMode(name,force=false){
-  if(!force && mode===name && scanId)return;
-  mode=name;
-  overrides={...(mode==="rockusb"?cfg.paths:cfg.fb_paths)};
-  $("rockusb").classList.toggle("selected",mode==="rockusb");
-  $("fastboot").classList.toggle("selected",mode==="fastboot");
-  $("reboot").checked=mode==="rockusb"?cfg.reset:cfg.reboot;
-  $("abort").checked=guest||shared||cfg.abort;
-  $("parameterPath").value=parameterPath;
-  if($("inputMode").value==="folder")scanPartitions(false);else renderFiles();
-}
-async function scanPartitions(preserve=true){
-  const id=++scanId, oldHash=layoutHash, oldKeys=new Set(selected());
-  layoutHash="";images={};
-  $("parts").replaceChildren();updateSelection();
-  $("parameterFile").textContent="parameter.txt";
-  $("parameterFile").title="指定分区表路径";
-  const status=$("scanStatus");
-  status.hidden=false;status.className="";status.textContent="正在读取分区表…";
-  if(!cfg.source){
-    status.textContent="设置固件目录以读取分区，或直接选择镜像文件。";
-    $("scan").disabled=false;
-    return;
-  }
-  $("scan").disabled=true;
-  try{
-    const result=await api("flash.scan",{mode,parameter_path:parameterPath});
-    if(id!==scanId)return;
-    if(!result.parameter?.sha256)throw new Error("当前服务尚未加载分区解析器，请在设备空闲时重启服务。");
-    images=result;layoutHash=result.parameter.sha256;
-    $("parameterFile").textContent=result.parameter.name;
-    $("parameterFile").title=result.parameter.path+" · 点击更换分区表";
-    const missing=[],unsupported=[];
-    for(const [part,item] of Object.entries(images)){
-      const label=el("label","",part==="userdata"?"risk":"");
-      const box=el("input");box.type="checkbox";box.value=part;
-      box.disabled=!item.supported;
-      box.checked=item.supported&&(preserve&&oldHash===layoutHash?oldKeys.has(part):item.checked);
-      box.onchange=updateSelection;
-      if(!item.supported){
-        label.title=part==="parameter"?"Fastboot 只读取分区表，不写入 parameter":"当前模式不支持写入 "+part;
-        if(part!=="parameter")unsupported.push(part);
-      }else if(!item.path){
-        missing.push(part);label.classList.add("missing");label.title="缺少镜像，勾选后可指定本机路径";
-      }else label.title=item.path+" · "+item.size+" B";
-      label.append(box,el("span",part));$("parts").append(label);
-    }
-    const notes=[];
-    if(missing.length)notes.push("缺少镜像："+missing.join("、"));
-    if(unsupported.length)notes.push("当前模式只读："+unsupported.join("、"));
-    status.textContent=notes.join("；");status.hidden=!notes.length;
-    updateSelection();
-  }catch(err){
-    if(id!==scanId)return;
-    status.className="error";status.textContent=err.message;
-  }finally{
-    if(id===scanId)$("scan").disabled=false;
-  }
-}
-$("rockusb").onclick=()=>setMode("rockusb");$("fastboot").onclick=()=>setMode("fastboot");
-$("scan").onclick=()=>{
-  if(!$("parameterEdit").hidden)parameterPath=$("parameterPath").value.trim();
-  scanPartitions();
-};
-$("parameterFile").onclick=()=>{
-  const edit=$("parameterEdit");
-  edit.hidden=!edit.hidden;
-  $("parameterFile").setAttribute("aria-expanded",String(!edit.hidden));
-  if(!edit.hidden)$("parameterPath").focus();
-};
-$("readParameter").onclick=()=>{
-  parameterPath=$("parameterPath").value.trim();
-  scanPartitions();
-};
-$("parameterPath").onkeydown=e=>{if(e.key==="Enter")$("readParameter").click();};
-function showPlan(plan){
-  activePlan=plan;
-  const area=$("summary");
-  area.replaceChildren(el("h3",plan.board+" · "+plan.mode+" · "+plan.target),
-      el("p",(plan.remote?"远端提交 · ":"本机提交 · ")+(plan.abort?"失败即停止":"失败继续")),
-      el("p","执行顺序："+plan.parts.concat(plan.reboot?["reboot"]:[]).join(" → ")));
-  if(plan.profile)area.prepend(el("strong",plan.profile));
-  if(station)area.prepend(el("strong","接板端："+$("station").selectedOptions[0].textContent));
-  if(plan.build)area.append(el("p","构建："+plan.build));
-  if(plan.requested_id)area.append(el("p","请求号："+plan.requested_id));
-  if(plan.risks.length)area.append(el("strong","危险操作："+plan.risks.join(", ")+"，可能导致无法启动或数据丢失！","error"));
-  for(const [part,img] of Object.entries(plan.images)){
-    const line=el("div");
-    line.append(el("b",part+" · "+img.name+" · "+img.size+" B"+(img.capacity?" / "+img.capacity/1048576+" MiB":"")),el("br"),el("code",img.artifact_id));
-    area.append(line);
-  }
-  area.append(el("p","开始后将写入真实设备，请核对连接与镜像。取消只在步骤之间生效。"));
-  $("run").textContent=((station||guest)&&plan.risks.length||guest&&plan.parts.some(k=>!state.agent_parts.includes(k)))?"提交接板端审批":"确认并开始烧录";
-  $("preview").showModal();
-}
-action("plan",async()=>{
-  working=true;
-  try{
-    if($("inputMode").value!=="folder")return await planFiles();
-    if(shared){$("progress").hidden=false;$("progress").textContent="正在校验并传输服务器镜像…";}
-    const files=Object.fromEntries(selected().filter(k=>overrides[k]).map(k=>[k,overrides[k]]));
-    showPlan(await api("flash.plan",{mode,parts:selected(),overrides:files,reboot:$("reboot").checked,
-      abort:$("abort").checked,parameter_path:parameterPath,parameter_sha256:layoutHash}));
-  }finally{working=false;$("progress").hidden=true;}
-});
-action("run",async()=>{
-  const plan=activePlan.plan_id;
-  try{
-    const job=await api("flash.run",{plan,confirm:plan,request_id:activePlan.requested_id||"web-"+plan});
-    $("preview").close();notify("已提交 "+job.job_id);
-  }catch(err){
-    if(err.code!=="APPROVAL_REQUIRED")throw err;
-    $("preview").close();notify("已提交审批，请在接板电脑的任务记录中确认");
-  }
-  lookup=null;$("findId").value="";switchView(true);await poll();
-});
-function switchView(jobs){
-  $("flash").hidden=jobs;$("jobPanel").hidden=!jobs;
-  $("jobsTab").classList.toggle("active",jobs);$("flashTab").classList.toggle("active",!jobs);
-}
-$("jobsTab").onclick=()=>switchView(true);$("flashTab").onclick=()=>switchView(false);
-let lookup=null;
-$("findForm").onsubmit=async e=>{
-  e.preventDefault();
-  const value=$("findId").value.trim();
-  try{
-    lookup=null;
-    if(value){
-      try{lookup=await api("job.get",{job:value});}
-      catch(err){
-        if(err.code!=="NO_JOB")throw err;
-        lookup=await api("job.find",{request_id:value});
-      }
-    }
-    renderJobs();
-  }catch(err){notify(err.message);renderJobs();}
-};
-$("findId").oninput=()=>{if(!$("findId").value){lookup=null;renderJobs();}};
-function renderJobs(){
-  $("count").textContent=state.jobs.length+state.pending.length;
-  const list=$("jobs");list.replaceChildren();
-  for(const p of state.pending){
-    const btn=el("button","核对远程计划 · "+p.parts.join(", "));btn.onclick=()=>showPlan(p);list.append(btn);
-  }
-  const jobs=lookup?[state.jobs.find(j=>j.job_id===lookup.job_id)||lookup]:state.jobs;
-  for(const job of jobs){
-    const card=el("div","","job");
-    const title=el("strong",job.board+" · "+job.parts.join(", ")+" · "+job.state);
-    const details=el("p",new Date(job.started*1000).toLocaleString()+" · "+job.owner);
-    card.append(title,details,el("code",job.job_id),el("p","请求号："+job.request_id),el("p",job.error||job.current||job.done.join(" → ")));
-    const log=el("button","查看任务输出"),out=el("p");
-    log.onclick=async()=>{
-      try{
-        const r=await api("events",{job:job.job_id});
-        out.textContent=r.events.map(e=>e.text).join("\n")||"暂无记录";
-      }catch(e){notify(e.message);}
-    };
-    card.append(log,out);
-    if(job===state.jobs[0]&&job.state==="succeeded"&&job.done.includes("reboot")){
-      const verify=el("button","验证启动");
-      verify.onclick=()=>openVerify(job);card.append(verify);
-    }
-    if(job.job_id===state.active&&(!(guest||station)||job.owner===owner)){
-      const btn=el("button","当前步骤后取消","danger");
-      btn.onclick=async()=>{try{await api("job.cancel",{job:job.job_id});notify("已请求安全停止");}catch(e){notify(e.message);}};
-      card.append(btn);
-    }
-    if(job.verification?.ok!==undefined)card.append(el("p",job.verification.ok?"启动验证通过":job.verification.error));
-    list.append(card);
-  }
-  if(!list.childNodes.length)list.append(el("p","暂无烧录任务。预览计划不会写入设备。"));
-}
 async function init(){
   cfg=await api(guest?"workspace.info":"config.get");
-  if(guest){
-    $("inputMode").options[0].remove();
-    $("abort").disabled=true;
+  if(!guest){
+    $("assistTab").hidden=false;
+    homeView.init();
   }
+  firmwarePanel.configure();
   if(station){
     owner="远程/"+session;
-    $("agent").hidden=$("stop").hidden=$("toolDetails").hidden=true;
+    $("stop").hidden=$("toolDetails").hidden=true;
     form.platform_tools.disabled=form.rockchip_tools.disabled=true;
-    $("sourceLabel").firstChild.textContent="Linux 服务器固件目录";
-    $("inputMode").options[0].textContent="服务器目录";
-    if(shared)$("abort").disabled=true;
   }
   if(guest){
     owner="Agent/"+session;
@@ -762,11 +779,23 @@ async function init(){
   }
   await poll();
   if($("login").open)return;
-  $("folderPanel").hidden=guest;$("filePanel").hidden=!guest;
-  parameterPath=cfg.paths?.parameter||"";
-  if(!state.tools?.rockusb&&state.tools?.fastboot)mode="fastboot";
-  setMode(mode);
-  try{await loadTerminal();}catch(err){notify("终端组件未加载，使用基础按键模式");vt=null;}
+  if(!guest){
+    if(Array.isArray(state.programs)){
+      try{programAccess=(await import("/programs.js")).default;}
+      catch{$("legacyPrograms").hidden=false;}
+    }
+    if(state.compiler?.deploy){
+      try{deploymentPanel=(await import("/deployment.js")).default;}
+      catch{notify("部署面板未加载，请刷新。其他工具仍可使用。");}
+    }
+    if(state.compiler){
+      try{compilerPanel=(await import("/pgs.js")).default;}
+      catch{notify("编译端检查面板未加载，请刷新。其他工具仍可使用。");}
+    }
+    if(directory&&!("program_link" in directory))$("legacyPrograms").hidden=false;
+  }
+  firmwarePanel.start();
+  try{await loadTerminal();}catch(err){notify("终端组件未加载，请刷新页面。串口仍可使用基础按键模式。");vt=null;}
   stream();renderState();
   async function refresh(){
     await poll();

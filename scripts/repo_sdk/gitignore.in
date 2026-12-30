@@ -1,0 +1,7 @@
+# A checkout holds a complete SDK but the bootstrap repository stays tiny.
+/*
+!/.gitignore
+!/README.md
+!/prepare.py
+!/sdk.lock.json
+!/default.xml

@@ -2,19 +2,38 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>BoardDuet · PGS escreen 191</title>
+<title>BoardDuet · 未连接设备</title>
 <link rel="icon" href="/boardduet.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/app.css"><script src="/app.js" defer></script><script src="/workstation.js" defer></script>
+<link rel="stylesheet" href="/app.css"><link rel="stylesheet" href="/home.css"><link rel="stylesheet" href="/development.css">
+<script src="/app.js" defer></script><script src="/folders.js" defer></script>
+<script src="/app-actions.js" defer></script><script src="/official-apps.js" defer></script><script src="/device-apps.js" defer></script><script src="/app-compare.js" defer></script>
+<script src="/app-workspace.js" defer></script><script src="/diagnostics.js" defer></script><script src="/guide.js" defer></script>
+<script src="/device-setup.js" defer></script>
+<script src="/identity.js" defer></script>
+<script src="/collaboration.js" defer></script><script src="/workstation.js" defer></script><script src="/firmware.js" defer></script>
+<script src="/home.js" defer></script><script src="/mirror.js" defer></script>
+<script src="/preview-audio.js" defer></script><script src="/simulator.js" defer></script><script src="/contribute.js" defer></script><script src="/publisher.js" defer></script><script src="/dev-checks.js" defer></script><script src="/windows-host.js" defer></script><script src="/dev-trial.js" defer></script><script src="/dev-preparation.js" defer></script><script src="/development.js" defer></script><script src="/session.js" defer></script>
 </head>
 <body class="locked">
 <header><div class="wrap bar">
   <div class="brand"><img src="/boardduet.svg" width="36" height="36" alt="">BoardDuet</div>
-  <span class="divider"></span><span id="subtitle" class="subtitle" hidden>远端工作台</span>
-  <select id="station" aria-label="设备来源" hidden><option value="">本机直连</option></select>
-  <span class="spacer"></span><span id="online" class="status">连接中</span><span class="divider"></span>
-  <button id="remote" class="ghost" data-i="link"><span id="linkLabel">远程连接</span></button>
-  <button id="settings" class="ghost" data-i="settings">设备设置</button>
-  <button id="logout" hidden>退出远端</button>
+  <span class="divider"></span>
+  <div class="target">
+    <h1 id="board">未连接设备</h1><span id="access" class="badge">本机直连</span>
+    <span id="subtitle" hidden>远端工作台</span>
+    <select id="station" aria-label="切换设备来源" hidden><option value="">本机直连</option></select>
+  </div>
+  <nav id="views" aria-label="工作台视图" hidden>
+    <button id="homeTab" data-i="home" aria-pressed="false">首页</button>
+    <button id="proTab" data-i="terminal" aria-pressed="false">专业工具</button>
+  </nav>
+  <span class="spacer"></span><span id="online" class="status">连接中</span>
+  <button id="detect" data-i="refresh" aria-label="检测设备" title="检测设备"><span>检测设备</span></button>
+  <button id="remote" aria-label="远程连接" class="ghost" data-i="link" title="远程连接"><span id="linkLabel">远程连接</span></button>
+  <button id="settings" class="ghost" data-i="settings" aria-label="设备设置" title="设备设置"><span>设备设置</span></button>
+  <span class="divider"></span>
+  <button id="tutorial" class="ghost" data-i="book" aria-label="连接键盘" title="连接键盘"><span>连接键盘</span></button>
+  <button id="logout" class="icon" data-i="logout" aria-label="退出登录" title="退出登录" hidden></button>
 </div></header>
 <section class="wrap" id="unavailable" hidden>
   <div class="panel stack"><h2 data-i="link">远程设备已离线</h2>
@@ -23,62 +42,303 @@
   </div>
 </section>
 <main class="wrap">
-  <section class="head"><h1 id="board">—</h1><span id="access" class="badge">本机直连</span><span class="spacer"></span>
-    <span class="muted" id="scanTime"></span><button id="detect" data-i="refresh">检测设备</button>
+  <aside id="appRail" class="panel" aria-label="应用工作区" hidden>
+    <div class="row treeHeading"><h2 id="workspaceHeading">应用工作区</h2><span class="spacer"></span>
+      <button id="workspaceRefresh" class="icon" data-i="refresh" title="刷新应用列表" aria-label="刷新应用列表"></button>
+    </div>
+    <div id="appSources" role="group" aria-label="应用列表来源" hidden>
+      <button id="projectSource" aria-pressed="true" aria-controls="appTree">开发工程</button>
+      <button id="deviceSource" aria-pressed="false" aria-controls="deviceApps">实机应用</button>
+    </div>
+    <section id="deviceApps" aria-label="实机应用" hidden>
+      <div class="row"><strong>已安装</strong><small id="deviceCount"></small><span class="spacer"></span><button id="officialOpen" aria-haspopup="dialog" disabled>官方应用</button></div>
+      <p id="deviceAppStatus" role="status" hidden></p>
+      <div id="deviceAppList"></div>
+    </section>
+    <button id="treeNew" data-i="spark">新建应用</button>
+    <div id="appTree" role="tree" aria-label="应用列表" aria-multiselectable="false">
+      <div role="treeitem" aria-expanded="true" tabindex="0" aria-labelledby="treeTitle" id="treeRoot">
+        <div class="row" id="treeRootRow"><span data-i="chevron"></span><span data-i="folder"></span><strong id="treeTitle">当前工程</strong><span class="spacer"></span><small id="appCount"></small></div>
+        <div role="group" id="appNodes"></div>
+      </div>
+    </div>
+    <section id="treeDetails" aria-label="应用详情" hidden>
+      <table aria-label="版本和作者"><tbody>
+        <tr><th scope="row">工程版本</th><td id="treeVersion"></td></tr>
+        <tr><th scope="row">实机版本</th><td id="treeInstalled"></td></tr>
+        <tr id="treeOriginalRow" hidden><th scope="row">正式版备份</th><td id="treeOriginal"></td></tr>
+        <tr><th scope="row">工程作者</th><td id="treeAuthor"></td></tr>
+      </tbody></table>
+      <button type="button" id="treeCompare" class="compareApp" data-i="compare" aria-haspopup="dialog" hidden>对比应用信息</button>
+      <button type="button" id="treeEdit" data-i="edit" aria-haspopup="dialog">编辑应用信息</button>
+      <button type="button" id="treeSim" data-i="monitor">在模拟器中启动</button>
+      <button type="button" id="treeDevice" data-i="chip"><span>在实机上启动</span></button>
+      <button type="button" id="treePublish" aria-haspopup="dialog" hidden>发布与分享</button>
+      <button type="button" id="treePackage" hidden>编译并打包</button>
+      <button type="button" id="treeBuild" class="primary" data-i="download" disabled><span>编译并安装</span></button>
+      <button type="button" id="treeRestore" class="restore" data-i="restore" aria-haspopup="dialog" hidden>恢复正式版</button>
+      <button type="button" id="treeUninstall" data-i="trash" aria-haspopup="dialog" hidden>从实机卸载</button>
+      <p id="treeFeedback" role="status" hidden></p>
+    </section>
+    <p id="treeStatus" role="status"></p>
+    <button id="treeContinue" class="primary" disabled>继续开发</button>
+  </aside>
+  <section id="deviceHome" aria-label="屏幕连接" hidden>
+    <div id="deviceIntro">
+      <div class="row homeSite">
+        <span id="siteIcon" data-i="monitor"></span><span id="siteLabel"></span>
+        <button id="changeSite" class="link" aria-haspopup="dialog">切换电脑</button>
+        <span id="scanStamp"></span>
+      </div>
+      <div id="homeStep"></div>
+      <button id="simOpen" class="link" data-i="monitor" aria-controls="simPanel" hidden>没有键盘？先用模拟器</button>
+      <p id="mirrorNotice" hidden></p>
+    </div>
+    <img id="keyboardArt" src="/keyboard.svg" width="1540" height="612" alt="COLORS104 键盘，数字区上方为屏幕和旋钮">
+    <div id="previewDock" hidden>
+      <div id="previewBar" class="row">
+        <div id="previewSwitch" role="radiogroup" aria-label="画面来源">
+          <label><input type="radio" name="previewSource" id="sourceLive" checked>实时画面</label>
+          <label><input type="radio" name="previewSource" id="sourceSim">模拟器</label>
+        </div>
+        <span class="spacer"></span>
+        <button id="previewSound" aria-pressed="true">声音开启</button>
+      </div>
+      <p id="previewFeedback" role="status" hidden></p>
+      <button id="screenChime" hidden>允许本次屏幕提示音</button>
+      <button id="mirrorReturn" data-i="monitor" hidden>实机屏幕已在独立窗口打开 · 放回首页</button>
+      <section id="mirror" aria-label="键盘实时屏幕" hidden>
+        <div class="mirrorBar">
+          <strong id="mirrorStatus">正在连接</strong>
+          <span class="spacer"></span>
+          <button id="mirrorPause" class="icon" title="暂停预览" aria-label="暂停预览" data-i="pause"></button>
+          <button id="mirrorSave" data-i="camera" aria-label="截屏" title="截屏并下载 PNG" disabled><span>截屏</span></button>
+          <button id="mirrorSettings" data-i="settings" aria-label="预览设置" title="预览设置" aria-haspopup="dialog" aria-controls="mirrorOptions" hidden><span>设置</span></button>
+          <button id="mirrorPop" class="icon" data-i="monitor" aria-label="独立窗口" title="独立窗口"></button>
+          <button id="mirrorExpand" class="icon" title="放大预览" aria-label="放大预览" data-i="expand"></button>
+        </div>
+        <div class="mirrorGlass">
+          <canvas id="mirrorFrame" width="536" height="240" tabindex="-1" aria-label="实机画面" aria-describedby="mirrorHelp"></canvas>
+          <span id="mirrorMessage">正在获取画面…</span>
+        </div>
+        <div class="mirrorBar mirrorFoot">
+          <strong id="mirrorApp">实机屏幕</strong>
+          <span id="mirrorVersion" hidden></span>
+          <span id="mirrorAuthor" hidden></span>
+          <span class="spacer"></span>
+          <span id="mirrorHelp"></span>
+        </div>
+        <dialog id="mirrorOptions" aria-labelledby="mirrorOptionsTitle">
+          <div class="title">
+            <h2 id="mirrorOptionsTitle" data-i="settings">预览设置</h2>
+            <button class="icon" data-i="x" aria-label="关闭预览设置" data-close></button>
+          </div>
+          <div class="body">
+            <p>只调整电脑上的预览，不改变键盘屏幕的显示效果。</p>
+            <fieldset>
+              <legend>画质</legend>
+              <div id="mirrorQuality" class="mirrorChoices">
+                <label><input type="radio" name="previewQuality" value="95">原画</label>
+                <label><input type="radio" name="previewQuality" value="85">高清</label>
+                <label><input type="radio" name="previewQuality" value="65" checked>流畅</label>
+              </div>
+              <p id="qualityHint"></p>
+            </fieldset>
+            <fieldset>
+              <legend>帧率上限 <span>FPS</span></legend>
+              <div id="mirrorFps" class="mirrorChoices">
+                <label><input type="radio" name="previewFps" value="0">自动</label>
+                <label><input type="radio" name="previewFps" value="30" checked>30</label>
+                <label><input type="radio" name="previewFps" value="45">45</label>
+                <label><input type="radio" name="previewFps" value="60">60</label>
+              </div>
+              <p id="fpsHint"></p>
+            </fieldset>
+          </div>
+          <div class="actions">
+            <button class="link" id="mirrorDefaults" data-i="refresh">恢复默认</button>
+            <button class="primary" data-close>完成</button>
+          </div>
+        </dialog>
+      </section>
+      <section id="simPanel" aria-label="模拟屏幕" hidden>
+        <div class="row simToolbar">
+          <strong id="simName">模拟屏幕</strong><span class="spacer"></span>
+          <button id="simSave" hidden data-i="camera">截屏</button>
+          <button id="simStop" hidden>停止模拟</button>
+        </div>
+        <div id="simSetup" class="stack">
+          <p id="simIntro">在开发电脑上预览应用，确认效果后再安装到键盘。</p>
+          <label hidden>开发电脑<select id="simHost"></select></label>
+          <button id="simConnect" class="link">连接 Linux 编译机</button>
+          <div id="simChoose" class="stack">
+            <div class="row" id="simFolderRow">
+              <input id="simFolder" aria-label="EScreen 工程" readonly placeholder="选择 EScreen 工程">
+              <button id="simPick" data-i="folder">选择工程</button>
+            </div>
+            <label id="simApps" hidden>想预览哪个应用？<select id="simApp"></select></label>
+          </div>
+          <button id="simStart" class="primary" disabled>启动模拟</button>
+        </div>
+        <div id="simView" hidden>
+          <div id="simCanvas" aria-label="536 × 240 模拟器画面"></div>
+          <div id="simKeys" class="row" aria-label="操作模拟器">
+            <button data-key="65361" aria-label="左">←</button><button data-key="65362" aria-label="上">↑</button>
+            <button data-key="65364" aria-label="下">↓</button><button data-key="65363" aria-label="右">→</button>
+            <button data-key="65293">确认</button><button data-key="65307">返回</button>
+          </div>
+        </div>
+        <p id="simState" role="status"></p>
+      </section>
+    </div>
   </section>
-  <section class="channels" id="channels"></section>
+  <section id="shareNotice" class="row" hidden aria-label="本机设备共享">
+    <span class="sym" data-i="shield"></span>
+    <div><strong>本机设备允许远程操作</strong><p id="shareScope"></p></div>
+    <button id="manageShare">管理连接</button>
+  </section>
+  <section id="pgsRoute" class="panel" hidden aria-label="开发环境与设备授权">
+    <button id="devSettings" aria-haspopup="dialog" hidden>开发环境</button>
+    <button id="identityOpen" aria-haspopup="dialog" hidden>开发者身份</button>
+    <button id="contributeOpen" aria-haspopup="dialog" hidden>贡献到主线 ↗</button>
+    <nav id="journey" aria-label="键盘与应用安装设置">
+      <button><b>1</b><span>连接键盘</span></button>
+      <button><b>2</b><span>连接编译机</span></button>
+      <button><b>3</b><span>设备授权</span></button>
+      <button><b>4</b><span>选择项目</span></button>
+    </nav>
+    <div id="routeInfo" hidden>
+    <div><span data-i="monitor">编译端</span><strong id="pgsHomeCompiler"></strong></div>
+    <div><span data-i="chip">接板电脑</span><strong id="pgsHomeTarget"></strong></div>
+    <div><span data-i="shield">程序授权</span><strong id="pgsHomeGrant"></strong></div>
+    </div>
+    <button id="pgsOpen" aria-haspopup="dialog" data-i="settings"><span id="pgsOpenLabel">配置与检查</span></button>
+  </section>
+  <section class="channels" id="channels" aria-label="设备状态"></section>
   <div class="workspace">
     <section class="term panel" id="terminalPanel">
       <div class="tabbar dark">
-        <button id="serialTab" class="tab active" data-i="terminal">串口终端</button>
-        <button id="adbTab" class="tab" data-i="box">ADB Shell</button>
+        <button class="tab" id="assistTab" data-i="message" aria-label="AI 协作" aria-pressed="false" hidden><span>AI 协作</span></button>
+        <button id="adbTab" class="tab active" data-i="terminal" aria-pressed="true">ADB Shell</button>
+        <button id="serialTab" class="tab" data-i="plug" aria-pressed="false">串口终端</button>
         <span class="spacer"></span>
         <button id="pause" class="icon" data-i="pause" title="暂停显示"></button>
         <button id="clear" class="icon" data-i="clear" title="清空当前视图"></button>
         <button id="download" class="icon" data-i="download" title="保存当前终端文本"></button>
         <button id="expand" class="icon" data-i="expand" title="展开终端" aria-pressed="false"></button>
       </div>
-      <div class="termbar">
-        <span id="details">串口未连接</span><span class="spacer"></span>
-        <button id="tools">串口工具</button>
-        <button id="lease" hidden>接管输入权</button>
-        <button id="interrupt" hidden title="发送中断字符">Ctrl+C</button>
-        <button id="connect">连接串口</button>
-      </div>
+      <section id="assist" aria-label="AI 协作" hidden>
+        <div class="row agentBar">
+          <span class="sym" data-i="link"></span>
+          <div><div class="agentName"><strong id="agentStatus"></strong><span id="agentState" class="state" hidden></span></div><p id="agentDetail"></p></div>
+          <button id="health" aria-haspopup="dialog">连接状态</button>
+          <button id="assistConnect">连接 Agent</button>
+        </div>
+        <div class="row" id="approvalHint" hidden>
+          <strong id="approvalText"></strong><button id="reviewRequests">核对请求</button>
+        </div>
+        <div id="assistStart">
+          <div class="sym" id="stepIcon"></div>
+          <h2 id="stepTitle"></h2>
+          <p id="stepHint"></p>
+          <div class="stepButtons">
+            <button class="primary" id="stepAction"></button>
+            <button class="link" id="helpVia" aria-haspopup="dialog">如何打开 USB HUB？</button>
+          </div>
+        </div>
+        <button id="workspaceSwitch" class="row" data-i="folder" aria-haspopup="dialog" hidden>
+          <span id="workspaceSummary"></span><span class="spacer"></span><span id="switchLabel"></span>
+        </button>
+        <div id="homeGoals" hidden>
+          <h2>开发你的屏幕应用</h2>
+          <p>选一个应用，告诉 Copilot 你想改变什么。</p>
+          <div class="goalChoices">
+            <button data-goal="revise"><span class="sym" data-i="edit"></span><b>继续开发</b><small>改外观、按键或功能</small></button>
+            <button data-goal="develop"><span class="sym" data-i="spark"></span><b>新建应用</b><small>把你的想法做成应用</small></button>
+            <button data-goal="failure"><span class="sym" data-i="search"></span><b>排查问题</b><small>只检查，不改动设备</small></button>
+            <button data-goal="authorization" title="复制当前授权入口给 Copilot"><span class="sym" data-i="shield"></span><b>授权入口</b><small>一键复制给 Copilot</small></button>
+          </div>
+        </div>
+        <div id="agentFeed" hidden>
+          <div class="row"><h2>Agent 提示</h2><span class="spacer"></span><button class="link" id="clearNotices">清空提示</button></div>
+          <div id="noticeList" aria-live="polite" aria-relevant="additions"></div>
+        </div>
+        <div class="row assistFoot">
+          <p>复制需求到 VS Code 内置 Copilot，进展会显示在这里。</p>
+          <button id="inboxMode" hidden></button>
+          <button id="handoff" data-i="copy">复制给 AI</button>
+        </div>
+      </section>
       <div class="screen">
+        <div id="adbTerminal" hidden aria-label="ADB 交互终端"></div>
         <div id="serialTerminal" hidden aria-label="串口交互终端"></div>
         <pre id="terminal" tabindex="0" aria-label="终端输出"></pre>
         <div id="empty">
-          <svg viewBox="0 0 300 64" fill="none" aria-hidden="true">
-            <path stroke="#346660" stroke-dasharray="3 5" d="M0 32h300"/>
-            <path stroke="#53cfb0" stroke-width="2" stroke-linejoin="round" d="M38 32h45v-9h14v18h14V17h14v15h12V7h14v48h14V21h14v20h14V26h14v6h55"/>
-            <circle cx="38" cy="32" r="3" fill="#53cfb0"/><circle cx="262" cy="32" r="3" fill="#53cfb0"/>
-          </svg>
-          <strong id="emptyTitle">等待串口连接</strong>
-          <span id="emptyText">选择本机端口与波特率，开始采集设备输出</span>
-          <button id="bind" data-i="plug">配置串口</button>
+          <div class="terminalMark" data-i="terminal"></div>
+          <strong id="emptyTitle">连接 ADB Shell</strong>
+          <span id="emptyText">在设备设置中绑定开发板，即可直接在终端输入。</span>
+          <div class="row">
+            <button id="bind" data-i="plug"><span>绑定 ADB</span></button>
+            <button id="openGuide">查看键盘连接步骤</button>
+          </div>
         </div>
       </div>
-      <div id="serialStatus" hidden>
+      <div class="termbar">
+        <span id="details">ADB · 未绑定</span>
         <span id="inputHint"></span><span class="spacer"></span>
         <span id="dropped" hidden title="已超过缓存上限，仅保留最近的输出">已丢弃旧日志</span>
         <span id="dimensions"></span>
+        <button id="tools">ADB 工具</button>
+        <button id="lease" hidden>接管输入权</button>
+        <button id="interrupt" hidden title="发送中断字符">Ctrl+C</button>
+        <button id="connect">连接 Shell</button>
       </div>
-      <form id="sendForm" hidden><span class="prompt">❯</span><input id="command" autocomplete="off" placeholder="输入 ADB 命令，按 Enter 发送" aria-label="ADB 命令"><button class="primary" data-i="send" id="send">发送</button></form>
     </section>
-    <section class="panel side">
+    <aside id="overview" hidden>
+      <section class="panel" aria-labelledby="taskHeading">
+        <div class="row homeHeading"><h2 id="taskHeading" data-i="list">任务进度</h2><button id="allTasks" class="link" aria-haspopup="dialog">全部记录</button></div>
+        <div id="appProgress" hidden>
+          <strong id="appName"></strong>
+          <ol id="appStages"></ol>
+          <p id="appNext"></p>
+          <button class="link" id="appReview">查看详情</button>
+        </div>
+        <div id="taskSummary" role="status"><strong id="taskTitle"></strong><p id="taskHint"></p></div>
+        <details id="appHistory" hidden><summary>最近的应用操作</summary><div id="appReceipts"></div></details>
+        <button id="taskAction" class="primary" hidden></button>
+        <button id="localReviews" hidden></button>
+        <button id="programAlert" aria-haspopup="dialog" hidden></button>
+      </section>
+      <details class="panel" id="moreTools">
+        <summary id="shortcutsHeading">更多工具</summary>
+        <div class="shortcuts">
+          <button id="quickTerminal" data-i="terminal">调试终端</button>
+          <button id="quickFirmware" data-i="flash">固件下载</button>
+          <button id="quickLogs" data-i="clock">事件日志</button>
+        </div>
+      </details>
+    </aside>
+    <section class="panel side" id="firmwareSide">
       <div class="tabbar">
         <button class="tab active" id="flashTab" data-i="flash">固件下载</button>
         <button class="tab" id="jobsTab" data-i="list">任务记录 <span id="count">0</span></button>
       </div>
       <div id="flash">
-        <div class="seg"><button id="rockusb" class="selected">Rockchip · 主用</button><button id="fastboot">Fastboot · 兼容</button></div>
-        <div class="row"><label for="inputMode">固件来源</label><select id="inputMode">
-          <option value="folder">本机目录</option><option value="files">选择镜像文件</option><option value="build">构建清单</option><option value="cache">缓存摘要</option></select>
+        <div class="seg"><button id="rockusb" class="selected">Rockchip</button><button id="fastboot">Fastboot</button></div>
+        <div class="row"><label for="inputMode">固件来源</label><select id="inputMode" autocomplete="off">
+          <option value="folder">本机目录</option><option value="sftp" selected>编译服务器目录 · SFTP</option></select>
         </div>
         <div id="folderPanel" class="stack">
-        <label>固件目录 <button class="link" id="changeSource">修改目录</button></label>
-        <div class="row"><div class="source" id="source"></div><button id="scan" data-i="folder">扫描</button></div>
+        <div class="row" id="localFolder">本机目录 <button class="link" id="editSource">手动填写</button></div>
+        <div class="row" id="firmwarePeer" hidden>
+          <span id="firmwareHost"></span>
+          <select id="firmwareServer" aria-label="编译服务器" autocomplete="off"></select>
+          <button class="link" id="firmwareConnect">新建 SSH</button>
+        </div>
+        <div class="row sourceRow"><div class="source" id="source"></div>
+          <input hidden id="remoteFolder" aria-label="编译服务器固件目录" placeholder="选择或粘贴目录" maxlength="2048" spellcheck="false">
+          <button id="changeSource" data-i="folder" aria-haspopup="dialog">浏览</button>
+          <button id="scan">扫描</button></div>
         <div class="row partitionTitle"><strong>烧录分区</strong><button id="parameterFile" class="link" aria-expanded="false" aria-controls="parameterEdit">parameter.txt</button><span class="spacer"></span><span id="selected" class="muted">未选择</span></div>
         <div class="row" id="parameterEdit" hidden>
           <input id="parameterPath" placeholder="本机分区表路径，留空自动查找" aria-label="自定义 parameter 路径">
@@ -89,44 +349,294 @@
         <div id="overrides" hidden></div>
         </div>
         <div id="filePanel" hidden class="stack">
-          <label id="buildLabel">构建编号<input id="build" placeholder="如 B42" maxlength="101"></label>
           <p id="fileHint"></p>
+          <input id="purpose" maxlength="160" aria-label="更新用途" placeholder="更新用途（可选，给接板人看）">
           <div id="fileRows" class="stack"></div>
           <button id="addImage">＋ 添加分区</button>
         </div>
         <div class="options"><label><input type="checkbox" id="reboot" checked>完成后重启</label><label><input type="checkbox" id="abort" checked>失败即停止</label></div>
         <p id="progress" hidden role="status"></p>
+        <div id="planProblem" role="alert" hidden></div>
         <button id="plan" class="primary wide" data-i="list">预览烧录计划</button>
       </div>
       <div id="jobPanel" hidden>
         <form id="findForm" class="row"><input id="findId" placeholder="任务 ID 或请求号" aria-label="任务 ID 或请求号"><button>查询</button></form>
+        <section id="submitIssue" class="stack" hidden>
+          <div id="submitHelp"></div><p id="submitId"></p>
+          <div class="row"><button id="checkSubmission">核对原请求</button><button class="link" id="dismissSubmission">已核实，收起</button></div>
+        </section>
         <div id="jobs"></div>
       </div>
     </section>
   </div>
-  <section class="panel timeline">
+  <section class="panel timeline" id="timeline">
     <div class="tabbar"><h2 data-i="clock">事件时间线</h2><span class="spacer"></span>
       <select id="filter" aria-label="筛选来源"><option value="">全部来源</option><option value="system">系统</option><option value="plan">计划</option><option value="flash">烧录</option><option value="verify">验证</option><option value="adb">ADB 操作</option><option value="error">错误</option></select>
       <input id="query" type="search" placeholder="搜索日志" aria-label="搜索日志">
-      <button id="export" class="ghost" data-i="download">导出诊断</button>
+      <button id="export" class="ghost" data-i="download" title="导出诊断" aria-label="导出诊断"><span>导出诊断</span></button>
+      <button id="toggleLogs" class="icon" data-i="chevron" title="收起时间线" aria-label="收起时间线" aria-controls="logs" aria-expanded="true"></button>
     </div>
     <div id="logs"></div>
   </section>
 </main>
+<dialog id="records" aria-labelledby="recordsTitle">
+  <div class="title"><h2 id="recordsTitle" data-i="list">任务记录</h2><button class="icon" data-i="x" data-close aria-label="关闭任务记录"></button></div>
+  <p id="recordsScope"></p>
+</dialog>
+<dialog id="publishDialog" class="setupPrompt" aria-labelledby="publishTitle">
+  <div class="title"><h2 id="publishTitle">发布与分享</h2><button class="icon" data-close data-i="x" aria-label="关闭发布"></button></div>
+  <div class="body stack">
+    <strong id="publishApp"></strong>
+    <div id="publishChoices">
+      <label><input type="radio" name="publishMode" value="github" checked><span>个人软件源<small>通过 GitHub 公开分发，用户可在键盘上订阅更新。</small></span></label>
+      <label><input type="radio" name="publishMode" value="offline"><span>离线安装包<small>仅在开发电脑导出文件，不需要登录 GitHub CLI。</small></span></label>
+    </div>
+    <p id="publishMessage" class="policyNote" role="status"></p>
+    <dl id="publishFacts" hidden></dl>
+    <p class="error" id="publishError" role="alert" hidden></p>
+    <details id="publishMore" hidden><summary>核对发布文件与摘要</summary><pre></pre></details>
+  </div>
+  <div class="actions"><button id="publishClose" data-close autofocus>取消</button><span class="spacer"></span>
+    <button id="publishNext" class="primary">准备发布</button></div>
+</dialog>
+<dialog id="contribute" aria-labelledby="contributeTitle">
+  <div class="title"><h2 id="contributeTitle">贡献到主线</h2><button data-close class="icon" data-i="x" aria-label="关闭贡献引导"></button></div>
+  <div class="body">
+    <p>分享改动时，才需要在保存工程的电脑上配置 Git 和 GitHub CLI。</p>
+    <div id="contributionSteps"></div>
+    <h3 id="contributionHeading"></h3><p id="contributionHint" role="status"></p>
+    <details id="contributionFiles" hidden><summary>核对提交范围</summary><pre></pre></details>
+    <div id="prForm" class="stack" hidden>
+      <label>PR 标题<input id="prTitle" maxlength="160" placeholder="简要说明改动"></label>
+      <label>改动和测试说明<textarea id="prBody" rows="4" maxlength="5000"></textarea></label>
+    </div>
+    <p class="error" id="contributionError" hidden></p>
+  </div>
+  <div class="actions"><button id="contributionRefresh">重新检查</button><span class="spacer"></span><button id="contributionNext" class="primary"></button></div>
+</dialog>
+<dialog id="development" aria-labelledby="devTitle" closedby="none">
+  <div class="title"><h2 id="devTitle" data-i="book">开发环境</h2><span id="devBadge"></span><span class="spacer"></span>
+    <button id="devSwitch" class="link">切换开发方式</button>
+  </div>
+  <ol id="devSteps" aria-label="开发步骤"><li>选择方式</li><li>检查工具</li><li>准备环境</li><li>准备工程</li><li>开始开发</li></ol>
+  <div class="body">
+    <ol id="devPhases" aria-label="准备开发环境" hidden><li>必备工具</li><li>开发镜像</li><li>应用 SDK</li><li>获取工程</li></ol>
+    <h3 id="devHeading"></h3><p id="devHint"></p>
+    <div id="devModes">
+      <button id="devLocal"><strong>单机开发 <small>推荐</small></strong><span id="devLocalText"></span><b>使用单机开发 →</b></button>
+      <button id="devRemote"><strong>双机开发</strong><span id="devRemoteText"></span><b>使用双机开发 →</b></button>
+    </div>
+    <section id="devAssets" class="stack" hidden>
+      <div id="devStorage" class="stack" hidden>
+        <strong id="devDisk"></strong><p>开发镜像、应用 SDK 和工程使用 Docker 数据盘。想换盘？请先在 Docker Desktop 更改位置，再回来重新检测。</p>
+        <button id="devDiskHelp" class="link">如何更改存储位置？</button>
+      </div>
+      <div id="devAssetList"></div><button id="devBuildInstead" class="link" hidden>改为在本机制作镜像</button>
+    </section>
+    <section id="devTools" class="stack" hidden>
+      <div id="devToolList"></div>
+      <details><summary>接下来要准备什么？</summary><p id="devOverview"></p></details>
+      <details id="devManual"><summary>已安装？选择安装位置</summary>
+        <div class="row"><input id="devEditor" aria-label="VS Code 安装位置" placeholder="安装目录或可执行文件"><button id="devEditorPick">浏览</button></div>
+      </details>
+    </section>
+    <section id="devSSH" class="stack" hidden>
+      <button id="devSaved"></button>
+      <label>Linux 地址<input id="devAddress" placeholder="例如 192.168.1.20" autocomplete="off"></label>
+      <label>用户名<input id="devUser" autocomplete="off"></label>
+      <details><summary>更多设置</summary><label>SSH 端口<input id="devPort" type="number" min="1" max="65535" value="22"></label></details>
+      <code id="devFingerprint" hidden></code>
+      <label id="devPasswordRow" hidden>本次登录密码<input id="devPassword" type="password" autocomplete="off"></label>
+      <details id="devUTM" hidden><summary>没有 Linux 电脑？使用 UTM 搭建 Ubuntu</summary>
+        <p>参照 <a href="https://docs.getutm.app/guides/ubuntu/" target="_blank" rel="noreferrer">UTM 安装指南</a>安装
+        <a href="https://releases.ubuntu.com/22.04/" target="_blank" rel="noreferrer">Ubuntu 22.04 amd64</a>，启用 OpenSSH Server 和共享网络，再填写虚拟机的地址与用户名。键盘仍接在 Mac。</p>
+        <p>Apple 芯片优先连接 x86-64 Linux。ARM64 虚拟机不能直接使用当前编译工具；仿真 x86-64 较慢。</p>
+      </details>
+    </section>
+    <section id="devHost" class="stack" hidden>
+      <div id="devHostList"></div>
+      <button id="devKey" hidden>设置免密连接</button><p id="devKeyHint" hidden></p>
+    </section>
+    <section id="devProject" class="stack" hidden>
+      <label class="check"><input type="radio" name="devSource" id="devCreate" checked>自动创建 EScreen 开发工程（推荐）</label>
+      <label class="check"><input type="radio" name="devSource" id="devExisting">选择已有 EScreen 工程</label>
+      <div class="row" id="devFolderRow"><input id="devFolder" aria-label="工程目录" readonly><button id="devPick" data-i="folder">浏览</button></div>
+      <label id="devVolumeRow" hidden>本机开发环境中的工程<select id="devVolume"></select></label>
+      <p id="devDestination"></p>
+    </section>
+    <section id="devResult" class="stack" hidden>
+      <div id="devFacts"></div>
+      <button id="identitySetup" class="link" aria-haspopup="dialog" hidden>管理开发签名与键盘信任</button>
+      <p id="devShareHint" hidden>以后想把应用合并到官方工程？从首页「贡献到主线」按提示配置 Git 和 GitHub CLI、创建 Fork 和提交 PR。</p>
+      <p id="devCopilot">打开工程后，在 VS Code 内置 Copilot 中登录并发送一条消息，确认可以对话。工作台登录与 Copilot 登录相互独立。</p>
+      <a href="https://code.visualstudio.com/docs/setup/copilot" target="_blank" rel="noreferrer">查看 Copilot 登录方法 ↗</a>
+    </section>
+    <section id="devHelp" class="stack" aria-live="polite" hidden></section>
+    <div id="devTrial" hidden></div>
+    <p id="devStatus" role="status"></p><p id="devError" class="error" role="alert" hidden></p>
+    <details id="devDetails" hidden><summary>技术详情</summary><pre></pre></details>
+    <details id="devAdvanced">
+      <summary>高级选项</summary>
+      <p>熟悉开发工具？你可以自行配置环境，之后也能从首页「开发环境」继续设置。</p>
+      <div id="devFirmware" hidden>
+        <button id="devFirmwareOpen" class="link">打开 Ubuntu 固件工作区</button>
+        <p id="devFirmwareHint" role="status">仅用于固件开发。首次在 Docker 数据盘准备 Ubuntu 工具，不自动下载源码。若想换盘，请先在 Docker Desktop 调整数据盘位置。</p>
+      </div>
+      <button id="devManualSetup" class="link" aria-haspopup="dialog">退出向导，手动配置开发环境</button>
+    </details>
+  </div>
+  <div class="actions"><button id="devBack">上一步</button><button id="devOther" class="link"></button>
+    <span class="spacer"></span><button id="devNext" class="primary"></button></div>
+</dialog>
+<dialog id="devExit" class="setupPrompt" aria-labelledby="devExitTitle">
+  <div class="title"><h2 id="devExitTitle">改为手动配置开发环境？</h2></div>
+  <div class="body"><p id="devExitReason"></p><p id="devExitError" role="alert" class="error" hidden></p></div>
+  <div class="actions"><button id="devPause">手动配置，进入工作台</button><button class="primary" data-close autofocus>继续设置</button></div>
+</dialog>
+<dialog id="guide" aria-labelledby="guideTitle">
+  <div class="title">
+    <h2 id="guideTitle" data-i="book">键盘连接与安装授权</h2><span class="spacer"></span>
+    <button id="guideLearn" class="link" hidden>如何提需求？</button>
+    <button class="icon" data-i="x" id="guideClose" aria-label="关闭指南"></button>
+  </div>
+  <nav id="guideSteps" aria-label="连接步骤"></nav>
+  <div class="body">
+    <div class="row" id="guideSite"><span id="guideHost"></span><button id="guideSwitch" class="link">切换电脑</button></div>
+    <section aria-live="polite"><h3 id="guideHeading"></h3><p id="guideText"></p></section>
+    <div id="viaHelp" class="stack">
+      <div class="row viaPath">
+        <a href="https://via.phagestudio.cn/" rel="noopener noreferrer" target="_blank" id="viaDriver">打开键盘驱动 VIA ↗</a>
+        <span>左侧「通用配置」 → 打开 <b>USB HUB</b></span>
+      </div>
+      <button type="button" id="viaShot" aria-haspopup="dialog" aria-label="放大 VIA 设置截图">
+        <img src="/via-usb-hub.png" width="1638" height="768" loading="lazy" alt="VIA 键盘驱动：左侧选择通用配置，右侧最下方打开 USB HUB">
+        <span class="viaMenu" aria-hidden="true"></span><span class="viaHub" aria-hidden="true"></span>
+        <span class="enlarge" data-i="expand">放大</span>
+      </button>
+    </div>
+    <section class="stack" id="guideCheck" hidden>
+      <div id="guideFacts"></div>
+      <p class="serialNote">串口仅用于查看启动日志等高级调试，日常使用无需连接。</p>
+      <button id="guideLoader" class="link" hidden>绑定下载设备</button>
+      <div id="guideBinding" class="stack" hidden>
+        <label for="guideTarget">核对屏幕的 ADB 设备编号</label>
+        <select id="guideTarget"></select>
+        <p>只保存你选中的编号，不会写入设备。绑定会清除已有 Agent 授权并使未执行的方案失效。</p>
+      </div>
+      <div class="row"><button id="guideSettings" class="link">设备设置</button><span class="spacer"></span><button class="link" id="guideDiagnose" data-i="copy">复制给 AI</button></div>
+    </section>
+    <div id="flowContent" class="stack" hidden>
+      <div id="flowContext" class="row"></div>
+      <section id="flowServer" class="stack" hidden>
+        <div id="flowSsh"></div>
+        <button class="link" id="flowLocal" hidden>使用本机 Linux，跳过 SSH</button>
+      </section>
+      <section id="flowGrant" class="stack" hidden>
+        <label id="flowChooseGrant" hidden>选择授权<select id="flowGrantId"></select></label>
+        <div id="flowPermissions" class="stack">
+          <label id="flowUserField" hidden>运行 VS Code 的 Linux 账户
+            <input id="flowUser" required maxlength="64" placeholder="独立用户名，不能是工作台账户或 root" spellcheck="false" autocomplete="off">
+          </label>
+          <label>允许这个账户做什么？<select id="flowScope"></select></label>
+          <fieldset id="flowTerm"><legend>授权时长</legend></fieldset>
+        </div>
+        <div id="flowReview" hidden></div>
+        <p id="flowRisk" class="policyNote" aria-live="polite"></p>
+        <p id="flowReply" role="status" hidden></p>
+      </section>
+      <section id="flowProject" class="stack" hidden>
+        <label id="flowChooseProject" hidden>已接入的项目<select id="flowRunner"></select></label>
+        <div id="flowPath" class="stack">
+          <button id="flowPick" data-i="folder" aria-haspopup="dialog"><span id="flowPathLabel"></span></button>
+          <details id="flowManual"><summary>手动填写路径</summary>
+            <input id="flowFolder" aria-label="EScreen 项目完整路径" placeholder="粘贴编译机上的完整路径" autocomplete="off" spellcheck="false">
+          </details>
+        </div>
+        <textarea id="flowInstructions" aria-label="手动复制接入说明" readonly hidden rows="4"></textarea>
+        <div id="flowResult" class="linkState" role="status" hidden></div>
+        <div id="flowSigning" hidden></div>
+        <button class="link" id="flowChange" hidden></button>
+      </section>
+      <button class="link" id="flowManage" hidden></button>
+    </div>
+    <div id="guideUsage" class="stack" hidden>
+      <ol id="guideList"></ol>
+    </div>
+    <p id="guideTip"></p>
+  </div>
+  <p id="guideError" class="error" role="alert" hidden></p>
+  <div class="actions">
+    <button id="guideBack">上一步</button><button class="link" id="guideSim">先用模拟器</button>
+    <span class="spacer"></span>
+    <button id="guideTry" class="link"></button>
+    <button id="guideBind" class="primary" hidden>确认绑定并继续</button>
+    <button id="guideNext" class="primary">下一步</button>
+  </div>
+</dialog>
+<dialog id="guideExit" aria-labelledby="guideExitTitle" class="setupPrompt">
+  <div class="title"><h2 id="guideExitTitle">要退出连接向导吗？</h2></div>
+  <div class="body">
+    <strong id="guideExitStep"></strong>
+    <p id="guideExitStatus"></p>
+    <ul id="guideMissing"></ul>
+    <p>已保存的设置会保留。下次可在首页继续。</p>
+  </div>
+  <div class="actions">
+    <button id="guideExitConfirm">退出向导</button><button class="primary" autofocus data-close>继续配置</button>
+  </div>
+</dialog>
+<dialog id="loaderDialog" aria-labelledby="loaderTitle" class="setupPrompt">
+  <div class="title"><h2 id="loaderTitle" data-i="chip">绑定下载设备</h2></div>
+  <div class="body">
+    <div class="boardProfile"><strong id="loaderDevice"></strong><p id="loaderTarget"></p></div>
+    <strong id="loaderHeading"></strong>
+    <p role="status" id="loaderMessage"></p>
+    <ol id="loaderSteps">
+      <li>重启键盘屏幕，进入下载模式（Loader）</li>
+      <li>识别下载设备，自动恢复正常启动</li>
+      <li>确认原屏幕重新上线，保存绑定</li>
+    </ol>
+    <p id="loaderWarning" class="policyNote" data-mode="full"></p>
+  </div>
+  <div class="actions">
+    <button id="loaderLater" autofocus>暂不绑定</button>
+    <button class="primary" id="loaderConfirm">重启并绑定</button>
+  </div>
+</dialog>
+<dialog id="viaPreview" aria-labelledby="viaTitle">
+  <div class="title"><h2 id="viaTitle">VIA · 通用配置 → USB HUB</h2><button class="icon" data-i="x" data-close aria-label="关闭截图"></button></div>
+  <div id="viaScroll" tabindex="0"><div class="viaFull">
+    <img src="/via-usb-hub.png" width="1638" height="768" loading="lazy" alt="VIA 的通用配置和 USB HUB 开关原图">
+    <span class="viaMenu" aria-hidden="true"></span><span class="viaToggle" aria-hidden="true"></span>
+  </div></div>
+  <div class="actions"><button id="viaMenuFocus">看通用配置</button><button id="viaHubFocus">看开关</button>
+    <a href="https://via.phagestudio.cn/" rel="noopener noreferrer" target="_blank">打开 VIA ↗</a></div>
+</dialog>
 <dialog id="setup">
 <form id="configForm">
-  <div class="title"><h2>设备设置</h2><button type="button" class="icon" data-i="x" data-close></button></div>
+  <div class="title">
+    <h2>设备设置</h2><span class="spacer"></span>
+    <button type="button" id="resetConfig" class="link" aria-haspopup="dialog" hidden>清除全部配置</button>
+    <button type="button" class="icon" data-i="x" data-close aria-label="关闭设备设置"></button>
+  </div>
   <div class="body">
-    <div class="boardProfile"><strong>PGS escreen 191</strong><span>RK3506 · eMMC</span>
-      <p>运行时使用 ADB，升级使用 Rockusb。229 暂未适配，板卡别名不改变硬件档案。</p>
+    <div id="ownerAccount" hidden>
+      <strong id="ownerName"></strong>
+      <p id="ownerInfo">新应用默认使用这个用户名作为作者。</p>
+      <button type="button" class="link" id="identitySettings" aria-haspopup="dialog" hidden>管理开发者身份与键盘信任</button>
     </div>
-    <div class="row"><p>选择实际接线的同一块板。不同模式可分别检测并保存绑定。</p><button id="rescan" type="button" data-i="refresh">重新检测</button></div>
+    <div class="boardProfile"><strong id="modelName">未连接设备</strong><span id="modelDetails" hidden></span>
+      <p>正常使用时通过 ADB 连接，升级固件时选择对应的下载设备。</p>
+    </div>
+    <div class="row"><p>核对设备编号后保存绑定。</p><span class="muted" id="scanTime"></span><button id="rescan" type="button" data-i="refresh">重新检测</button></div>
+    <div id="setupHint" hidden><p id="setupHintText"></p><button type="button" class="link" id="setupVia">查看 VIA 设置图</button></div>
     <div class="grid">
       <label>板卡别名<input name="board" required pattern="[A-Za-z0-9_\-]+"></label>
       <label>启动成功标志<input name="boot_text" placeholder="login:"></label>
       <label>串口<select name="port"></select></label>
       <label>波特率<input name="baud" type="number" min="50" max="12000000" required list="baudList"><datalist id="baudList"><option>115200</option><option>1500000</option><option>921600</option></datalist></label>
     </div>
+    <p class="serialNote">串口仅用于查看启动日志等高级调试，日常使用无需配置。</p>
     <details><summary>串口高级参数</summary><div class="grid">
       <label>数据位<select name="bits"><option>8</option><option>7</option><option>6</option><option>5</option></select></label>
       <label>校验位<select name="parity"><option>N</option><option>O</option><option>E</option><option>M</option><option>S</option></select></label>
@@ -139,13 +649,26 @@
       <label>Fastboot 序列号<select name="fastboot"></select></label>
       <label>Rockusb 位置 / 序列号<select name="rockusb"></select></label>
     </div>
-    <label id="sourceLabel">固件目录 · 接板电脑上的路径<input name="source" placeholder="如 /Volumes/SDK/rockdev 或 D:\rockdev"></label>
+    <div id="setupLoader" class="row" hidden>
+      <p id="setupLoaderHint">正常启动时看不到下载设备。绑定后才能通过 Rockusb 烧录固件。</p>
+      <button type="button" id="setupBindLoader" aria-haspopup="dialog">绑定下载设备</button>
+    </div>
+    <div class="folderSetting">
+      <label id="sourceLabel" for="sourcePath">本机目录 · 接板电脑上的路径</label>
+      <div class="row"><input id="sourcePath" name="source" placeholder="选择或粘贴固件目录"><button type="button" data-folder="source" data-i="folder">浏览</button></div>
+    </div>
     <details id="toolDetails"><summary>设备工具与路径</summary>
       <div class="stack"><div id="toolList"></div>
       <div id="usbSupport" class="stack" hidden></div>
-      <label>Android Platform Tools 目录<input name="platform_tools" placeholder="留空自动检测；仅使用可信官方工具"></label>
+      <div class="folderSetting">
+        <label for="platformPath">Android Platform Tools 目录</label>
+        <div class="row"><input id="platformPath" name="platform_tools" placeholder="留空自动检测；仅使用可信官方工具"><button type="button" data-folder="platform_tools" data-i="folder">浏览</button></div>
+      </div>
       <p>已内置 ADB 和 Fastboot。使用外部版本时填写同时含 adb 和 fastboot 的目录。<a target="_blank" rel="noreferrer" href="https://developer.android.com/tools/releases/platform-tools">获取官方工具</a></p>
-      <label>Rockchip 工具目录<input name="rockchip_tools" placeholder="包含 upgrade_tool 的目录，留空自动检测"></label>
+      <div class="folderSetting">
+        <label for="rockchipPath">Rockchip 工具目录</label>
+        <div class="row"><input id="rockchipPath" name="rockchip_tools" placeholder="包含 upgrade_tool 的目录，留空自动检测"><button type="button" data-folder="rockchip_tools" data-i="folder">浏览</button></div>
+      </div>
       <p>已内置 Rockchip 升级工具。留空使用内置版本。</p>
       </div>
     </details>
@@ -166,17 +689,40 @@
   </div>
   <div class="actions"><button type="button" class="ghost danger" id="stop">退出服务</button><span class="spacer"></span><button type="button" data-close>取消</button><button type="submit" class="primary">保存设置</button></div>
 </form></dialog>
+<dialog id="resetDialog" class="setupPrompt" aria-labelledby="resetTitle">
+  <div class="title"><h2 id="resetTitle"></h2></div>
+  <div class="body">
+    <strong id="resetHeading"></strong>
+    <ul id="resetList">
+      <li>设备绑定、工具路径、固件目录和本浏览器偏好</li>
+      <li>编译机、工作台和文件服务器连接，Agent 配对及全部授权</li>
+      <li>GitHub 账号绑定、已登录会话和记住的设备</li>
+    </ul>
+    <p id="resetInfo"></p>
+    <p id="resetError" class="error" role="alert" hidden></p>
+  </div>
+  <div class="actions">
+    <button autofocus id="resetCancel" data-close>取消</button>
+    <button id="resetNext" class="danger">下一步</button>
+    <button id="resetFinal" hidden>确认清除并重启</button>
+  </div>
+</dialog>
+<dialog id="mirrorDialog" aria-label="放大键盘屏幕"></dialog>
 <dialog id="stations">
   <div class="title"><h2 data-i="link">远程连接</h2><button class="icon" data-i="x" data-close aria-label="关闭"></button></div>
   <div class="body">
+    <div><h3>选择连接键盘的电脑</h3><p>检测、调试和更新在所选电脑执行。切换不会改变设备共享权限。</p></div>
     <div id="stationRows" class="stack"></div>
     <div class="linkState" id="stationState" hidden>
       <div class="row"><strong id="stationName"></strong><span class="spacer"></span><span id="stationPhase" class="state"></span></div>
       <p id="stationMessage" role="status"></p>
     </div>
     <form class="stack" id="stationForm" autocomplete="off">
-      <h3>连接 Linux 工作台</h3>
-      <p>先在服务器上启动 BoardDuet。使用启动它的 SSH 账户，无需安装远端客户端或填写转发端口。</p>
+      <label id="serverModeField">连接方式<select id="serverMode">
+        <option value="direct">直连 Linux 编译机</option>
+        <option value="station">连接另一台 BoardDuet 工作台</option>
+      </select></label>
+      <p id="serverHint"></p>
       <div class="serverFields">
         <label>服务器<input id="serverHost" required placeholder="用户名@服务器地址 或 SSH 别名" spellcheck="false"></label>
         <label>SSH 端口<input type="number" id="serverPort" min="1" max="65535" placeholder="默认"></label>
@@ -185,8 +731,11 @@
         <p>首次连接，请核对服务器 SSH 指纹：</p><code id="serverKey"></code>
       </div>
       <label id="serverLogin" hidden>SSH 密码（密钥登录留空）<input type="password" id="serverPassword" autocomplete="new-password" placeholder="不保存到磁盘"></label>
-      <label class="check"><input id="shareDevice" type="checkbox">同时把本机设备共享给服务器</label>
-      <p id="shareHint" hidden>该服务器账户将能操作本机串口、ADB、重启和普通分区烧录。仅共享给可信账户。</p>
+      <div id="shareOption">
+        <label class="check"><input id="shareDevice" type="checkbox">允许服务器操作本机设备 <b>高权限</b></label>
+        <p>允许对方直接控制接在本机的键盘。</p>
+        <p id="shareHint" hidden>对方可以输入终端命令、传文件、重启和直接烧录 boot、rootfs，不受 Agent 权限限制。勾选自动连接也会恢复共享。</p>
+      </div>
       <label class="check"><input id="serverAuto" type="checkbox">启动时自动连接（需免密 SSH）</label>
       <div class="row"><button id="forgetServer" class="link danger" type="button" hidden>忘记服务器</button><span class="spacer"></span>
         <button id="joinServer" class="primary">检查服务器</button>
@@ -196,14 +745,192 @@
       <button id="leaveServer">断开连接</button>
     </div>
     <p id="connectedClients" hidden></p>
-    <button id="agent" class="ghost">高级 · 编译服务器 Agent 接入</button>
+    <button id="pgsStation" aria-haspopup="dialog" data-i="monitor" hidden><span id="pgsStationLabel"></span></button>
+    <p id="legacyPrograms" hidden>程序授权暂不可用，请检查服务状态。</p>
+    <button id="programAccess" data-i="shield" aria-haspopup="dialog" hidden><span id="programAccessLabel">本机程序授权</span></button>
+    <button id="agent" class="ghost">编译服务器 Agent 接入</button>
   </div>
+</dialog>
+<dialog id="pgsDialog" aria-labelledby="pgsTitle">
+  <div class="title"><h2 id="pgsTitle" data-i="monitor">编译与设备</h2><button id="devManage" class="link" hidden>切换开发方式</button><button class="icon" data-i="x" data-close aria-label="关闭"></button></div>
+  <div class="body">
+    <p>选择工程所在的电脑和连接键盘的电脑。</p>
+    <div class="pgsPair">
+      <label>编译端<select id="pgsCompiler"></select></label>
+      <label>接板电脑<select id="pgsTarget"></select></label>
+      <label>程序授权<select id="pgsGrant"></select></label>
+      <label>EScreen 项目<select id="pgsProject"></select></label>
+    </div>
+    <div id="pgsReport" class="linkState" role="status">
+      <div class="row"><strong id="pgsSummary"></strong><span class="spacer"></span><small id="pgsTime"></small></div>
+      <p id="pgsHint"></p>
+      <dl>
+        <dt>PGS CLI</dt><dd id="pgsCli"></dd>
+        <dt>交叉编译环境</dt><dd id="pgsSdk"></dd>
+        <dt>键盘屏幕</dt><dd id="pgsDevice"></dd>
+      </dl>
+    </div>
+    <div id="pgsSigning" hidden></div>
+    <div class="row" id="pgsOptions">
+      <button id="forgetProject" class="link" hidden>忘记此项目</button>
+      <button id="pgsConnect" class="link">连接编译机</button>
+      <button id="pgsAuthorize" class="link">管理程序授权</button>
+      <button id="pgsCopy" class="link" hidden>复制接入说明</button>
+      <button id="deployAccess" class="link" hidden>仅申请部署</button>
+    </div>
+    <section id="directProject" class="linkState" hidden>
+      <label for="projectFolder">编译机上的 EScreen 工程</label>
+      <div class="row">
+        <input id="projectFolder" placeholder="选择已有工程根目录" spellcheck="false" autocomplete="off">
+        <button id="pickProject" data-i="folder">选择目录</button>
+      </div>
+      <p id="checkoutHint">只选择可信项目。下次连接同一账户和键盘时，将自动接入并重新检查。</p>
+      <button id="attachProject" class="primary" disabled>接入并检查</button>
+    </section>
+    <label id="pgsManual" hidden>请手动复制给 AI<textarea id="pgsText" rows="5" readonly></textarea></label>
+    <section id="deployPanel" aria-label="单应用部署" hidden>
+      <div class="row"><strong>安装、启动与回滚</strong><span class="spacer"></span>
+        <button id="deployList" data-i="refresh" disabled>读取应用</button>
+      </div>
+      <p>只操作选中的应用，不刷整机。日常开发可以交给 Copilot。</p>
+      <p id="deployHint" role="status"></p>
+      <div class="row deployChoice">
+        <select id="deployPick" aria-label="应用操作" disabled></select>
+        <button id="deploySubmit" disabled>预检并提交方案</button>
+      </div>
+      <div id="deployReceipt" aria-live="polite" hidden></div>
+    </section>
+  </div>
+  <div class="actions"><button id="pgsRefresh" data-i="refresh">刷新列表</button><button id="pgsCheck" class="primary" disabled>检查设备状态</button></div>
+</dialog>
+<dialog id="grantDecision" class="setupPrompt" aria-labelledby="decisionTitle">
+  <div class="title"><h2 id="decisionTitle" data-i="shield">收到设备授权申请</h2>
+    <button class="icon" data-i="x" id="grantLater" autofocus aria-label="稍后处理"></button>
+  </div>
+  <div class="body">
+    <strong id="grantAccount"></strong>
+    <p id="grantDevice"></p>
+    <div id="grantPolicy" class="policyNote"></div>
+    <p id="grantDuration"></p>
+    <small id="grantReference" class="muted"></small>
+    <p id="grantError" class="error" role="alert" hidden></p>
+  </div>
+  <div class="actions">
+    <button id="grantDeny" class="danger">拒绝</button>
+    <span class="spacer"></span>
+    <button id="grantAsk">改为每次询问并批准</button>
+    <button id="grantAllow" class="primary">批准申请</button>
+  </div>
+</dialog>
+<dialog id="programDialog" aria-labelledby="programTitle">
+  <div class="title"><h2 id="programTitle" data-i="shield">本机程序授权</h2><button class="icon" data-i="x" data-close aria-label="关闭"></button></div>
+  <div class="body">
+    <div class="linkState" id="programChannel" hidden>
+      <div class="row"><strong id="programHost"></strong><span class="spacer"></span><span id="programMode" class="state"></span></div>
+      <p id="programHint"></p>
+      <button type="button" id="toggleProgramChannel">开启受限通道</button>
+    </div>
+    <p>只批准你信任的账户。重连后旧入口失效；同一台编译机、同一账户和同一设备可以沿用已记住的批准。</p>
+    <div id="commandReviews" class="stack" hidden></div>
+    <div class="stack" id="programRows" aria-live="polite"></div>
+    <label id="manualProgramCopy" hidden>无法写入剪贴板，请手动复制以下说明
+      <textarea id="programText" readonly rows="6" spellcheck="false"></textarea>
+    </label>
+    <p id="programRevokeHint" hidden>撤销会停止文件传输、清理暂存和待审方案。已写入的文件不会回滚，已开始的部署或烧录不会中断。工作台共享和原有 Agent 配对权限不受影响。</p>
+    <details id="programApply" hidden>
+      <summary>为编译程序申请权限</summary>
+      <form id="programForm" class="stack" autocomplete="off">
+        <label>编译电脑<select id="programCompiler" required></select></label>
+        <label>接板电脑<select id="programTarget" required></select></label>
+        <label><span id="programUserTitle">运行程序的独立账户</span><input id="programUser" required maxlength="64" spellcheck="false" placeholder="不是工作台登录账户"></label>
+        <p id="programUserHint">填 Linux 上实际运行 AI 工具的独立用户名，不填密码。不要使用工作台账户或 root。</p>
+        <label>授权模式<select id="programScope">
+          <option value="full" selected>完全接管（默认）</option>
+          <option value="ask">每次询问</option>
+          <option value="read">只读</option>
+          <optgroup label="仅开放指定功能">
+          <option value="version">查看并查询一次内核版本</option>
+          <option id="programScreen" value="screen" hidden disabled>申请实机截图，每张单独确认</option>
+          <option id="programDeploy" value="deploy" hidden disabled>申请单应用安装、回滚或启动，逐次确认</option>
+          <option value="propose">查看并提交固件方案，不执行写入</option>
+          <option id="programFiles" value="files" hidden disabled>申请收发文件，每个文件单独确认</option>
+          </optgroup>
+        </select></label>
+        <p id="programPolicy" class="policyNote" aria-live="polite"></p>
+        <fieldset id="programTerm" aria-describedby="programTermHint">
+          <legend>授权时长</legend>
+          <div>
+            <label><input type="radio" name="programMinutes" value="1440">1 天</label>
+            <label><input type="radio" name="programMinutes" value="10080">一周</label>
+            <label><input type="radio" name="programMinutes" value="43200">一个月</label>
+            <label><input type="radio" name="programMinutes" value="525600">一年</label>
+            <label><input type="radio" name="programMinutes" value="0" checked required>永久</label>
+          </div>
+          <p id="programTermHint" aria-live="polite"></p>
+        </fieldset>
+        <button id="programSubmit" class="primary" type="submit">发送申请</button>
+        <div id="programResult" class="linkState" hidden role="status">
+          <p id="programHelp"></p><code id="programArgs"></code>
+          <button id="copyProgram" type="button">复制接入说明</button>
+        </div>
+      </form>
+    </details>
+    <details>
+      <summary>下载程序客户端</summary>
+      <div class="stack">
+        <p>将客户端交给获准的编译账户，用 Python 3.9 或更高版本运行。</p>
+        <button type="button" id="downloadProgram" data-i="download">下载单文件客户端</button>
+      </div>
+    </details>
+  </div>
+</dialog>
+<dialog id="sftpDialog" aria-labelledby="sftpTitle">
+  <div class="title"><h2 data-i="folder" id="sftpTitle">连接其他编译服务器</h2><button class="icon" data-i="x" data-close aria-label="关闭"></button></div>
+  <div class="body">
+    <p>连接固件所在的电脑，选择需要读取的文件夹。</p>
+    <div class="linkState" id="sftpState" hidden><strong id="sftpPeer"></strong><p id="sftpStatus" role="status"></p></div>
+    <form class="stack" id="sftpForm" autocomplete="off">
+      <div class="serverFields">
+        <label>SSH 服务器<input id="sftpHost" required maxlength="320" placeholder="用户名@主机 或 SSH 别名" spellcheck="false"></label>
+        <label>端口<input id="sftpPort" type="number" min="1" max="65535" placeholder="默认"></label>
+      </div>
+      <div id="sftpTrust" hidden><p>请与管理员核对 SSH 主机指纹：</p><code id="sftpKey"></code></div>
+      <label id="sftpLogin" hidden>SSH 密码（密钥登录留空）<input id="sftpPassword" type="password" autocomplete="new-password" placeholder="仅用于本次连接和重试"></label>
+      <div class="row"><button id="forgetSftp" type="button" class="link danger">忘记此连接</button>
+        <span class="spacer"></span><button id="startSftp" class="primary">检查服务器</button></div>
+    </form>
+    <div class="row" id="sftpActions" hidden>
+      <button id="stopSftp">断开此 SSH</button><span class="spacer"></span><button id="useSftpServer" class="primary">使用此服务器</button>
+    </div>
+  </div>
+</dialog>
+<dialog id="healthDialog" aria-labelledby="healthTitle">
+  <div class="title"><h2 id="healthTitle" data-i="link">连接状态</h2><button class="icon" data-i="x" data-close aria-label="关闭"></button></div>
+  <div class="body">
+    <div id="healthFacts"></div>
+    <p>选择要检查的连接，查看状态和下一步操作。</p>
+  </div>
+  <div class="actions"><button data-close>关闭</button><button id="pgsHealth" hidden>编译与设备</button><button id="healthAgent" class="primary">管理本机 Agent</button></div>
 </dialog>
 <dialog id="connection">
   <div class="title"><h2 data-i="link">编译服务器 Agent 接入</h2><button class="icon" data-i="x" data-close aria-label="关闭"></button></div>
   <div class="body">
+    <p id="localAgentHint" hidden>这里管理的是本机的 Agent 连接，不会为当前远程设备授权。更改设备权限请切回本机直连。</p>
+    <div id="reuseStation" class="linkState" hidden>
+      <strong id="reuseHost"></strong><p id="reuseHint"></p>
+      <button id="reuseProgram" class="primary" aria-haspopup="dialog">使用已有连接</button>
+    </div>
+    <h3 id="independentAgent" hidden>其他 Agent 的独立配对（SSH 直连无需设置）</h3>
     <div class="linkState"><div class="row"><strong id="peer">编译服务器</strong><span class="spacer"></span><span class="state" id="linkPhase"></span></div>
       <p id="linkMessage" role="status"></p>
+    </div>
+    <div id="agentClient" class="stack" hidden>
+      <strong id="clientState"></strong>
+      <p id="clientDetail" role="status"></p>
+      <div class="row">
+        <button id="checkClient" type="button" data-i="refresh">重新检查</button>
+        <button id="updateClient" type="button" class="primary" hidden>仅更新客户端</button>
+      </div>
     </div>
     <form id="linkForm" class="stack" autocomplete="off">
       <label>SSH 服务器<input id="host" required placeholder="用户名@主机地址 或 SSH 别名" maxlength="320" spellcheck="false"></label>
@@ -211,8 +938,8 @@
         <div class="stack">
           <div class="ports">
             <label>SSH<input type="number" min="1" max="65535" id="sshPort" placeholder="默认 / 22"></label>
-            <label>远端网页<input type="number" required min="1" max="65535" id="webPort" value="18765"></label>
-            <label>Agent<input type="number" required min="1" max="65535" id="rpcPort" value="18766"></label>
+            <label>远端网页<input type="number" required min="1" max="65535" id="webPort" value="29193"></label>
+            <label>Agent<input type="number" required min="1" max="65535" id="rpcPort" value="29194"></label>
           </div>
           <label class="check" id="existingLabel"><input type="checkbox" id="existing">沿用已安装的配对，不写入远端文件</label>
           <label class="check"><input type="checkbox" id="replace">允许替换远端客户端并撤销旧配对</label>
@@ -224,7 +951,7 @@
       </div>
       <label id="passwordLabel" hidden>SSH 密码（密钥登录请留空）<input id="password" type="password" autocomplete="new-password" placeholder="仅本次连接和掉线重试使用，不写入磁盘"></label>
       <label class="check"><input type="checkbox" id="auto">下次启动自动连接（需免密 SSH）</label>
-      <p id="pairHint">首次配对将安装单文件客户端和凭据，仅限你信任的服务器。默认只读。</p>
+      <p id="pairHint">首次配对将安装单文件客户端和凭据，仅限你信任的服务器。保存授权前只读。</p>
       <div class="row"><button type="button" id="editLink" hidden>重新配对</button><span class="spacer"></span><button class="primary" id="startLink">检查服务器</button></div>
     </form>
     <div id="guestInfo" hidden class="stack">
@@ -233,16 +960,31 @@
       <div class="row" id="codeBox" hidden><code id="guestCode"></code><button id="copyCode">复制访问码</button></div>
     </div>
     <div class="row"><button id="revoke" class="link danger">撤销配对</button><span class="spacer"></span><button id="disconnect" hidden>断开连接</button></div>
-    <details id="grants"><summary id="grantTitle">Agent 权限 · 默认只读</summary>
+    <div id="pairedReviews" class="stack" hidden></div>
+    <details id="grants"><summary id="grantTitle">Agent 授权模式</summary>
       <form id="grantForm" class="stack">
-        <label class="check"><input id="control" type="checkbox">交互控制（串口、ADB、文件传输和重启）</label>
-        <p>交互控制可以修改设备数据。只需自动烧录时，不必开启交互。</p>
-        <div class="grid">
-          <label>自动烧录分区<input id="allowed" placeholder="boot 或 boot,rootfs"></label>
-          <label>授权时长<select id="minutes"><option value="30">30 分钟</option><option value="120">2 小时</option><option value="480">8 小时</option></select></label>
+        <label id="agentModeLabel">授权模式<select id="agentMode">
+          <option value="full" selected>完全接管（默认）</option>
+          <option value="ask">每次询问</option>
+          <option value="read">只读</option>
+          <option value="custom">自定义权限</option>
+        </select></label>
+        <p id="agentPolicy" class="policyNote" aria-live="polite"></p>
+        <div id="agentCustom" class="stack" hidden>
+        <div class="proposalOption">
+          <label class="check"><input id="propose" type="checkbox">仅提交方案</label>
+          <p>允许暂存固件。每次写入都要你确认，不开放终端、重启或自动烧录。</p>
         </div>
+        <label class="check"><input id="control" type="checkbox">交互控制：允许串口、ADB、文件传输和重启，可修改设备数据</label>
+        <div class="row" id="allowed">
+          自动烧录（无需确认）
+          <label class="check"><input type="checkbox" value="boot">boot</label>
+          <label class="check"><input type="checkbox" value="rootfs">rootfs</label>
+        </div>
+        </div>
+        <label id="agentTerm">授权时长<select id="minutes"></select></label>
         <p id="expires"></p>
-        <p>仅 boot、rootfs 可限时授权；引导链、分区表、整包、擦除和其他分区须由接板端确认。更改设备绑定或新配对会清除授权。</p>
+        <p>仅 boot 和 rootfs 可自动烧录，其他写入须在接板电脑确认。换绑设备或重新配对会撤销授权。</p>
         <div class="row"><button id="readonly" type="button">恢复只读</button><span class="spacer"></span><button class="primary">保存授权</button></div>
       </form>
     </details>
@@ -251,14 +993,39 @@
 <dialog id="login" aria-labelledby="loginTitle">
   <form id="loginForm" class="body" novalidate>
     <div id="loginIntro" class="stack">
-      <h2 data-i="link"><span id="loginTitle">BoardDuet · 远端工作台</span></h2>
-      <p>从接板电脑的“远程连接”获取本次访问码。</p>
+      <h2><img src="/boardduet.svg" width="32" height="32" alt=""><span id="loginTitle">BoardDuet · 远端工作台</span></h2>
+      <p id="loginHint">从接板电脑的“远程连接”获取本次访问码。</p>
     </div>
-    <input id="passcode" type="password" aria-label="访问码" placeholder="输入访问码" autocomplete="off" maxlength="1024" enterkeyhint="done" aria-errormessage="loginError" required>
-    <input id="confirmPassword" type="password" maxlength="1024" autocomplete="new-password" aria-label="确认密码" placeholder="再次输入密码" enterkeyhint="done" aria-errormessage="loginError" hidden>
+    <template id="guestLogin"><input id="passcode" type="password" aria-label="访问码" placeholder="输入访问码" autocomplete="off" maxlength="1024" enterkeyhint="done" aria-errormessage="loginError" required></template>
+    <label id="rememberLabel" class="check" hidden title="仅在可信设备上使用。退出登录后失效。">
+      <input id="rememberDevice" type="checkbox" autocomplete="off">记住此设备
+    </label>
+    <label id="rememberTerm" hidden>免登录时长<select id="rememberMinutes" autocomplete="off"></select></label>
     <p id="loginError" role="alert" class="error" hidden></p>
     <button id="loginSubmit" class="primary" type="submit">进入工作台</button>
+    <div id="githubHelp" class="stack" hidden>
+      <p>没有 GitHub 账号？<a target="_blank" rel="noopener noreferrer" href="https://github.com/signup">注册 GitHub ↗</a>，再回来登录。</p>
+      <div class="row"><strong>网络延迟</strong><span class="spacer"></span><button type="button" id="networkRetry" class="link">重新检测网络</button></div>
+      <div id="networkHint" role="status" aria-live="polite">
+        <div title="github.com"><span>GitHub</span><strong id="githubLatency"></strong></div>
+        <div title="registry-1.docker.io/v2/"><span>Docker Hub 镜像仓库</span><strong id="dockerLatency"></strong></div>
+        <p id="networkAdvice" hidden></p>
+      </div>
+    </div>
   </form>
+</dialog>
+<dialog id="githubFlow" aria-labelledby="githubTitle">
+  <div class="title"><h2 id="githubTitle">使用 GitHub 登录</h2><button class="icon" data-i="x" data-close aria-label="关闭"></button></div>
+  <div class="body stack">
+    <p id="githubHint">在 GitHub 确认身份，无需注册 BoardDuet 账号。</p>
+    <div id="githubSteps" class="stack" hidden>
+      <div class="row"><code id="githubCode"></code><button id="githubCopy" data-i="copy">复制登录码</button></div>
+      <a id="githubAuthorize" href="https://github.com/login/device" target="_blank" rel="noopener noreferrer">复制登录码并打开 GitHub ↗</a>
+      <p>在 GitHub 粘贴登录码，确认授权给 BoardDuet，再回到这里。请勿向他人发送登录码。</p>
+    </div>
+    <p id="githubStatus" role="status"></p>
+  </div>
+  <div class="actions"><button data-close>取消</button><button id="githubRetry" hidden>重新获取登录码</button></div>
 </dialog>
 <dialog id="utilities">
   <div class="title"><h2 id="utilityTitle">设备工具</h2><button class="icon" data-i="x" data-close aria-label="关闭"></button></div>
@@ -283,10 +1050,170 @@
     <button class="primary" id="verifyRun">开始验证</button>
   </form>
 </dialog>
+<dialog id="appCompare" aria-labelledby="compareTitle">
+  <div class="title"><h2 id="compareTitle" data-i="compare">应用信息对比</h2><button class="icon" data-i="x" data-close aria-label="关闭对比"></button></div>
+  <div class="body">
+    <p role="status" id="compareNote"></p>
+    <table aria-label="开发工程和实机应用信息" id="compareTable" hidden>
+      <thead><tr><th scope="col">信息</th><th scope="col">开发工程</th><th scope="col">实机应用</th></tr></thead>
+      <tbody id="compareRows"></tbody>
+    </table>
+  </div>
+  <div class="actions"><button id="compareRefresh" class="link" data-i="refresh">刷新对比</button>
+    <span class="spacer"></span><button id="compareJump" hidden></button><button data-close class="primary">关闭</button></div>
+</dialog>
+<dialog id="appInfoDialog" aria-labelledby="appInfoTitle">
+  <div class="title"><h2 data-i="edit" id="appInfoTitle">编辑应用信息</h2>
+    <button id="appInfoClose" class="icon" data-i="x" aria-label="关闭"></button></div>
+  <form id="appInfoForm" class="body">
+    <p id="appInfoNote">保存在编译机的工程中，不会直接修改实机。</p>
+    <div class="grid">
+      <label>应用版本<input name="version" id="appInfoVersion" required maxlength="32" placeholder="例如 1.0.1-dev" autocomplete="off" spellcheck="false"></label>
+      <label>作者<input name="author" required maxlength="128" autocomplete="off"></label>
+    </div>
+    <div class="row" id="versionHelper"><span id="appVersionHint"></span><button type="button" id="nextVersion" class="link"></button></div>
+    <div class="grid">
+      <label>中文名称<input name="name_zh" required maxlength="128"></label>
+      <label>英文名称<input name="name_en" required maxlength="128" lang="en"></label>
+    </div>
+    <label>中文简介<textarea name="description_zh" rows="2" required maxlength="512"></textarea></label>
+    <label>英文简介<textarea name="description_en" rows="2" required maxlength="512" lang="en"></textarea></label>
+    <p id="appInfoError" role="alert" class="error" hidden></p>
+  </form>
+  <div class="actions"><button id="appInfoCancel">取消</button>
+    <button id="appInfoReload" class="link" hidden>重新读取</button>
+    <button type="submit" form="appInfoForm" id="appInfoSave" class="primary">保存到工程</button></div>
+</dialog>
+<dialog id="appActionDialog" class="setupPrompt" aria-labelledby="appActionTitle">
+  <div class="title"><h2 id="appActionTitle"></h2></div>
+  <div class="body"><p id="appActionText"></p><p id="appActionHint" class="policyNote"></p>
+    <code id="appActionPin" hidden></code></div>
+  <div class="actions"><button data-close autofocus>取消</button><button id="appActionConfirm"></button></div>
+</dialog>
+<dialog id="officialDialog" class="setupPrompt" aria-labelledby="officialTitle">
+  <div class="title"><h2 id="officialTitle">官方应用</h2><button class="icon" data-i="x" data-close aria-label="关闭"></button></div>
+  <div class="body stack">
+    <p id="officialStatus" role="status"></p>
+    <div id="officialItems" class="stack"></div>
+    <details id="officialSignature" hidden><summary>官方签名已核验 · 查看公钥指纹</summary><code></code></details>
+  </div>
+  <div class="actions"><button data-close autofocus id="officialCancel">关闭</button>
+    <button id="officialGo" class="primary" hidden>重新获取</button></div>
+</dialog>
+<dialog id="deviceRemoveDialog" class="setupPrompt" aria-labelledby="deviceRemoveHeading">
+  <div class="title"><h2 id="deviceRemoveHeading">从实机卸载</h2></div>
+  <div class="body">
+    <strong id="deviceRemoveApp"></strong>
+    <p id="deviceRemoveImpact" class="policyNote" data-mode="full" role="status"></p>
+    <p id="deviceRemoveNote">保留工程源码、个人数据和共享运行库。</p>
+  </div>
+  <div class="actions"><button data-close autofocus>取消</button>
+    <button id="deviceRemoveConfirm" class="remove" disabled>确认卸载</button></div>
+</dialog>
+<dialog id="appPicker" aria-label="选择应用">
+  <div class="title"><h2 id="appPickerHeading">选择一个应用</h2><button class="icon" data-i="x" data-close aria-label="关闭列表"></button></div>
+</dialog>
+<dialog id="discardRequest" class="setupPrompt" aria-labelledby="discardTitle">
+  <div class="title"><h2 id="discardTitle">说明还没有复制</h2></div>
+  <div class="body"><p>离开后，刚才输入的内容会丢失，不会保存为草稿。</p></div>
+  <div class="actions"><button class="danger" id="discardConfirm">放弃内容</button><button data-close class="primary" autofocus>继续编辑</button></div>
+</dialog>
+<dialog id="identityDialog" aria-labelledby="identityTitle">
+  <div class="title"><h2 id="identityTitle" data-i="shield">开发者身份</h2><button class="icon" data-i="x" data-close aria-label="关闭"></button></div>
+  <div class="body stack">
+    <section id="identityAccount" class="stack">
+      <strong id="identityOwner"></strong>
+      <p>GitHub 账号只用于标识身份，不保存私钥。换电脑后请从备份恢复，不要重新生成。</p>
+    </section>
+    <section id="identityRemote" class="stack" hidden>
+      <strong>当前工程使用 Linux 编译账户的签名</strong>
+      <p>双机签名留在 Linux 上，不使用接板电脑的密钥。请在开发设置中检查工程，再核对并信任编译账户的公钥。</p>
+      <code id="identityRemoteDigest" hidden></code>
+      <button id="identityCompiler" class="primary">核对编译账户签名</button>
+      <button id="identityManageLocal" class="link">管理本机签名与备份</button>
+    </section>
+    <section id="identityLocal" class="stack" hidden>
+      <strong id="identityState"></strong>
+      <div id="identityDigest" hidden><small>开发公钥指纹 · SHA-256</small><code></code></div>
+      <div class="row">
+        <button id="identityCreate" class="primary" hidden>创建开发签名</button>
+        <button id="identityBackup" hidden>备份私钥</button>
+        <button id="identityRestore">从备份恢复</button>
+      </div>
+      <small>备份文件包含未加密的私钥，请妥善保存，不要上传到仓库或发送给 AI。</small>
+      <section id="identityReview" class="stack" hidden>
+        <strong>待恢复的公钥指纹</strong><code></code>
+        <p>请核对指纹。恢复不会更改键盘信任。如有不同的本机密钥，将先保留原密钥的备份。</p>
+        <div class="row"><button id="identityCancel">取消</button><button id="identityApply" class="primary">确认恢复</button></div>
+      </section>
+    </section>
+    <section id="identityKeyboard" class="stack" hidden>
+      <strong>键盘信任 · 本机开发签名</strong>
+      <p id="identityTrustState"></p>
+      <div class="row"><button id="identityCheck">检查键盘信任</button><button id="identityTrust" class="primary" hidden>让键盘信任此公钥</button></div>
+    </section>
+    <p id="identityMessage" role="status"></p>
+  </div>
+  <div class="actions"><button data-close>关闭</button></div>
+</dialog>
+<dialog id="handoffDialog" aria-labelledby="handoffTitle">
+  <div class="title"><h2 data-i="spark" id="handoffTitle">继续开发</h2><button class="icon" data-i="x" data-leave aria-label="关闭"></button></div>
+  <div class="body">
+    <div id="workspaceFields">
+      <label>你想做什么？<select id="handoffGoal">
+        <option value="revise">继续开发</option><option value="develop">新建应用</option>
+        <option value="authorization">授权入口</option>
+        <optgroup label="只读检查">
+          <option value="failure">排查失败原因</option><option value="connect">检查键盘连接</option><option value="boot">核验启动结果</option>
+        </optgroup>
+      </select></label>
+      <div id="workspaceTarget">
+        <div id="workspaceExisting"><span>当前应用</span><button id="pickApp" aria-haspopup="dialog"><span>选择应用</span><span data-i="chevron"></span></button></div>
+        <label id="workspaceNew" hidden>应用名称（可选）<input id="appNameInput" maxlength="48" placeholder="留空，由 Copilot 命名" autocomplete="off"></label>
+      </div>
+    </div>
+    <p id="workspaceStatus" role="status"></p>
+    <label id="requestLabel"><span id="requestHeading">想实现什么效果？</span>
+      <textarea id="requestText" rows="4" maxlength="3000"></textarea>
+    </label>
+    <div id="appExamples" class="row"><small>试试这些想法</small><button id="useExample"></button><button></button><button></button></div>
+    <p id="handoffGuide">复制说明，粘贴到同一工程的 VS Code 内置 Copilot 并发送。</p>
+    <p class="muted" id="handoffScope"></p>
+    <details id="handoffDetails"><summary>查看或编辑完整说明</summary>
+      <textarea id="handoffText" rows="8" aria-label="给 AI 的说明" spellcheck="false"></textarea>
+    </details>
+  </div>
+  <div class="actions"><p role="status" id="copyStatus"></p><button data-leave>关闭</button><button class="primary" data-i="copy" id="copyHandoff"><span>复制给 Copilot</span></button></div>
+</dialog>
+<dialog id="noticeViewer" aria-labelledby="imageTitle">
+  <div class="title"><h2 id="imageTitle">Agent 提供的图片</h2><button class="icon" data-i="x" data-close aria-label="关闭图片"></button></div>
+  <div id="largeNotice"></div>
+</dialog>
+<dialog id="folderPicker" aria-labelledby="folderTitle">
+  <div class="title"><h2 data-i="folder"><span id="folderTitle">选择固件目录</span></h2><button class="icon" data-i="x" data-close aria-label="关闭目录选择器"></button></div>
+  <div class="body">
+    <div class="row folderBar">
+      <span id="folderOrigin"></span>
+      <button class="link" id="folderHome" data-i="home">主目录</button>
+      <button class="link" id="folderUp" data-i="up">上一级</button>
+    </div>
+    <div class="row folderNav">
+      <select id="folderDrive" aria-label="选择驱动器" hidden></select>
+      <nav id="folderTrail" aria-label="当前目录路径"></nav>
+    </div>
+    <div class="row folderFilter">
+      <input type="search" id="folderFilter" aria-label="筛选当前目录" placeholder="筛选当前目录" autocomplete="off">
+      <label class="check"><input type="checkbox" id="folderHidden">显示隐藏目录</label>
+    </div>
+    <div id="folderList" role="group" aria-label="子文件夹"></div>
+    <p id="folderInfo" role="status"></p>
+  </div>
+  <div class="actions"><button data-close>取消</button><button class="primary" id="chooseFolder">选择此目录</button></div>
+</dialog>
 <dialog id="preview">
-  <div class="title"><h2>确认烧录计划</h2><button class="icon" data-i="x" data-close></button></div>
+  <div class="title"><h2 id="previewTitle">确认烧录计划</h2><button class="icon" data-i="x" data-close></button></div>
   <div id="summary" class="body"></div>
-  <div class="actions"><button data-close>返回</button><button class="danger" id="run">确认并开始烧录</button></div>
+  <div class="actions"><button data-close>返回</button><button id="reject" hidden>拒绝方案</button><button class="danger" id="run">确认并开始烧录</button></div>
 </dialog>
 <div id="toast" role="status" hidden></div>
 </body></html>
