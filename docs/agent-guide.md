@@ -4,6 +4,8 @@
 
 ## 应用开发任务
 
+**开发版本**：新建应用或开始修改已有应用时，先在目标应用的 `base/info.json` 中给当前 `version` 追加一次 `-dev`，例如 `0.1.1 → 0.1.1-dev`。后续迭代保持此版本，不能写成 `-dev-dev`。仅查看、运行、诊断不改号。默认不改公共框架；任务明确涉及并实际修改 pgs_core 时，给 `cmake/pgs-runtime.cmake` 的 `PGS_CORE_VERSION` 同样标记 `-dev`，同步目标应用的 `dependencies.pgs_core.version`，不要改其他应用或覆盖已有运行库。正式发布时再单独确定正式版本。
+
 以说明中的 `apps/<id>/` 为临时工作区。已有应用就地修改；新建时按用途生成中英文名称和唯一英文目录名，用实际目录名替换所有 `APP_ID`。按说明中的 GitHub 用户名填写新应用作者，保留已有应用的作者。再按工程的 `docs/new-app.md` 复制模板。只在 `apps/<id>/docs/` 维护 `GOAL.md`、`TODO.md` 和 `DONE.md`，不在项目根或应用根另建副本。母版是 `apps/icon.png`，目标是 `apps/<id>/base/icon.png`，大小写不可混用。
 
 完全接管时优先完成开发。需要占用屏幕或模拟器时，可直接退出前台游戏、结束旧模拟，继续构建、安装目标应用和测试。不等待用户手动退出，也不逐步询问。仅在关键开发取舍时提问。其他授权仍按实际权限执行，不把模拟成功当作实机验收。
@@ -19,9 +21,11 @@ python3 -I -B "$ENTRY" device status --json
 
 - `hardware` 后面是硬件客户端子命令，例如 `serial tail`、`notify --text '已完成模拟预览'`。不要再传 `--program`、`--board`、`--station` 或 `--session`。先核对实际权限。
 - `device` 后面使用下文 PGS CLI 的设备子命令和业务参数，省略 `TARGET`。入口已绑定站点、键盘、授权及会话。编译和打包仍使用已有工程工具，不需要设备凭据。
-- 网页由接板人选「接入已有工程」，不再手动运行 `web serve`。重连后请从恢复的授权复制新入口；换绑、撤销或到期则须重新申请。丢失回执先查原请求，不能用新授权重发写入。
+- 网页由接板人选「接入已有工程」，不再手动运行 `web serve`。若说明给出了 `$HOME/.cache/boardduet/…/run.py`，这是绑定可信项目和批准记录的短期指针。在原项目目录内重连后沿用该路径，重新核对 `doctor` 和 `device status`，预览用 `--project current`。裸 `/tmp` 入口断线即失效。换绑、撤销或到期须重新申请。丢失回执先查原请求，不能用新授权重发写入。
 
 ### 模拟与开发打包
+
+使用当前账户的默认开发密钥。首次配置由接板人在「开发设置」核对开发签名，新应用无需再申请软件源信任。签名变化或应用超出范围时，说明原因并回到开发设置；不要另生成私钥、修改官方公钥、信任随包附带的公钥或扩大范围。
 
 在直连 SSH 或本机独立开发账户下，先核对 `doctor` 包含 `preview.set`，授权为 `ask` 或 `full`，项目已在当前工作台接入。使用用户复制的当前项目编号，**分阶段**执行，不能一次全部发送。命令中的 APP 是应用 ID，不是路径。只有一个已接入项目时可省略 `--project`。本机独立账户使用 `rkctl-remote --program "$HANDLE" --board="$BOARD" --session=pgs` 替代下例的 `python3 -I -B "$ENTRY" hardware`。
 
@@ -43,7 +47,17 @@ python3 -I -B "$ENTRY" hardware preview ready --project "$PROJECT" --json
 python3 -I -B "$ENTRY" build pomodoro --out ./out-pomodoro-01
 ```
 
-入口调用工程的打包工具，只上报当前应用和编译状态；输出目录须为空或不存在。首次使用会在 Linux 开发账户创建该应用的私有签名，**不自动改变键盘信任**。独立核对公钥指纹后再处理首次信任。暂存、安装、启动、截图、回滚各有独立操作和回执。断线后核对原输出及原请求号，不推断失败或重发。
+入口调用工程的打包工具，只上报当前应用和编译状态；输出目录须为空或不存在。支持 `developer-key` 的项目按 Linux 账户复用开发签名，**打包不改变键盘信任**。优先在初始配置中完成一次公钥核对，不要为每个应用重新生成密钥。暂存、安装、启动、截图、回滚各有独立操作和回执。断线后核对原输出及原请求号，不推断失败或重发。
+
+### 开发版与正式版备份
+
+从工程构建的签名包始终带一次 `-dev`。不要先卸载。开发版安装方案中 `original` 是设备要保护的正式版，连续构建时仍会保留。开发期间收到同 ID 正式包时，先核对 `backup_only=true`、现有备份 `backup_current` 和目标版本。成功回执为 `verified=backed_up`，**不能据此启动或切换应用**，也不要重试安装。
+
+只有用户要求切回正式版时才提交 `restore:<id>`，事先核对设备列表返回的 `restore`、`original` 和预检，再以 `verified=restored` 确认。恢复目标是最近一次保存的正式版，而不是上次开发迭代。没有备份时不要用同名下载或别的发布者代替。
+
+### 工作区编辑和卸载
+
+应用信息、编译安装和从实机卸载均可在左侧工作区完成。编译端 PGS CLI 0.8 提供 `app-info` 与 `device build-stage`，后者只构建和暂存，安装以实机部署回执为准。卸载只用设备列表中对应应用返回的 `uninstall` 选项，先核对应用和版本，不使用 Shell 递归删除。此操作删除安装和回滚副本，不是退出应用。只有 `verified=removed` 表示已核对卸载。
 
 ## 兼容入口
 
@@ -112,7 +126,7 @@ ESCREEN 1.91‘ 已连接到键盘，**不要要求用户单独接屏幕**。在
    "${RK[@]}" serial tail --lines 80 --json
    ```
 
-首次批准后，工作台可以在核对同一编译机、账户和设备后记住批准。`expires=null` 表示程序授权不限时。`program list` 中 `status=saved` 是当前不在线的批准，只能撤销，不能当作入口。重连后重新复制新的 `handle` 或 `run.py`；旧入口和操作请求不恢复。
+首次批准后，工作台可以在核对同一编译机、账户和设备后记住批准。`expires=null` 表示程序授权不限时。`program list` 中 `status=saved` 是当前不在线的批准，只能撤销，不能当作入口。重连后原 `handle` 和 `/tmp` 入口不能再用。只有已确认的直连项目指针可解析到新入口。不恢复旧操作请求。
 
 核对 `result.program.id`、`result.workspace` 和 `result.capabilities`。程序不使用网页选站、配对文件或 `--station`。下面的操作都沿用上面的完整参数：
 
@@ -185,7 +199,7 @@ tools/escreen device deploy "${TARGET[@]}" --pick "$PICK" --request-id "$REQUEST
 tools/escreen device deploy-receipt "${TARGET[@]}" --request-id "$REQUEST_ID" --json
 ```
 
-`full` 下 `deploy` 预检后立即执行，包括降级、非官方可信源或覆盖备份。需要只读预检时使用 `deploy-plan`。`ask` / `deploy` 下 `pending` 只表示交给接板人，只有接板端管理网页可以决定本次操作。只认本次 `result.deployment.state=succeeded`，核对 `plan.version` 和 `verified`（`installed` 或 `running`）。拒绝、失效或未知都不自动重试。响应丢失保留原会话，只查 `deploy-receipt`；授权结束后由接板人按原请求号查任务。文件 `receipt` 和部署 `deploy-receipt` 不通用。
+`full` 下 `deploy` 预检后立即执行，包括降级、非官方可信源或覆盖备份。需要只读预检时使用 `deploy-plan`。`ask` / `deploy` 下 `pending` 只表示交给接板人，只有接板端管理网页可以决定本次操作。只认本次 `result.deployment.state=succeeded`，核对 `plan.version` 和 `verified`：安装或回滚为 `installed`，只更新正式版备份为 `backed_up`，恢复为 `restored`，启动为 `running`，卸载为 `removed`。拒绝、失效或未知都不自动重试。响应丢失保留原会话，只查 `deploy-receipt`；授权结束后由接板人按原请求号查任务。文件 `receipt` 和部署 `deploy-receipt` 不通用。
 
 ### 单次截图
 
