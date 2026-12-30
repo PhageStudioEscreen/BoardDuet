@@ -53,7 +53,19 @@ def collect_files(folder, version):
             shutil.copyfile(dist.locate_file(f), licenses / f"{name}-{f.name}")
 
 
-def smoke_test(executable, version):
+def smoke_routes(role, version, *, published):
+    """Only the two existing public binaries predate GitHub enrollment."""
+    if role.get("setup") is not True or role.get("version") != version:
+        raise RuntimeError("Incorrect first-run state or version")
+    if published and version in ("0.9.0", "0.9.1") and "github" not in role:
+        return ("/", "/boardduet.svg", "/app.css", "/app.js", "/workstation.js",
+                "/vendor/xterm.mjs", "/vendor/addon-fit.mjs", "/vendor/xterm.css")
+    if role.get("github") is not True:
+        raise RuntimeError("Expected GitHub enrollment on a fresh workstation")
+    return WEB_FILES
+
+
+def smoke_test(executable, version, *, published=False):
     """Exercise the frozen HTTP service and its actual bundled resources, without USB."""
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp)
@@ -61,6 +73,7 @@ def smoke_test(executable, version):
         env = dict(os.environ, HOME=tmp, USERPROFILE=tmp, RKCTL_HOME=str(state))
         opener = build_opener(ProxyHandler({}))
         proc = subprocess.Popen([str(executable), "serve", "--port", "0"], cwd=tmp, env=env)
+        client = None
         try:
             for _ in range(600):
                 if (state / "local.json").is_file():
@@ -69,23 +82,22 @@ def smoke_test(executable, version):
                     raise RuntimeError(f"Service exited with {proc.returncode}")
                 time.sleep(.1)
             info = json.loads((state / "local.json").read_text("utf-8"))
+            client = Client(info, True)
             address = f"http://127.0.0.1:{info['port']}"
             with opener.open(address + "/role", timeout=8) as response:
                 role = json.load(response)
-            if not role["setup"] or not role["github"] or role["version"] != version:
-                raise RuntimeError(f"Incorrect first-run state: {role}")
-            for path in WEB_FILES:
+            for path in smoke_routes(role, version, published=published):
                 with opener.open(address + path, timeout=8) as response:
                     if not response.read():
                         raise RuntimeError(f"Empty resource: {path}")
-            # Keep the smoke offline. The packaged app must not accept local signup.
-            password = secrets.token_urlsafe(20)
-            body = json.dumps({"v": 1, "setup": True, "password": password, "confirm": password}).encode()
-            request = Request(address + "/unlock", body, {"Origin": address, "Content-Type": "application/json"})
-            with opener.open(request, timeout=15) as response:
-                if json.load(response).get("code") != "GITHUB_REQUIRED":
-                    raise RuntimeError("Expected GitHub enrollment on a fresh workstation")
-            client = Client(info, True)
+            if role.get("github"):
+                # Keep the smoke offline. The packaged app must not accept local signup.
+                password = secrets.token_urlsafe(20)
+                body = json.dumps({"v": 1, "setup": True, "password": password, "confirm": password}).encode()
+                request = Request(address + "/unlock", body, {"Origin": address, "Content-Type": "application/json"})
+                with opener.open(request, timeout=15) as response:
+                    if json.load(response).get("code") != "GITHUB_REQUIRED":
+                        raise RuntimeError("Expected GitHub enrollment on a fresh workstation")
             status = client.call("doctor")["result"]
             for mode, flag in (("adb", "version"), ("fastboot", "--version"), ("rockusb", "-v")):
                 tool = Path(status["tool_paths"][mode])
@@ -98,9 +110,17 @@ def smoke_test(executable, version):
                 if sys.platform == "darwin" and mode == "rockusb" and b"v2.44" not in query.stdout:
                     raise RuntimeError("Expected macOS upgrade_tool v2.44")
             client.call("service.stop")
+            client = None
             if proc.wait(20):
                 raise RuntimeError("Service failed to stop")
         finally:
+            # A one-file launcher can have a child holding state open on Windows.
+            if client is not None and proc.poll() is None:
+                try:
+                    client.call("service.stop")
+                    proc.wait(20)
+                except Exception:
+                    pass
             if proc.poll() is None:
                 proc.terminate()
                 proc.wait(15)

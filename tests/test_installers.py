@@ -103,3 +103,29 @@ esac""")
         self.assertNotEqual(self.install("--server").returncode, 0)
         self.assertEqual(unit.read_text(), "custom")
         self.assertFalse(self.calls.exists())
+
+
+class PublishedInstallerSmoke(unittest.TestCase):
+    def test_only_existing_public_versions_use_their_original_resource_contract(self):
+        from scripts.build_native import smoke_routes
+        from boardduet.web_assets import WEB_FILES
+
+        for version in ("0.9.0", "0.9.1"):
+            role = dict(setup=True, version=version)
+            routes = smoke_routes(role, version, published=True)
+            self.assertIn("/vendor/xterm.mjs", routes)
+            self.assertNotIn("/development.js", routes)
+            with self.assertRaises(RuntimeError):
+                smoke_routes(role, version, published=False)
+            for published in (True, False):
+                self.assertIs(smoke_routes(dict(role, github=True), version, published=published), WEB_FILES)
+
+    def test_wrong_version_incomplete_setup_and_missing_login_are_rejected(self):
+        from scripts.build_native import smoke_routes
+
+        for role, version in [(dict(setup=True, version="0.9.0"), "0.9.1"),
+                              (dict(setup=False, version="0.9.1"), "0.9.1"),
+                              (dict(setup=True, version="0.9.2"), "0.9.2"),
+                              (dict(setup=True, version="0.9.1", github=False), "0.9.1")]:
+            with self.subTest(role=role), self.assertRaises(RuntimeError):
+                smoke_routes(role, version, published=True)
