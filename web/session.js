@@ -49,6 +49,8 @@ const webSession=(()=>{
         setupRequired?"首次登录会将这台工作台绑定到你的 GitHub 账号。新应用默认使用你的用户名作为作者。":
         "请使用这台工作台已绑定的 GitHub 账号。";
     }
+    $("githubHelp").hidden=guest||localOnly;
+    if(!guest&&!localOnly)checkNetwork();
     loginBusy(false);
     loginFeedback(message);
     if(!$("login").open){
@@ -57,10 +59,10 @@ const webSession=(()=>{
     }
     (guest?passcode:$("loginSubmit")).focus();
   }
-  async function authenticate(params){
+  async function authenticate(params,signal){
     const headers={"Content-Type":"application/json","X-RK-UI":"1"};
     if((params.resume||params.logout)&&code)headers.Authorization="Bearer "+code;
-    const response=await fetch("/unlock",{method:"POST",headers,body:JSON.stringify({v:1,...params})});
+    const response=await fetch("/unlock",{method:"POST",headers,signal,body:JSON.stringify({v:1,...params})});
     const result=await response.json();
     if(!result.ok)throw Object.assign(new Error(result.error||"登录失败"),{code:result.code});
     if(params.remember&&typeof result.result==="string"){
@@ -72,6 +74,45 @@ const webSession=(()=>{
     }
     return result.result;
   }
+  async function checkNetwork(){
+    const retry=$("networkRetry"), advice=$("networkAdvice");
+    if(retry.disabled)return;
+    const started=performance.now();
+    retry.disabled=true;advice.hidden=true;
+    const targets={github:$("githubLatency"),docker:$("dockerLatency")};
+    const reasons={dns:"DNS 解析失败",timeout:"连接超时",certificate:"证书校验失败",tls:"加密连接失败",
+      closed:"连接已关闭",offline:"无法连接",limit:"请求受限",denied:"访问被拒绝",http:"响应异常"};
+    for(const node of Object.values(targets)){
+      delete node.dataset.speed;
+      node.textContent="检测中…";
+    }
+    const controller=new AbortController();
+    const timer=setTimeout(()=>controller.abort(),5500);
+    try{
+      const results=await authenticate({github:"network"},controller.signal);
+      for(const [key,node] of Object.entries(targets)){
+        const {status,ms}=results[key]||{};
+        const ok=status==="ok"&&Number.isFinite(ms)&&ms>0;
+        node.dataset.speed=!ok?"error":ms<250?"fast":ms<400?"good":"slow";
+        node.textContent=ok?ms+" ms":reasons[status]||"未能检测";
+        if(!ok){
+          advice.textContent="请检查工作台电脑的网络或代理设置。仍可尝试登录。";
+          advice.hidden=false;
+        }
+      }
+    }catch{
+      for(const node of Object.values(targets)){
+        node.dataset.speed="error";
+        node.textContent=controller.signal.aborted?"检测超时":"未能检测";
+      }
+      advice.textContent="请检查工作台连接，仍可尝试登录。";advice.hidden=false;
+    }finally{
+      clearTimeout(timer);
+      // Do not offer an immediate retry that would only replay the cached measurement.
+      setTimeout(()=>{retry.disabled=false;},Math.max(0,2000-(performance.now()-started)));
+    }
+  }
+  $("networkRetry").onclick=checkNetwork;
   function expired(message){
     if(stopped||$("login").open)return;
     if(device){
@@ -123,7 +164,7 @@ const webSession=(()=>{
   }
 
   const flow=$("githubFlow"), status=$("githubStatus"), githubCode=$("githubCode");
-  let attempt=0, pollTimer=0;
+  let attempt=0, pollTimer=0, localManager=false;
   function beginGithub(choice){
     const id=++attempt;
     loginFeedback();loginBusy(true);
@@ -214,6 +255,7 @@ const webSession=(()=>{
   async function boot(){
     const role=await (await fetch("/role")).json();
     guest=role.remote;instanceId=role.instance;
+    localManager=role.private&&role.local;
     if(guest)$("loginIntro").after(passcode);
     localOnly=!guest&&role.setup&&role.local===false;
     $("appVersion").textContent="v"+role.version;
@@ -247,7 +289,11 @@ const webSession=(()=>{
     }
     if(!lost&&!$("login").open)await init();
     if($("login").open)return;
+    // Resolve first-use setup before revealing or focusing the workbench.
+    if(localManager&&!station)await developmentGuide.init();
+    if(stopped||$("login").open)return;
     document.body.classList.remove("locked");
+    if(localManager&&!station)renderState();
     if(document.activeElement===document.body)focusTerminal();
     if(!guest&&!station){
       if(sessionStorage.getItem("bd-open-programs")){

@@ -406,6 +406,16 @@ input[type=file]{padding:5px;font-size:12px}
 #flowResult div{display:flex;align-items:baseline;gap:9px;flex-wrap:wrap}
 #flowResult div:before{content:"✓";font-weight:bold}
 #flowResult strong{margin-left:auto;color:#1f5048}
+.developerCard{font-size:13px;overflow-wrap:anywhere;min-width:0;line-height:1.55}
+.developerCard>strong{color:#096d61}
+.developerCard.warn>strong{color:#95460f}
+.developerCard code{font-size:12px;user-select:all;white-space:normal;word-break:break-all}
+.developerCard details{min-width:0}
+.developerCard summary{cursor:pointer;font-weight:600}
+.developerApps{display:flex;flex-wrap:wrap;gap:4px 16px;max-height:148px;overflow:auto;margin-top:5px}
+.developerApps label{display:flex;align-items:center;gap:6px;min-height:26px}
+.developerApps input{margin:0}
+.developerCard .row{gap:8px}
 #guideSite{font-size:12px;color:#546c76;justify-content:space-between}
 #guideHost{min-width:0}
 #guideSwitch{flex:none}
@@ -683,3 +693,14 @@ input[type=file]{padding:5px;font-size:12px}
  .hasAssist .dark .icon{width:21px;padding:0}
  .assistFoot p,.agentBar p{font-size:11px}
 }
+#githubHelp{font-size:13px;color:#526a7b;line-height:1.6}
+#githubHelp .row{border-top:1px solid #dbe7e7;padding-top:8px}
+#githubHelp #networkRetry{font-size:13px;height:auto}
+#networkHint{display:grid;gap:6px}
+#networkHint>div{display:flex;justify-content:space-between;gap:8px}
+#networkHint strong{display:inline-flex;align-items:center;gap:6px;color:var(--dim);font-variant-numeric:tabular-nums;text-align:right}
+#networkHint strong::before{content:"";width:8px;height:8px;flex:none;border-radius:50%;background:currentColor}
+#networkHint [data-speed=fast]{color:var(--green)}
+#networkHint [data-speed=good]{color:#1565c0}
+#networkHint [data-speed=slow],#networkAdvice{color:#ad5600}
+#networkHint [data-speed=error]{color:#b43627}

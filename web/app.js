@@ -43,6 +43,9 @@ const paths = {
  shield:"M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5zM12 7v5m0 4v.1",
  spark:"m10 3 2.4 6.6L19 12l-6.6 2.4L10 21l-2.4-6.6L1 12l6.6-2.4zM19 2v6m-3-3h6",
  edit:"m14 5 5 5M4 20l5-1L21 7a2 2 0 0 0 0-3l-1-1a2 2 0 0 0-3 0L5 15z",
+ compare:"M4 4h16v16H4zM12 4v16M7 9h2m6 0h2M7 13h2m6 0h2",
+ trash:"M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7",
+ restore:"M3 11a9 9 0 1 1 2 7M3 4v7h7M12 7v5l3 2",
  search:"M18 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0zm-2 6 5 5",
  message:"M21 14a4 4 0 0 1-4 4H9l-6 4V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3zM7 9h10M7 13h6",
  copy:"M8 8h12v13H8zM4 16H3V3h12v1",
@@ -150,7 +153,8 @@ async function api(action, params={}) {
   if(sentCode)headers.Authorization="Bearer "+sentCode;
   // Device selection must never forward SSH credentials or private inbox requests.
   const local=/^(station|link|sftp|notices|program|pgs)\./.test(action);
-  const response=await fetch("/v1",{method:"POST",headers,keepalive:action==="adb.console.close"||action==="flash.discard",
+  const response=await fetch("/v1",{method:"POST",headers,keepalive:action==="adb.console.close"||action==="flash.discard"||
+      action==="ui.development"&&params.op==="progress",
     body:JSON.stringify({v:1,station:local?"":station,action,params:{board:local?state.home_board||directory?.local||cfg.board:cfg.board,...params},session})});
   if(action==="notices.image"&&["image/png","image/jpeg"].includes(response.headers.get("Content-Type")))return response.blob();
   if((action==="ui.usb"||action==="program.client")&&response.headers.get("Content-Type")==="application/octet-stream")return response.blob();
@@ -189,6 +193,7 @@ function renderState() {
   renderConnection();
   if(!guest)programAccess.render();
   if(!guest)compilerPanel.render();
+  if(!guest)developerIdentity.refresh();
   if(!guest)appWorkspace.sync();
   firmwarePanel.render();
   if(!guest)loaderSetup.refresh();
@@ -279,11 +284,12 @@ async function poll() {
     if(station)owner=state.operator;
     $("online").className="status on";$("online").textContent=guest||station?"远端在线":"本机在线";
     renderState();
+    if(!guest)appActions.review();
   } catch(e) {
     if(stopped)return;
     if(station&&e.code==="STATION_OFFLINE")showOffline();
     $("online").className="status";$("online").textContent="服务已断开";renderIdentity(false);
-    if(!guest){compilerPanel.offline?.();homeView.offline();}
+    if(!guest){deviceApps.offline();compilerPanel.offline?.();homeView.offline();}
     if(!(e instanceof TypeError)||e.message!=="Failed to fetch")console.warn(e.message);
   }
 }

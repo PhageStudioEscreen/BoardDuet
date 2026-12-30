@@ -19,7 +19,11 @@ boardduet/__init__.py boardduet/__main__.py boardduet/backend.py boardduet/core.
 boardduet/events.py boardduet/serial_port.py boardduet/storage.py boardduet/server.py boardduet/loader.py
 boardduet/programs.py boardduet/program_memory.py boardduet/program_bridge.py boardduet/pgs.py boardduet/adb_files.py boardduet/transfers.py
 boardduet/screen.py boardduet/drm_reader.py boardduet/deployment.py boardduet/access.py
-boardduet/direct.py boardduet/ssh_session.py boardduet/github_login.py
+boardduet/dev_tools.py boardduet/dev_container.py boardduet/dev_volume.py boardduet/dev_sources.py boardduet/dev_download.py boardduet/dev_tasks.py boardduet/contribute.py
+environment/Dockerfile environment/sources.json
+environment/.dockerignore environment/firmware/compose.yaml
+boardduet/windows_host.py boardduet/connectivity.py boardduet/development.py boardduet/dev_host.py boardduet/editor.py boardduet/ssh_identity.py
+boardduet/direct.py boardduet/ssh_session.py boardduet/github_login.py boardduet/signing.py boardduet/developer_identity.py boardduet/identity_files.py boardduet/workspace.py boardduet/device_apps.py boardduet/official_apps.py
 boardduet/mirror.py boardduet/mirror_device.py boardduet/simulator.py boardduet/sim_session.py
 boardduet/agent_link.py boardduet/pairing.py boardduet/stations.py boardduet/web_assets.py boardduet/web_auth.py
 boardduet/updates.py boardduet/updater.py boardduet/adb_console.py boardduet/firmware.py boardduet/notices.py VERSION

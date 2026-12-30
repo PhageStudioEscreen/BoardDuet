@@ -1,4 +1,5 @@
 "use strict";
+import {developerPanel} from "./developer.js";
 
 // This selection belongs only to the PGS panel, never to terminal input, firmware
 // or the private inbox. Keep IDs in this tab's memory and drop stale results.
@@ -46,6 +47,7 @@ export default (()=>{
   let catalog=[], current="", wanted={}, revision=0, reading=false, checking=false;
   let last=null, failure="", next=0, view=null;
   let attaching=false, autoCheck=null, selectedApproval=null, verified="";
+  const signing=developerPanel(render);
   // Store only the identity of a route explicitly checked by this tab.
   // A refresh must obtain a new result, not trust a cached online flag.
   const checkedKey="bd-checked-route";
@@ -80,6 +82,7 @@ export default (()=>{
     return chosen;
   }
   function discard(){
+    signing.clear();
     deploymentPanel?.clear();
     last=null;verified="";checkAfter=0;revision++;
     $("projectFolder").value="";
@@ -127,16 +130,26 @@ export default (()=>{
       return {...t,short,label};
     }),!source?"先选择编译端":connected?"本机键盘 · 未开放":"暂无接板电脑","原接板端已失效");
     const grants=board?.grants.filter(g=>g.board===board.board&&g.target===board.id)||[];
+    if(!wanted[grant.id]&&!selectedApproval){
+      const saved=grants.filter(g=>g.direct&&g.status==="active"&&g.projects.some(p=>p.remembered));
+      if(saved.length===1)wanted[grant.id]=saved[0].id;
+    }
     const account=choices(grant,grants.map(g=>{
       const short=g.user+" · "+(g.status==="pending"?"待批准":g.status==="active"?scopes[g.scope]:"需升级");
       return {...g,short,label:short+" · "+g.id.slice(-8)};
     }),
       "尚未授权","原授权已结束");
     if(account)selectedApproval=connected?account.approval_id:null;
+    const remembered=account?.direct&&account.projects.find(p=>p.remembered);
+    if(remembered&&!account.projects.some(p=>p.id===wanted[project.id]))wanted[project.id]=remembered.id;
     const runner=choices(project,(account?.projects||[]).map(p=>({...p,label:p.name})),
       "项目未接入","原项目已退出");
     const id=JSON.stringify([key,board?.id,board?.board,account?.id,account?.status,account?.scope,runner?.id]);
     if(view&&id!==view.id)discard();
+    if(runner?.remembered&&account.direct&&account.status==="active"&&watched!==id){
+      watched=id;
+      checkAfter=0;
+    }
     return {source,connected,connection,mode,available,board,account,runner,id};
   }
   async function refresh(){
@@ -150,7 +163,12 @@ export default (()=>{
       failure="";
       if(autoCheck&&!catalog.some(t=>t.grants.some(g=>g.id===autoCheck.grant&&g.projects.some(p=>p.id===autoCheck.id))))autoCheck=null;
     }catch(err){
-      if(key===current&&version===revision){catalog=[];last=null;failure=err.code||"OFFLINE";}
+      if(key===current&&version===revision){
+        failure=err.code||"OFFLINE";
+        // A single lost HTTP response is not a revocation. Keep the selection
+        // but don't offer writes until we have a fresh list.
+        if(["SOURCE_CHANGED","GRANT_EXPIRED","TARGET_CHANGED","DENIED"].includes(failure))catalog=[];
+      }
     }finally{
       reading=false;next=version===revision?Date.now()+(dialog.open||$("guide").open?1600:4500):0;
       render();
@@ -171,6 +189,9 @@ export default (()=>{
         "为独立 Linux 账户选择授权模式。完全接管无需反复确认；每次询问会在操作前等你决定。"];
     if(account.status==="pending")return ["等待接板人批准",errors.PENDING_APPROVAL];
     if(account.status!=="active")return ["授权版本不兼容",errors.UPGRADE_REQUIRED];
+    if(!runner&&account.recovering)return ["正在恢复项目","已记住设备授权和目录，正在重新接入项目。"];
+    if(!runner&&account.restore_error)return ["项目未恢复",account.restore_error==="PROJECT_CHANGED"?
+      "原目录已被替换，请重新确认要信任的项目。":"无法打开原项目，请检查目录或重新选择。"];
     if(!runner)return [wanted[project.id]?"原项目已退出":account.projects.length?"请选择项目":"项目尚未接入",
       account.projects.length?"请核对项目名称，重新选择后再检查。":account.direct?
         "选择 VS Code 中打开的工程，或复制接入命令给 Copilot。":
@@ -225,15 +246,18 @@ export default (()=>{
     $("pgsCli").textContent=last?.version?"v"+last.version:last?.code==="CLI_MISSING"?"未找到":last?.code==="CLI_INCOMPATIBLE"?"版本不兼容":"未检查";
     $("pgsSdk").textContent=sdkStates[last?.sdk]||"未检查";
     $("pgsDevice").textContent=good?(platforms[last.system]||last.system)+" · ADB 在线":last?.code==="ADB_OFFLINE"?"离线":"未确认";
-    deploymentPanel?.update(view,last,checking);
-    $("pgsCheck").disabled=checking||deploymentPanel?.busy||!runner||account.status!=="active";
+    deploymentPanel?.update(view,failure?null:last,checking||signing.busy());
+    $("pgsCheck").disabled=checking||signing.busy()||deploymentPanel?.busy||!runner||account.status!=="active";
     $("pgsCheck").textContent=checking?"正在检查…":"检查设备状态";
     $("pgsConnect").textContent=connected?"管理 SSH 连接":"连接编译机";
     $("pgsAuthorize").hidden=!source;
     $("pgsAuthorize").textContent=station?"切回本机管理授权":board&&!board.grants.length?"申请程序授权":"管理程序授权";
     $("pgsCopy").hidden=account?.status!=="active";
     $("pgsCopy").textContent=copilot.setupLabel(account,view);
-    $("directProject").hidden=!(account?.direct&&account.status==="active")||!!runner;
+    $("directProject").hidden=!(account?.direct&&account.status==="active")||!!runner||account.recovering;
+    $("forgetProject").hidden=!account?.direct||!(runner?.remembered||account.restore_error);
+    $("forgetProject").disabled=checking||attaching||signing.busy()||!!deploymentPanel?.busy;
+    $("checkoutHint").textContent=account?.restore_error?hint:"只选择可信项目。下次连接同一账户和键盘时，将自动接入并重新检查。";
     if(autoCheck&&(!autoCheck.valid()||account?.id!==autoCheck.grant||failure))autoCheck=null;
     $("attachProject").disabled=attaching||!!autoCheck||!$("projectFolder").value.trim();
     $("attachProject").textContent=attaching||autoCheck?"正在接入…":"接入并检查";
@@ -242,9 +266,9 @@ export default (()=>{
       autoCheck=null;
       if(pending.valid())checkProject();
     }
-    if(watched===view.id&&runner&&account.status==="active"&&!checking&&!attaching&&!failure&&
+    if(watched===view.id&&runner&&account.status==="active"&&!checking&&!attaching&&!failure&&!signing.busy()&&!appActions.busy&&
        !state.active&&!state.loader?.busy&&!deploymentPanel?.busy&&!document.hidden&&
-       $("online").classList.contains("on")&&(dialog.open||homeView.active||$("healthDialog").open)&&
+       $("online").classList.contains("on")&&(dialog.open||homeView.active||$("healthDialog").open||$("guide").open)&&
        Date.now()>=checkAfter&&(!last||Date.now()-last.time>=(good?60000:12000))){
       checkProject(true);
     }
@@ -274,11 +298,10 @@ export default (()=>{
   function openDirect(item){
     selectGrant(item);open();
   }
-  // A verified reconnect gets fresh project handles. Reuse the user's
-  // directory as a hint, never the old check, worker or execution authority.
+  // A pre-upgrade tab may have a directory hint, never authority to run it.
   function lastFolder(account=view?.account){
     if(!account?.direct||account.status!=="active"||!account.approval_id)return "";
-    return sessionStorage.getItem("bd-checkout:"+account.approval_id)||"";
+    return window.developmentGuide?.folder()||sessionStorage.getItem("bd-checkout:"+account.approval_id)||"";
   }
   dialog.addEventListener("close",()=>{if(autoCheck&&!autoCheck.valid())autoCheck=null;});
   $("projectFolder").oninput=()=>{$("attachProject").disabled=attaching||!$("projectFolder").value.trim();};
@@ -292,7 +315,7 @@ export default (()=>{
     try{
       const result=await api("pgs.attach",{compiler:source.id,connection,board:board.board,target:board.id,grant:account.id,folder});
       if(version!==revision||!valid())return;
-      if(account.approval_id)sessionStorage.setItem("bd-checkout:"+account.approval_id,folder);
+      if(account.approval_id)sessionStorage.removeItem("bd-checkout:"+account.approval_id);
       wanted[project.id]=result.project;
       autoCheck={id:result.project,grant:account.id,valid};
       next=0;
@@ -303,6 +326,16 @@ export default (()=>{
     const folder=$("projectFolder").value.trim();
     if(!view.account?.direct||!folder||!confirm("将在 "+directory.saved.host+" 的 "+view.account.user+" 账户下运行此工程的 PGS CLI，确认信任？\n"+folder))return;
     await attach(folder,()=>dialog.open);
+  });
+  action("forgetProject",async()=>{
+    const {board,account,connection,runner,id}=view;
+    if(!account?.direct||!confirm("忘记此项目并停止自动接入？不会删除文件，也不会撤销设备授权或开发签名。"))return;
+    await api("pgs.forget",{compiler:"connected",connection,board:board.board,target:board.id,
+      grant:account.id,project:runner?.remembered?runner.id:""});
+    sessionStorage.removeItem("bd-checkout:"+account.approval_id);
+    if(view.id!==id)return;
+    watched="";sessionStorage.removeItem(checkedKey);
+    delete wanted[project.id];catalog=[];discard();next=0;render();
   });
   $("pgsAuthorize").onclick=()=>{dialog.close();programAccess.open(view);};
   $("pgsConnect").onclick=()=>{dialog.close();$("remote").click();};
@@ -332,6 +365,8 @@ export default (()=>{
         last={...reply,time:Date.now()};
         verified=reply.code==="OK"&&reply.sdk==="OK"?id:"";
         watched=id;sessionStorage.setItem(checkedKey,id);
+        if(reply.code==="OK")signing.inspect(view,reply,!background);
+        else signing.clear();
       }
     }catch(err){
       if(view.id===id&&revision===version&&(!background||!["CHECK_BUSY","DEVICE_BUSY"].includes(err.code))){
@@ -368,7 +403,16 @@ export default (()=>{
   }
   return {render,summary,offline,openDirect,next:()=>view&&recommendation(),selected:()=>view?.account?.id,
     setup:()=>({view,last,reading,checking,attaching:attaching||!!autoCheck,verified:!!verified&&verified===view?.id,
+      signing:signing.status(),signed:signing.ready(),
       error:failure&&(errors[failure]||"无法读取工程列表。"),hint:view?describe()[1]:""}),
+    signingAccess:signing.access,allowApp:signing.allowApp,
+    signerSummary:()=>signing.summary(view),
+    async reviewSigner(){
+      open();
+      if(!view?.runner||view.account?.status!=="active")return;
+      await checkProject();
+      if(dialog.open&&!$("pgsSigning").hidden)$("pgsSigning").scrollIntoView({block:"center"});
+    },
     selectGrant(item){selectGrant(item);render();},
     selectProject(id){project.value=id;change(project);},
     setupText,lastFolder,attach,checkProject,refresh};

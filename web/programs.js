@@ -54,7 +54,7 @@ export default (()=>{
     $("programChannel").hidden=!link;
     if(!link)return;
     const enabled=link.mode==="program", shared=link.mode==="shared", old=link.mode==="unsupported";
-    const hint=link.direct?"编译账户："+link.user+"。重新连接后，请复制新的接入命令。":
+    const hint=link.direct?"编译账户："+link.user+"。同一账户重连会恢复有效授权和可信项目。":
       old?"对方未提供程序通道，请检查连接或选择独立配对。":
       shared?"已开启高权限工作台共享。程序仍需单独申请；程序授权不会限制已有的工作台权限。":
       enabled?"通道已开启。已记住的账户可以继续使用，新的申请仍需你批准。":
@@ -300,7 +300,7 @@ export default (()=>{
       const row=rows.find(g=>g.id===reviewing.id);
       if(!row||row.status!=="pending"||!grantInTime(row)||station||changing)finishReview(row?.status==="active"?"active":"ended");
     }
-    if(!reviewing&&!station&&!guest&&!document.hidden&&!document.querySelector("dialog[open]:not(#programDialog)")&&!$("programSubmit").disabled){
+    if(!reviewing&&!station&&!guest&&!document.hidden&&!document.body.classList.contains("locked")&&!document.querySelector("dialog[open]:not(#programDialog)")&&!$("programSubmit").disabled){
       const incoming=rows.find(g=>g.status==="pending"&&!presented.has(g.id)&&grantInTime(g));
       if(incoming)review(incoming);
     }

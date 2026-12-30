@@ -61,7 +61,7 @@ const homeView=(()=>{
     $("query").focus({preventScroll:true});
   };
   for(const choice of $("homeGoals").querySelectorAll("[data-goal]")){
-    choice.onclick=()=>diagnostics.handoff(choice.dataset.goal);
+    choice.onclick=choice.dataset.goal==="authorization"?diagnostics.copyAuthorization:()=>diagnostics.handoff(choice.dataset.goal);
   }
   $("changeSite").onclick=$("manageShare").onclick=()=>$("remote").click();
   $("localReviews").onclick=()=>chooseStation("");
@@ -111,13 +111,26 @@ const homeView=(()=>{
     if(station)return null;
     const grant=state.programs.find(g=>g.id===compilerPanel.selected?.()&&g.status==="active"&&grantInTime(g));
     if(!grant)return null;
-    const job=grant.deployment, build=grant.build, file=grant.file;
+    const job=grant.deployment, build=grant.build, file=grant.file, work=grant.workspace_task;
+    const last=state.app_receipts?.[0];
+    if(last?.action==="restore"&&last.started>Math.max(job?.started||0,build?.started||0,file?.started||0,work?.started||0))return null;
     const show=(title,hint,index,failed=false,label="核对任务",action=()=>programAccess.open())=>{
       const newest=Math.max(job?.started||0,file?.started||0,build?.started||0);
       const name=job?.started===newest?job.plan.name+" "+job.plan.version:build?.started===newest?build.app:"";
       return {title,hint,index,failed,label,action,name};
     };
+    if(work&&work.request_id!==job?.request_id&&work.started>Math.max(job?.started||0,build?.started||0)
+       &&(file?.request_id==="stage-"+work.request_id||work.started>(file?.started||0))){
+      const name=appWorkspace.displayName(work.app)+" v"+work.version;
+      if(work.state==="failed")return {...show("编译安装未完成",deploymentPanel?.errors[work.code]||"请在任务记录中核对原因。",2,true),name};
+      if(work.state==="submitting")return {...show("正在核对安装方案","应用包已准备好，正在核对实机版本和签名。",2),name};
+      if(work.state==="building"&&file?.request_id!=="stage-"+work.request_id)
+        return {...show("正在编译并签名","编译完成后将自动发送到实机。",0),name};
+      if(work.state==="building"&&file?.state==="succeeded")
+        return {...show("已发送到实机","正在核对应用包，随后自动提交安装。",1),name};
+    }
     if(job?.state==="unknown")return show("应用操作结果待核对","请用原请求号核对，不要重复提交。",2,true);
+    if(job?.state==="writing"&&job.plan.backup_only)return show("正在更新正式版备份","实机仍使用 v"+job.plan.current+"，不会切换应用。",2);
     if(job?.state==="writing")return show("正在执行应用操作","请保持键盘连接，等待设备回执。",2);
     if(build&&build.started>Math.max(job?.started||0,file?.started||0)){
       if(build.state==="failed")return show("编译没有完成","请让 Copilot 查看编译错误。没有因此修改键盘。",0,true,"准备排查说明",()=>diagnostics.handoff("failure"));
@@ -131,6 +144,9 @@ const homeView=(()=>{
       return show("请核对传输结果","请先查原任务，确认是否完整收到应用包。",1,true);
     }
     if(!job)return null;
+    if(job.state==="succeeded"&&job.verified==="backed_up")return show("正式版备份已更新","实机仍使用 v"+job.plan.current+"。需要切换时，点「恢复正式版」。",3,false,"查看记录",()=>$("allTasks").click());
+    if(job.state==="succeeded"&&job.verified==="restored")return show("正式版已恢复","工程源码和个人数据未回退。",3,false,"查看记录",()=>$("allTasks").click());
+    if(job.state==="succeeded"&&job.verified==="removed")return show("已从实机卸载","工程源码和用户数据已保留。",3,false,"查看记录",()=>$("allTasks").click());
     if(job.state==="succeeded"&&job.verified==="running")return show("已收到启动回执","请看键盘的实际画面，试试按键和操作。应用启动不代表效果一定正确。",3,false,"反馈实际效果",()=>diagnostics.handoff("revise"));
     if(job.state==="succeeded")return show("已核对安装版本","还没有验证启动。在应用工作区点「在实机上启动」，再对照预期效果。",3,false,"查看应用",()=>$("pgsOpen").click());
     return show("应用操作未完成","查看这次的回执和处理建议。不要直接刷整机。",2,true);
@@ -142,12 +158,12 @@ const homeView=(()=>{
     const signature=JSON.stringify(rows);
     if(history.dataset.items!==signature){
       history.dataset.items=signature;
-      const verb={install:"安装",rollback:"回滚",launch:"启动"};
+      const verb={install:"安装",backup:"更新正式版备份",rollback:"回滚",restore:"恢复正式版",launch:"启动",uninstall:"卸载"};
       const result={unknown:"结果未知，请查原请求",failed:"未完成",pending:"待确认",rejected:"已拒绝",
         expired:"已过期",invalidated:"已失效",writing:"正在操作"};
       history.replaceChildren(...rows.map(job=>{
         const card=el("p");
-        const label=job.state==="succeeded"?(job.verified==="running"?"已核对启动":"已核对版本"):result[job.state]||"待核对";
+        const label=job.state==="succeeded"?(job.verified==="backed_up"?"已备份，未切换":job.verified==="restored"?"已核对正式版":job.verified==="removed"?"已核对卸载":job.verified==="running"?"已核对启动":"已核对版本"):result[job.state]||"待核对";
         card.append(el("strong",verb[job.action]+" · "+job.app+" "+job.version+" · "+label),
           el("small",new Date(job.started*1000).toLocaleString()+" · 请求号 "+job.request_id));
         return card;
@@ -242,6 +258,7 @@ const homeView=(()=>{
     task("idle",diagnostics.jobLabels[recent.state]||"任务状态待核实","请到任务记录核实执行情况。","查看任务");
   }
   function offline(){
+    diagnostics.refreshAuthorization();
     window.simulator?.close();
     window.screenMirror?.stop();
     if(!active||lost)return;
@@ -256,6 +273,7 @@ const homeView=(()=>{
     task("warn","任务状态待核实","请等待工作台恢复连接。");
   }
   function render(check){
+    diagnostics.refreshAuthorization();
     if(!active)return;
     if(!$("online").classList.contains("on"))return offline();
     window.simulator?.update(check);

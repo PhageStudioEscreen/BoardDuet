@@ -557,6 +557,7 @@ async function refreshStations(){
     if(rev!==listRevision||stopped||changing)return;
     directory=result;
     renderStations();
+    window.developmentGuide?.changed();
     if(pendingSwitch&&result.phase==="online"){
       pendingSwitch=false;
       const incoming=result.devices.find(d=>d.id.startsWith("server-"));

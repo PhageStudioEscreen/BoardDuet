@@ -218,6 +218,7 @@
 #homeGoals h2{font-size:16px;line-height:1.4}
 #homeGoals p{margin-top:5px;color:#607580}
 .goalChoices,.shortcuts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:17px}
+.goalChoices{grid-template-columns:repeat(4,minmax(0,1fr))}
 .goalChoices button{height:auto;flex-direction:column;align-items:flex-start;gap:3px;padding:16px;white-space:normal;text-align:left;border-radius:12px;background:#f9fbfc}
 .goalChoices b{margin-top:9px;font-size:14px}
 .goalChoices small{font-size:12px;color:#637786;font-weight:400}
@@ -225,6 +226,10 @@
 .goalChoices .sym svg{width:20px;height:20px}
 .goalChoices button:nth-child(2) .sym{background:#e7f0ff;color:#4067b4}
 .goalChoices button:nth-child(3) .sym{background:#f0ecff;color:#7450c5}
+.goalChoices button[data-goal="authorization"] .sym{background:#fff3db;color:#98610d}
+@media(max-width:420px){
+ .goalChoices{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
 #terminalPanel #homeGoals button:hover{border-color:#89cfc3;background:#f1fbf8}
 #overview{display:flex;flex-direction:column;gap:18px;min-width:0}
 #overview .panel{padding:20px 22px}
@@ -356,6 +361,41 @@
 
 /* A single tree moves into the picker on small screens and in the composer. */
 #appRail{display:flex;flex-direction:column;min-width:0;min-height:0;padding:18px 14px;gap:14px;overflow:hidden}
+#appSources{display:grid;grid-template-columns:1fr 1fr;gap:3px;padding:3px;background:#edf3f4;border-radius:9px}
+#appSources button{height:31px;padding:0 2px;border:0;background:none;font-size:12px;color:#516b78}
+#appSources [aria-pressed=true]{background:white;color:#006f62;box-shadow:0 1px 4px #15394c1f}
+#deviceApps{display:flex;flex-direction:column;gap:8px;min-height:0;flex:1}
+#deviceApps>.row{padding:0 6px;font-size:13px;color:#415c67}
+#deviceCount{background:#edf3f4;border-radius:5px;padding:1px 7px;color:#617883;font-size:12px}
+#deviceAppList{min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+#deviceAppStatus{font-size:12px;margin:0 5px;color:var(--dim)}
+#deviceAppStatus.error{color:#a34629}
+#deviceAppList details{margin-bottom:4px;border-radius:8px;border:1px solid transparent;padding:0}
+#deviceAppList summary{display:flex;align-items:center;list-style:none;cursor:pointer;gap:8px;padding:9px 7px;border-radius:7px;margin:0;color:#354f5c}
+#deviceAppList summary::-webkit-details-marker{display:none}
+#deviceAppList summary:focus-visible{outline-offset:-2px}
+#deviceAppList svg{width:16px;height:16px;color:#5b7986;flex-shrink:0}
+#deviceAppList summary svg:last-child{margin-left:auto;transform:rotate(-90deg)}
+#deviceAppList summary:hover{background:#f4f8f9}
+#deviceAppList details[open]{border-color:#cbe7e2;background:#f5fbfa}
+#deviceAppList details[open] summary{background:#def5ef;color:#006e60;border-radius:7px 7px 0 0}
+#deviceAppList details[open] svg{color:currentColor;transform:none}
+.deviceAppLabels{display:grid;min-width:0;gap:1px}
+.deviceAppLabels strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px}
+.deviceAppLabels small{color:#607884;font-size:11px;font-weight:400;overflow-wrap:anywhere}
+.deviceAppInfo{display:grid;gap:8px;padding:10px 9px;overflow-wrap:anywhere;font-size:12px}
+.deviceAppInfo p{color:#516b77;font-size:12px;margin:0;white-space:normal}
+.deviceAppInfo dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:5px 8px;margin:0}
+.deviceAppInfo dt{color:#607985}
+.deviceAppInfo dd{text-align:right;font-weight:550;margin:0}
+.deviceAppInfo button.remove{border-color:#efd1ca;color:#ab4137;font-size:12px;height:31px}
+.deviceAppInfo button.remove:hover:not(:disabled){background:#ffede9;color:#ab4137;border-color:#e0b5ad}
+#deviceRemoveConfirm.remove{background:#b73e31;color:white;border-color:#b73e31}
+#deviceRemoveConfirm.remove:hover:not(:disabled){background:#a13227}
+.deviceAppInfo .restore,#treeDetails #treeRestore{height:33px;font-size:12px;font-weight:600;color:#07675c;background:#edfaf6;border:1px solid #a5d7cc}
+.deviceAppInfo .backup,#treeOriginal{color:#08695f;font-weight:600}
+.deviceAppInfo .backup{background:#e1f3ed;padding:7px 9px;border-radius:6px}
+#appPicker #deviceApps{flex:auto}
 .treeHeading{padding-inline:5px}
 .treeHeading h2{font-size:16px}
 #treeNew{background:#effaf7;color:#086c60;border:1px solid #abdcd2;flex:none;height:38px}
@@ -388,24 +428,77 @@
 #treeDetails button{height:33px;padding:0 4px;font-size:12px;border-color:#d3e3e4;gap:6px}
 #treeDetails button svg{color:currentColor;width:15px;height:15px}
 #treeDetails #treeSim{color:#066e61;border-color:#a8d9cf}
+#treeDetails #treeEdit{color:#35616b;background:none;border-style:dashed}
+#treeDetails #treeBuild{border-color:var(--green)}
+#deviceApps:not(.canCompare) .compareApp{display:none}
+#treeDetails .compareApp,.deviceAppInfo .compareApp{height:28px;font-size:12px;color:var(--green);background:none;border:0;padding:0 3px}
+#treeDetails .compareApp:hover,.deviceAppInfo .compareApp:hover{background:#e3f5ef}
+#appCompare{width:min(680px,95vw)}
+#appCompare[open]{display:flex;flex-direction:column;overflow:hidden}
+#appCompare>.body{min-height:0;overflow:auto}
+#compareNote{margin:0;color:#42616d;overflow-wrap:anywhere}
+#compareTable{border-spacing:0;table-layout:fixed;width:100%;font-size:13px;line-height:1.55;border:1px solid #dbe7e9;border-radius:9px;overflow:hidden}
+#compareTable th,#compareTable td{text-align:left;vertical-align:top;padding:10px;overflow-wrap:anywhere;white-space:normal}
+#compareTable th:first-child{width:96px}
+#compareTable thead{color:#28505b;background:#eff5f6}
+#compareTable tbody th{color:#59737f;font-weight:500}
+#compareTable tbody :is(th,td){border-top:1px solid #e0eaec}
+#compareTable td+td{border-left:1px solid #e0eaec}
+#compareTable tr.different{background:#fff8eb}
+#compareTable tr.different th{color:#925409;font-weight:650}
+#compareTable small{display:block;width:fit-content;color:#087469;background:#def4ed;padding:1px 6px;border-radius:4px;font-size:11px;margin-top:4px}
+#appCompare .actions{gap:8px;flex-wrap:wrap}
+@media(max-width:480px){
+ #appCompare>.body,#appCompare .actions{padding:12px}
+ #compareTable{font-size:12px}
+ #compareTable th:first-child{width:66px}
+ #compareTable th,#compareTable td{padding:8px 5px}
+ #appCompare .actions button{padding-inline:7px;font-size:12px}
+}
+#treeDetails #treeUninstall{background:none;color:#ab4137;border:0;height:28px}
+#treeDetails #treeUninstall:hover:not(:disabled){background:#ffede9}
+#appInfoDialog{width:min(560px,94vw)}
+#appInfoDialog[open]{display:flex;flex-direction:column;overflow:hidden}
+#appInfoForm{min-height:0;overflow:auto;gap:14px}
+#appInfoForm p,#appActionDialog p{margin:0}
+#appInfoNote,#versionHelper{font-size:13px;color:#526a75}
+#appInfoForm label{display:flex;gap:5px;font-size:13px;font-weight:600;min-width:0}
+#appInfoForm textarea{width:100%;min-height:56px;font:inherit;font-weight:400;resize:vertical;background:white;color:inherit;border:1px solid var(--edge);border-radius:7px;padding:8px 12px}
+#versionHelper{flex-wrap:wrap;gap:5px 12px;margin-top:-7px}
+#appInfoDialog .actions{flex-wrap:wrap}
+#appActionPin{overflow-wrap:anywhere;font-size:12px}
+#appActionConfirm.remove{background:#b73e31;color:white;border-color:#b73e31}
+#appActionConfirm.remove:hover{background:#a13227}
+@media(max-width:450px){
+ #appInfoDialog .grid{grid-template-columns:minmax(0,1fr);gap:12px}
+ #appInfoDialog .actions{padding:12px}
+}
 #treeFeedback{color:#516e76;font-size:12px;line-height:1.55;margin:1px;overflow-wrap:anywhere}
 #treeFeedback.error{color:#a34629}
 #treeStatus{font-size:13px;line-height:1.65;padding:8px;overflow-wrap:anywhere}
 #treeContinue{flex:none;height:40px}
+@media(min-width:1150px) and (max-height:820px){
+ main>#appRail{padding-block:12px;gap:10px}
+ #treeDetails{gap:5px;padding-block:6px}
+ #treeDetails th,#treeDetails td{padding-block:3px}
+ #treeDetails button{height:31px}
+}
 #appPicker{width:min(380px,94vw)}
 #appPicker #appRail{max-height:74dvh;border:0;box-shadow:none;padding-top:10px}
 #appPicker #appTree{flex:auto}
 #appPicker .treeHeading h2{display:none}
 #appPicker .treeHeading{position:absolute;right:56px;top:16px;z-index:2}
+main>#appRail{display:none}
 @media(min-width:1150px){
- .home main:has(> #appRail:not([hidden])){display:grid;grid-template-columns:clamp(218px,16vw,320px) minmax(0,1fr)}
+ main>#appRail{display:flex}
+ #workspaceSwitch{display:none}
+ .home main.wrap:has(> #appRail:not([hidden])){display:grid;grid-template-columns:clamp(218px,16vw,320px) minmax(0,1fr)}
  .home main:has(> #appRail:not([hidden]))>:not(#appRail){grid-column:2}
  #appRail{grid-column:1;grid-row:1/-1}
 }
 @media(min-width:926px) and (min-height:630px){
  .home main.wrap{--space:clamp(10px,1.35dvh,22px);height:calc(100dvh - 65px);padding-block:var(--space);gap:var(--space);display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1.13fr) auto minmax(0,1fr)}
  .home main.wrap:has(#shareNotice:not([hidden])){grid-template-rows:minmax(0,1.13fr) auto auto minmax(0,1fr)}
- .home main.wrap:has(> #appRail:not([hidden])){grid-template-columns:clamp(218px,16vw,320px) minmax(0,1fr)}
  .home main.wrap:has(#pgsRoute[hidden]):not(:has(#shareNotice:not([hidden]))){grid-template-rows:minmax(0,1.13fr) minmax(0,1fr)}
  .home main.wrap>.workspace{min-height:0;gap:var(--space);grid-template-rows:minmax(0,1fr)}
  #deviceHome{container-type:size;display:grid;align-items:center;min-height:0}
@@ -456,6 +549,10 @@
  .goalChoices .sym{width:27px;height:27px;grid-row:span 2}
  .goalChoices b{margin:0;font-size:13px}
  .goalChoices small{font-size:11px}
+ @media(max-width:1320px){
+  .goalChoices button{padding:10px 6px;column-gap:5px;justify-content:center;grid-template-columns:auto auto}
+  .goalChoices small{display:none}
+ }
  #overview .panel{padding:10px 16px}
  #appProgress,#taskSummary{margin-top:6px;padding:10px 12px}
  #pgsRoute{padding:5px 12px}
@@ -470,3 +567,12 @@
 @media(max-width:925px){
  #overview .panel:first-child{max-height:60dvh;overflow:auto}
 }
+
+#officialOpen{min-height:30px;padding:4px 9px;color:var(--green);background:#f1faf8;border-color:#cbe7e2;font-size:13px}
+#officialDialog .officialEntry{display:flex;align-items:center;justify-content:space-between;gap:12px;border:1px solid #d8e8e5;padding:12px;border-radius:10px}
+#officialDialog .officialEntry div{min-width:0;overflow-wrap:anywhere}
+#officialDialog .officialEntry small{display:block;margin-top:5px;color:#526974}
+#officialDialog .officialEntry button{flex:none}
+#officialSignature{font-size:13px;color:#43636a}
+#officialSignature summary{cursor:pointer}
+#officialSignature code{display:block;white-space:normal;overflow-wrap:anywhere;margin-top:8px}

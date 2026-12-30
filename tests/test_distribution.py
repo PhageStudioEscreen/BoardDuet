@@ -1,5 +1,6 @@
 """Release boundary checks: no network, devices, SDK or native build tools needed."""
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -171,7 +172,21 @@ class Distribution(unittest.TestCase):
                         self.assertEqual(z.read(tool), (ROOT / tool).read_bytes())
                         if packages.is_tool_binary(tool):
                             self.assertTrue((z.getinfo(tool).external_attr >> 16) & 0o111)
-                    for file in files - tools:
+                    self.assertEqual([n for n in files if n.endswith("/Dockerfile")],["environment/Dockerfile"])
+                    # The packaged public source manifest is the only JSON resource.
+                    # Do not ship workstation state, developer keys or local SDK manifests.
+                    manifest = "environment/sources.json"
+                    self.assertEqual({f for f in files-tools if f.lower().endswith(".json")}, {manifest})
+                    self.assertEqual(z.read(manifest), (ROOT/manifest).read_bytes())
+                    for recipe in ("Dockerfile","firmware/compose.yaml",".dockerignore"):
+                        source = "environment/"+recipe
+                        self.assertEqual(z.read(source),(ROOT/source).read_bytes())
+                    public = json.loads(z.read(manifest))
+                    self.assertEqual(set(public), {"version", "repository", "branch", "submodules", "image", "sdk"})
+                    if public["sdk"] is not None:
+                        self.assertLessEqual(set(public["sdk"]), {"target", "version", "url", "sha256", "size"})
+                    self.assertNotIn("?", z.read(manifest).decode("utf8"))
+                    for file in files - tools - {manifest}:
                         self.assertFalse(file.startswith(("Android/", "platform-tools/", ".git/", ".rkctl/")))
                         self.assertNotIn(Path(file).name, {"adb", "fastboot", "upgrade_tool", "web-password.hash", "web-devices.json"})
                         self.assertNotIn(Path(file).suffix.lower(), {".exe", ".dll", ".cat", ".inf", ".ini", ".pdf",

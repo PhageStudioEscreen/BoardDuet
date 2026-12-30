@@ -65,7 +65,8 @@ window.screenMirror=(()=>{
     TOOL_UNAVAILABLE:"未找到 ADB 工具", ADB_UNAUTHORIZED:"请先确认 USB 调试授权"
   };
   function allowed(){
-    return homeView.active&&!window.simulator?.active&&state.mirror&&cfg.adb&&!guest&&!station&&!stopped&&!changing&&!lost&&code&&
+    return !document.body.classList.contains("locked")&&homeView.active&&!window.simulator?.active&&state.mirror&&
+      cfg.adb&&!guest&&!station&&!stopped&&!changing&&!lost&&code&&
       !state.active&&!$("login").open&&$("online").classList.contains("on");
   }
   function eligible(){return allowed()&&!(child||window).document.hidden;}
@@ -373,7 +374,14 @@ window.screenMirror=(()=>{
     return [Math.max(0,Math.min(535,Math.floor((e.clientX-rect.left)*536/rect.width))),
       Math.max(0,Math.min(239,Math.floor((e.clientY-rect.top)*240/rect.height)))];
   }
-  canvas.onpointerdown=e=>{
+  const glass=canvas.parentElement;
+  glass.onpointerdown=e=>{
+    // Rounded clipping can hit the glass instead of the canvas near a
+    // corner, depending on the fractional layout of the workspace column.
+    if(e.target!==canvas){
+      const r=canvas.getBoundingClientRect();
+      if(e.target!==glass||e.clientX<r.left||e.clientX>=r.right||e.clientY<r.top||e.clientY>=r.bottom)return;
+    }
     if(e.button!==0||!e.isPrimary||gesture||paused||!painted||!(flags&17)||
        performance.now()-lastFrame>=650||!eligible())return;
     e.preventDefault();

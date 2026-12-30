@@ -43,10 +43,12 @@ window.simulator=(()=>{
   }
   function route(){
     const selected=compilerPanel.setup?.().view;
+    const managed=window.developmentGuide?.route(selected);
+    if(managed!==undefined)return managed;
     if(!selected?.runner||selected.account?.status!=="active")return null;
     if(selected.connected?(!selected.account.direct||selected.connection!==connection()):selected.board?.id!=="local")return null;
     return {connection:selected.connection,grant:selected.account.id,project:selected.runner.id,
-      name:selected.runner.name,key:selected.id};
+      name:selected.runner.name,key:selected.id,selectionKey:selected.runner.entry||selected.id};
   }
   function report(state){
     if(!request)return;
@@ -103,7 +105,7 @@ window.simulator=(()=>{
     let listed=false;
     ws.onopen=()=>{
       if(socket!==ws)return ws.close();
-      const binding=selected?{grant:selected.grant,project:selected.project}:{folder:folder.value};
+      const binding=selected?.development?{development:selected.development}:selected?{grant:selected.grant,project:selected.project}:{folder:folder.value};
       ws.send(JSON.stringify({code,connection:tag,...binding,app:run?(treeApp||app.value):""}));
     };
     ws.addEventListener("message",event=>{
@@ -185,7 +187,7 @@ window.simulator=(()=>{
       if(valid&&current)open();
     }
     layout();
-    if(!valid||!current)return;
+    if(!valid||!current||current.development)return;
     const grant=state.programs?.find(g=>g.id===current.grant&&g.status==="active"&&grantInTime(g));
     if(!grant)return;
     const job=grant.deployment;

@@ -11,6 +11,7 @@ const appWorkspace=(()=>{
   let route=null, apps=new Map(), selected="", generation=0, loading=false, failure="";
   let mode="", listener=null, showHome=false;
   let expanded=false, metadata={}, runnable=new Set();
+  let preferDevice=false, physical=false, deviceAvailable=false;
   const title=(id,name,i)=>name&&name!==id?name:"未命名应用 "+(i+1);
 
   function read(){
@@ -20,24 +21,36 @@ const appWorkspace=(()=>{
   }
   function paint(){
     const active=apps.has(selected), title=active?apps.get(selected):"选择应用";
+    appActions.sync(route,selected,active);
     showHome=homeView.active;
-    const docked=!!route&&showHome&&desktop.matches&&!station;
-    rail.hidden=!docked&&!picker.open;
-    $("workspaceSwitch").hidden=!homeView.active||!route||!!station||docked;
-    $("workspaceSummary").textContent=active?"当前应用 · "+title:"应用工作区";
+    const choosing=picker.open&&$("handoffDialog").open;
+    deviceAvailable=deviceApps.available();
+    physical=deviceAvailable&&!choosing&&(!route||preferDevice);
+    // CSS swaps the rail and picker trigger in the same layout pass as
+    // the preview. A delayed media-query event must not resize a click.
+    const offered=!!(route||deviceAvailable)&&showHome&&!station;
+    rail.hidden=!offered&&!picker.open;
+    $("workspaceSwitch").hidden=!offered;
+    $("workspaceHeading").textContent=physical&&!route?"实机应用":"应用工作区";
+    $("appPickerHeading").textContent=physical?"实机应用":"选择一个应用";
+    $("appSources").hidden=choosing||!deviceAvailable||!route;
+    $("projectSource").setAttribute("aria-pressed",String(!physical));
+    $("deviceSource").setAttribute("aria-pressed",String(physical));
+    $("deviceApps").hidden=!physical;
+    $("appTree").hidden=physical;
+    $("workspaceSummary").textContent=physical?"实机应用":active?"当前应用 · "+title:"应用工作区";
     $("homeGoals").querySelector("h2").textContent=active?"当前应用 · "+title:"开发你的屏幕应用";
     $("homeGoals").querySelector("p").textContent=active?"点「继续开发」，告诉 Copilot 这个应用要怎么改。":
       route?"从应用树中选一个应用，或直接新建应用。":"写下新应用的想法，或接入工程后继续开发已有应用。";
-    $("switchLabel").textContent=active?"切换应用 ›":"选择应用 ›";
+    $("switchLabel").textContent=physical?"查看应用 ›":active?"切换应用 ›":"选择应用 ›";
     $("treeContinue").disabled=!active||loading;
-    const choosing=picker.open&&$("handoffDialog").open;
-    $("treeContinue").hidden=$("treeNew").hidden=choosing;
-    $("workspaceRefresh").hidden=!route||!!route.manual;
-    $("workspaceRefresh").disabled=loading;
+    $("treeContinue").hidden=$("treeNew").hidden=choosing||physical;
+    $("workspaceRefresh").hidden=!physical&&(!route||!!route.manual);
+    $("workspaceRefresh").disabled=!physical&&loading;
     $("appCount").textContent=String(apps.size);
     $("treeStatus").textContent=loading?"正在读取应用…":failure||(!route?"先接入 EScreen 工程，或在模拟器中选择工程。":
       !apps.size?"未发现应用，可以先新建一个。":"");
-    $("treeStatus").hidden=!$("treeStatus").textContent;
+    $("treeStatus").hidden=physical||!$("treeStatus").textContent;
     details.hidden=true;
     for(const node of rows()){
       const chosen=node.dataset.id===selected, open=chosen&&expanded&&!choosing;
@@ -60,10 +73,15 @@ const appWorkspace=(()=>{
     updateDetails();
   }
   function updateDetails(){
+    const visible=!rail.hidden&&(desktop.matches||picker.open);
+    appCompare.sync(route,selected);
+    deviceApps.sync(physical&&visible&&showHome);
+    if(physical||!visible)return;
     if(!expanded||details.hidden||rail.hidden||nodes.hidden||!route||!apps.has(selected))return;
     const meta=metadata[selected]||{};
-    const device=route.manual?{label:"未接入",hint:"当前仅模拟。接入开发项目后可在实机启动。"}:
+    const device=route.development?{label:"未核对",hint:"开发与模拟不需要键盘。安装前请核对设备权限、工程和开发签名。"}:route.manual?{label:"未接入",hint:"当前仅模拟。接入开发项目后可在实机启动。"}:
       deploymentPanel?.workspace(route.key,selected)||{label:"不可用"};
+    if(device.readOnly&&deviceAvailable&&!loading)Object.assign(device,deviceApps.installed(selected));
     const differs=!!(device.version&&meta.version&&device.version!==meta.version);
     $("treeVersion").textContent=meta.version?"v"+meta.version:"—";
     $("treeAuthor").textContent=meta.author||"—";
@@ -72,11 +90,12 @@ const appWorkspace=(()=>{
     simulate.disabled=loading||!runnable.has(selected);
     launch.disabled=loading||!device.pick;
     launch.lastElementChild.textContent=device.running?"已在实机运行":"在实机上启动";
-    const hint=loading?"":device.hint||(differs?"工程与实机版本不同。":
+    const action=appActions.update(route,selected,apps.get(selected),meta,device,loading);
+    const hint=loading?"":action.hint||device.hint||(differs?"工程与实机版本不同。":
       !runnable.has(selected)?"模拟入口尚未就绪。":"");
     if(feedback.textContent!==hint)feedback.textContent=hint;
     feedback.hidden=!hint;
-    feedback.classList.toggle("error",!!device.error);
+    feedback.classList.toggle("error",!!(action.error||device.error));
     if(!loading&&device.probe&&!document.hidden)deploymentPanel.inspect(route.key,selected);
   }
   function reveal(){
@@ -94,7 +113,7 @@ const appWorkspace=(()=>{
     if(open)deploymentPanel?.invalidate();
     if(changed||open)expanded=open;
     selected=id;
-    if(route&&!route.manual)sessionStorage.setItem(keyName,JSON.stringify({key:route.key,id}));
+    if(route&&!route.manual)sessionStorage.setItem(keyName,JSON.stringify({key:route.selectionKey||route.key,id}));
     paint();
     if(open)reveal();
     if(changed){
@@ -131,10 +150,10 @@ const appWorkspace=(()=>{
   }
   async function refresh(){
     if(!route||loading)return;
-    const rev=++generation,{connection,grant,project}=route;
+    const rev=++generation,{connection,grant,project,development}=route;
     loading=true;failure="";paint();
     try{
-      const data=route.manual||await api("ui.apps",{connection,grant,project});
+      const data=route.manual||await api("ui.apps",{connection,grant,project,development});
       if(rev!==generation)return;
       apps=new Map(Object.entries(data.apps).map(([id,name],i)=>[id,title(id,name,i)]));
       metadata=data.metadata||{};
@@ -155,24 +174,25 @@ const appWorkspace=(()=>{
     if(next?.key!==route?.key){
       ++generation;route=next;apps.clear();selected="";failure="";loading=false;
       expanded=false;metadata={};runnable.clear();
-      if(picker.open)picker.close();
+      if(picker.open&&(!physical||!deviceApps.available()))picker.close();
       listener?.("stale");
       if(route&&!route.manual){
         try{
           const saved=JSON.parse(sessionStorage.getItem(keyName));
-          if(saved?.key===route.key&&!saved.create&&typeof saved.id==="string")selected=saved.id;
+          if(saved?.key===(route.selectionKey||route.key)&&!saved.create&&typeof saved.id==="string")selected=saved.id;
         }catch{}
       }
       draw();expand(true);
       if(route)refresh();
     }else if(next?.manual&&next!==route){
       route=next;refresh();
-    }else if(showHome!==homeView.active)paint();
+    }else if(showHome!==homeView.active||deviceAvailable!==deviceApps.available())paint();
     else updateDetails();
   }
   function browse(){
     if(picker.open)return;
     picker.append(rail);picker.showModal();expand(true);paint();
+    if(physical){$("workspaceRefresh").focus();return;}
     (nodes.querySelector('[aria-selected=true]')||root).focus();
     if(expanded)reveal();
     if(!apps.size)refresh();
@@ -200,8 +220,15 @@ const appWorkspace=(()=>{
     const i=e.key==="Home"?0:e.key==="End"?items.length-1:items.indexOf(e.target)+(e.key==="ArrowUp"?-1:1);
     items[Math.max(0,Math.min(items.length-1,i))].focus();
   };
-  $("workspaceRefresh").onclick=()=>{deploymentPanel?.invalidate(true);refresh();};
-  $("workspaceSwitch").onclick=browse;
+  $("workspaceRefresh").onclick=()=>{
+    if(physical)return deviceApps.refresh();
+    deploymentPanel?.invalidate(true);refresh();
+  };
+  $("deviceSource").onclick=()=>{preferDevice=true;paint();};
+  $("projectSource").onclick=()=>{preferDevice=false;paint();if(expanded)reveal();};
+  $("treeCompare").onclick=()=>appCompare.open(selected,"project");
+  $("deviceApps").addEventListener("click",()=>{preferDevice=true;});
+  $("workspaceSwitch").onclick=()=>{if(physical)preferDevice=true;browse();};
   $("pickApp").onclick=browse;
   $("treeNew").onclick=()=>{if(picker.open)picker.close();diagnostics.handoff("develop");};
   function continueDevelopment(){
@@ -245,7 +272,20 @@ const appWorkspace=(()=>{
     if(!apps.has(app))await refresh();
     if(!listener&&key===route?.key)select(app);
   }
-  return {begin,end,read,setMode,sync,useSim,browse,paint,title,updateDetails,
+  async function locate(key,id,source){
+    if(!route||route.key!==key||listener)return;
+    if(source==="project"){
+      await refresh();
+      if(route?.key!==key||!apps.has(id))return notify("工程已变化，请刷新应用列表。");
+      preferDevice=false;expand(true);select(id,true);
+      nodes.querySelector('[aria-selected="true"]')?.focus({preventScroll:true});
+    }else{
+      preferDevice=true;paint();
+      await deviceApps.locate(id);
+    }
+  }
+  return {begin,end,read,setMode,sync,useSim,browse,paint,title,updateDetails,refresh,locate,
+    displayName:id=>apps.get(id)||"所选应用",
     get key(){return route?.key;},
     get selected(){return apps.has(selected)?selected:"";}};
 })();

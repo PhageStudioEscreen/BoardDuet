@@ -4,13 +4,15 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>BoardDuet · 未连接设备</title>
 <link rel="icon" href="/boardduet.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/app.css"><link rel="stylesheet" href="/home.css">
+<link rel="stylesheet" href="/app.css"><link rel="stylesheet" href="/home.css"><link rel="stylesheet" href="/development.css">
 <script src="/app.js" defer></script><script src="/folders.js" defer></script>
+<script src="/app-actions.js" defer></script><script src="/official-apps.js" defer></script><script src="/device-apps.js" defer></script><script src="/app-compare.js" defer></script>
 <script src="/app-workspace.js" defer></script><script src="/diagnostics.js" defer></script><script src="/guide.js" defer></script>
 <script src="/device-setup.js" defer></script>
+<script src="/identity.js" defer></script>
 <script src="/collaboration.js" defer></script><script src="/workstation.js" defer></script><script src="/firmware.js" defer></script>
 <script src="/home.js" defer></script><script src="/mirror.js" defer></script>
-<script src="/preview-audio.js" defer></script><script src="/simulator.js" defer></script><script src="/session.js" defer></script>
+<script src="/preview-audio.js" defer></script><script src="/simulator.js" defer></script><script src="/contribute.js" defer></script><script src="/dev-checks.js" defer></script><script src="/windows-host.js" defer></script><script src="/dev-trial.js" defer></script><script src="/dev-preparation.js" defer></script><script src="/development.js" defer></script><script src="/session.js" defer></script>
 </head>
 <body class="locked">
 <header><div class="wrap bar">
@@ -30,7 +32,7 @@
   <button id="remote" aria-label="远程连接" class="ghost" data-i="link" title="远程连接"><span id="linkLabel">远程连接</span></button>
   <button id="settings" class="ghost" data-i="settings" aria-label="设备设置" title="设备设置"><span>设备设置</span></button>
   <span class="divider"></span>
-  <button id="tutorial" class="ghost" data-i="book" aria-label="新手指南" title="新手指南"><span>新手指南</span></button>
+  <button id="tutorial" class="ghost" data-i="book" aria-label="连接键盘" title="连接键盘"><span>连接键盘</span></button>
   <button id="logout" class="icon" data-i="logout" aria-label="退出登录" title="退出登录" hidden></button>
 </div></header>
 <section class="wrap" id="unavailable" hidden>
@@ -41,9 +43,18 @@
 </section>
 <main class="wrap">
   <aside id="appRail" class="panel" aria-label="应用工作区" hidden>
-    <div class="row treeHeading"><h2>应用工作区</h2><span class="spacer"></span>
+    <div class="row treeHeading"><h2 id="workspaceHeading">应用工作区</h2><span class="spacer"></span>
       <button id="workspaceRefresh" class="icon" data-i="refresh" title="刷新应用列表" aria-label="刷新应用列表"></button>
     </div>
+    <div id="appSources" role="group" aria-label="应用列表来源" hidden>
+      <button id="projectSource" aria-pressed="true" aria-controls="appTree">开发工程</button>
+      <button id="deviceSource" aria-pressed="false" aria-controls="deviceApps">实机应用</button>
+    </div>
+    <section id="deviceApps" aria-label="实机应用" hidden>
+      <div class="row"><strong>已安装</strong><small id="deviceCount"></small><span class="spacer"></span><button id="officialOpen" aria-haspopup="dialog" disabled>官方应用</button></div>
+      <p id="deviceAppStatus" role="status" hidden></p>
+      <div id="deviceAppList"></div>
+    </section>
     <button id="treeNew" data-i="spark">新建应用</button>
     <div id="appTree" role="tree" aria-label="应用列表" aria-multiselectable="false">
       <div role="treeitem" aria-expanded="true" tabindex="0" aria-labelledby="treeTitle" id="treeRoot">
@@ -55,10 +66,17 @@
       <table aria-label="版本和作者"><tbody>
         <tr><th scope="row">工程版本</th><td id="treeVersion"></td></tr>
         <tr><th scope="row">实机版本</th><td id="treeInstalled"></td></tr>
+        <tr id="treeOriginalRow" hidden><th scope="row">正式版备份</th><td id="treeOriginal"></td></tr>
         <tr><th scope="row">工程作者</th><td id="treeAuthor"></td></tr>
       </tbody></table>
+      <button type="button" id="treeCompare" class="compareApp" data-i="compare" aria-haspopup="dialog" hidden>对比应用信息</button>
+      <button type="button" id="treeEdit" data-i="edit" aria-haspopup="dialog">编辑应用信息</button>
       <button type="button" id="treeSim" data-i="monitor">在模拟器中启动</button>
       <button type="button" id="treeDevice" data-i="chip"><span>在实机上启动</span></button>
+      <button type="button" id="treePackage" hidden>编译并打包</button>
+      <button type="button" id="treeBuild" class="primary" data-i="download" disabled><span>编译并安装</span></button>
+      <button type="button" id="treeRestore" class="restore" data-i="restore" aria-haspopup="dialog" hidden>恢复正式版</button>
+      <button type="button" id="treeUninstall" data-i="trash" aria-haspopup="dialog" hidden>从实机卸载</button>
       <p id="treeFeedback" role="status" hidden></p>
     </section>
     <p id="treeStatus" role="status"></p>
@@ -178,8 +196,11 @@
     <div><strong>本机设备允许远程操作</strong><p id="shareScope"></p></div>
     <button id="manageShare">管理连接</button>
   </section>
-  <section id="pgsRoute" class="panel" hidden aria-label="开发步骤">
-    <nav id="journey" aria-label="开发连接进度">
+  <section id="pgsRoute" class="panel" hidden aria-label="开发环境与设备授权">
+    <button id="devSettings" aria-haspopup="dialog" hidden>开发环境</button>
+    <button id="identityOpen" aria-haspopup="dialog" hidden>开发者身份</button>
+    <button id="contributeOpen" aria-haspopup="dialog" hidden>贡献到主线 ↗</button>
+    <nav id="journey" aria-label="键盘与应用安装设置">
       <button><b>1</b><span>连接键盘</span></button>
       <button><b>2</b><span>连接编译机</span></button>
       <button><b>3</b><span>设备授权</span></button>
@@ -234,6 +255,7 @@
             <button data-goal="revise"><span class="sym" data-i="edit"></span><b>继续开发</b><small>改外观、按键或功能</small></button>
             <button data-goal="develop"><span class="sym" data-i="spark"></span><b>新建应用</b><small>把你的想法做成应用</small></button>
             <button data-goal="failure"><span class="sym" data-i="search"></span><b>排查问题</b><small>只检查，不改动设备</small></button>
+            <button data-goal="authorization" title="复制当前授权入口给 Copilot"><span class="sym" data-i="shield"></span><b>授权入口</b><small>一键复制给 Copilot</small></button>
           </div>
         </div>
         <div id="agentFeed" hidden>
@@ -256,7 +278,7 @@
           <span id="emptyText">在设备设置中绑定开发板，即可直接在终端输入。</span>
           <div class="row">
             <button id="bind" data-i="plug"><span>绑定 ADB</span></button>
-            <button id="openGuide">查看新手指南</button>
+            <button id="openGuide">查看键盘连接步骤</button>
           </div>
         </div>
       </div>
@@ -360,9 +382,103 @@
   <div class="title"><h2 id="recordsTitle" data-i="list">任务记录</h2><button class="icon" data-i="x" data-close aria-label="关闭任务记录"></button></div>
   <p id="recordsScope"></p>
 </dialog>
+<dialog id="contribute" aria-labelledby="contributeTitle">
+  <div class="title"><h2 id="contributeTitle">贡献到主线</h2><button data-close class="icon" data-i="x" aria-label="关闭贡献引导"></button></div>
+  <div class="body">
+    <p>分享改动时，才需要在保存工程的电脑上配置 Git 和 GitHub CLI。</p>
+    <div id="contributionSteps"></div>
+    <h3 id="contributionHeading"></h3><p id="contributionHint" role="status"></p>
+    <details id="contributionFiles" hidden><summary>核对提交范围</summary><pre></pre></details>
+    <div id="prForm" class="stack" hidden>
+      <label>PR 标题<input id="prTitle" maxlength="160" placeholder="简要说明改动"></label>
+      <label>改动和测试说明<textarea id="prBody" rows="4" maxlength="5000"></textarea></label>
+    </div>
+    <p class="error" id="contributionError" hidden></p>
+  </div>
+  <div class="actions"><button id="contributionRefresh">重新检查</button><span class="spacer"></span><button id="contributionNext" class="primary"></button></div>
+</dialog>
+<dialog id="development" aria-labelledby="devTitle" closedby="none">
+  <div class="title"><h2 id="devTitle" data-i="book">开发环境</h2><span id="devBadge"></span><span class="spacer"></span>
+    <button id="devSwitch" class="link">切换开发方式</button>
+  </div>
+  <ol id="devSteps" aria-label="开发步骤"><li>选择方式</li><li>检查工具</li><li>准备环境</li><li>准备工程</li><li>开始开发</li></ol>
+  <div class="body">
+    <ol id="devPhases" aria-label="准备开发环境" hidden><li>必备工具</li><li>开发镜像</li><li>应用 SDK</li><li>获取工程</li></ol>
+    <h3 id="devHeading"></h3><p id="devHint"></p>
+    <div id="devModes">
+      <button id="devLocal"><strong>单机开发 <small>推荐</small></strong><span id="devLocalText"></span><b>使用单机开发 →</b></button>
+      <button id="devRemote"><strong>双机开发</strong><span id="devRemoteText"></span><b>使用双机开发 →</b></button>
+    </div>
+    <section id="devAssets" class="stack" hidden>
+      <div id="devStorage" class="stack" hidden>
+        <strong id="devDisk"></strong><p>开发镜像、应用 SDK 和工程使用 Docker 数据盘。想换盘？请先在 Docker Desktop 更改位置，再回来重新检测。</p>
+        <button id="devDiskHelp" class="link">如何更改存储位置？</button>
+      </div>
+      <div id="devAssetList"></div><button id="devBuildInstead" class="link" hidden>改为在本机制作镜像</button>
+    </section>
+    <section id="devTools" class="stack" hidden>
+      <div id="devToolList"></div>
+      <details><summary>接下来要准备什么？</summary><p id="devOverview"></p></details>
+      <details id="devManual"><summary>已安装？选择安装位置</summary>
+        <div class="row"><input id="devEditor" aria-label="VS Code 安装位置" placeholder="安装目录或可执行文件"><button id="devEditorPick">浏览</button></div>
+      </details>
+    </section>
+    <section id="devSSH" class="stack" hidden>
+      <button id="devSaved"></button>
+      <label>Linux 地址<input id="devAddress" placeholder="例如 192.168.1.20" autocomplete="off"></label>
+      <label>用户名<input id="devUser" autocomplete="off"></label>
+      <details><summary>更多设置</summary><label>SSH 端口<input id="devPort" type="number" min="1" max="65535" value="22"></label></details>
+      <code id="devFingerprint" hidden></code>
+      <label id="devPasswordRow" hidden>本次登录密码<input id="devPassword" type="password" autocomplete="off"></label>
+      <details id="devUTM" hidden><summary>没有 Linux 电脑？使用 UTM 搭建 Ubuntu</summary>
+        <p>参照 <a href="https://docs.getutm.app/guides/ubuntu/" target="_blank" rel="noreferrer">UTM 安装指南</a>安装
+        <a href="https://releases.ubuntu.com/22.04/" target="_blank" rel="noreferrer">Ubuntu 22.04 amd64</a>，启用 OpenSSH Server 和共享网络，再填写虚拟机的地址与用户名。键盘仍接在 Mac。</p>
+        <p>Apple 芯片优先连接 x86-64 Linux。ARM64 虚拟机不能直接使用当前编译工具；仿真 x86-64 较慢。</p>
+      </details>
+    </section>
+    <section id="devHost" class="stack" hidden>
+      <div id="devHostList"></div>
+      <button id="devKey" hidden>设置免密连接</button><p id="devKeyHint" hidden></p>
+    </section>
+    <section id="devProject" class="stack" hidden>
+      <label class="check"><input type="radio" name="devSource" id="devCreate" checked>自动创建 EScreen 开发工程（推荐）</label>
+      <label class="check"><input type="radio" name="devSource" id="devExisting">选择已有 EScreen 工程</label>
+      <div class="row" id="devFolderRow"><input id="devFolder" aria-label="工程目录" readonly><button id="devPick" data-i="folder">浏览</button></div>
+      <label id="devVolumeRow" hidden>本机开发环境中的工程<select id="devVolume"></select></label>
+      <p id="devDestination"></p>
+    </section>
+    <section id="devResult" class="stack" hidden>
+      <div id="devFacts"></div>
+      <button id="identitySetup" class="link" aria-haspopup="dialog" hidden>管理开发签名与键盘信任</button>
+      <p id="devShareHint" hidden>以后想把应用合并到官方工程？从首页「贡献到主线」按提示配置 Git 和 GitHub CLI、创建 Fork 和提交 PR。</p>
+      <p id="devCopilot">打开工程后，在 VS Code 内置 Copilot 中登录并发送一条消息，确认可以对话。工作台登录与 Copilot 登录相互独立。</p>
+      <a href="https://code.visualstudio.com/docs/setup/copilot" target="_blank" rel="noreferrer">查看 Copilot 登录方法 ↗</a>
+    </section>
+    <section id="devHelp" class="stack" aria-live="polite" hidden></section>
+    <div id="devTrial" hidden></div>
+    <p id="devStatus" role="status"></p><p id="devError" class="error" role="alert" hidden></p>
+    <details id="devDetails" hidden><summary>技术详情</summary><pre></pre></details>
+    <details id="devAdvanced">
+      <summary>高级选项</summary>
+      <p>熟悉开发工具？你可以自行配置环境，之后也能从首页「开发环境」继续设置。</p>
+      <div id="devFirmware" hidden>
+        <button id="devFirmwareOpen" class="link">打开 Ubuntu 固件工作区</button>
+        <p id="devFirmwareHint" role="status">仅用于固件开发。首次在 Docker 数据盘准备 Ubuntu 工具，不自动下载源码。若想换盘，请先在 Docker Desktop 调整数据盘位置。</p>
+      </div>
+      <button id="devManualSetup" class="link" aria-haspopup="dialog">退出向导，手动配置开发环境</button>
+    </details>
+  </div>
+  <div class="actions"><button id="devBack">上一步</button><button id="devOther" class="link"></button>
+    <span class="spacer"></span><button id="devNext" class="primary"></button></div>
+</dialog>
+<dialog id="devExit" class="setupPrompt" aria-labelledby="devExitTitle">
+  <div class="title"><h2 id="devExitTitle">改为手动配置开发环境？</h2></div>
+  <div class="body"><p id="devExitReason"></p><p id="devExitError" role="alert" class="error" hidden></p></div>
+  <div class="actions"><button id="devPause">手动配置，进入工作台</button><button class="primary" data-close autofocus>继续设置</button></div>
+</dialog>
 <dialog id="guide" aria-labelledby="guideTitle">
   <div class="title">
-    <h2 id="guideTitle" data-i="book">连接与开发</h2><span class="spacer"></span>
+    <h2 id="guideTitle" data-i="book">键盘连接与安装授权</h2><span class="spacer"></span>
     <button id="guideLearn" class="link" hidden>如何提需求？</button>
     <button class="icon" data-i="x" id="guideClose" aria-label="关闭指南"></button>
   </div>
@@ -421,6 +537,7 @@
         </div>
         <textarea id="flowInstructions" aria-label="手动复制接入说明" readonly hidden rows="4"></textarea>
         <div id="flowResult" class="linkState" role="status" hidden></div>
+        <div id="flowSigning" hidden></div>
         <button class="link" id="flowChange" hidden></button>
       </section>
       <button class="link" id="flowManage" hidden></button>
@@ -489,6 +606,7 @@
     <div id="ownerAccount" hidden>
       <strong id="ownerName"></strong>
       <p id="ownerInfo">新应用默认使用这个用户名作为作者。</p>
+      <button type="button" class="link" id="identitySettings" aria-haspopup="dialog" hidden>管理开发者身份与键盘信任</button>
     </div>
     <div class="boardProfile"><strong id="modelName">未连接设备</strong><span id="modelDetails" hidden></span>
       <p>正常使用时通过 ADB 连接，升级固件时选择对应的下载设备。</p>
@@ -617,7 +735,7 @@
   </div>
 </dialog>
 <dialog id="pgsDialog" aria-labelledby="pgsTitle">
-  <div class="title"><h2 id="pgsTitle" data-i="monitor">编译与设备</h2><button class="icon" data-i="x" data-close aria-label="关闭"></button></div>
+  <div class="title"><h2 id="pgsTitle" data-i="monitor">编译与设备</h2><button id="devManage" class="link" hidden>切换开发方式</button><button class="icon" data-i="x" data-close aria-label="关闭"></button></div>
   <div class="body">
     <p>选择工程所在的电脑和连接键盘的电脑。</p>
     <div class="pgsPair">
@@ -635,7 +753,9 @@
         <dt>键盘屏幕</dt><dd id="pgsDevice"></dd>
       </dl>
     </div>
+    <div id="pgsSigning" hidden></div>
     <div class="row" id="pgsOptions">
+      <button id="forgetProject" class="link" hidden>忘记此项目</button>
       <button id="pgsConnect" class="link">连接编译机</button>
       <button id="pgsAuthorize" class="link">管理程序授权</button>
       <button id="pgsCopy" class="link" hidden>复制接入说明</button>
@@ -647,7 +767,7 @@
         <input id="projectFolder" placeholder="选择已有工程根目录" spellcheck="false" autocomplete="off">
         <button id="pickProject" data-i="folder">选择目录</button>
       </div>
-      <p>将以 SSH 登录账户运行工程中的 PGS CLI，请只选择可信工程。</p>
+      <p id="checkoutHint">只选择可信项目。下次连接同一账户和键盘时，将自动接入并重新检查。</p>
       <button id="attachProject" class="primary" disabled>接入并检查</button>
     </section>
     <label id="pgsManual" hidden>请手动复制给 AI<textarea id="pgsText" rows="5" readonly></textarea></label>
@@ -866,6 +986,15 @@
     <label id="rememberTerm" hidden>免登录时长<select id="rememberMinutes" autocomplete="off"></select></label>
     <p id="loginError" role="alert" class="error" hidden></p>
     <button id="loginSubmit" class="primary" type="submit">进入工作台</button>
+    <div id="githubHelp" class="stack" hidden>
+      <p>没有 GitHub 账号？<a target="_blank" rel="noopener noreferrer" href="https://github.com/signup">注册 GitHub ↗</a>，再回来登录。</p>
+      <div class="row"><strong>网络延迟</strong><span class="spacer"></span><button type="button" id="networkRetry" class="link">重新检测网络</button></div>
+      <div id="networkHint" role="status" aria-live="polite">
+        <div title="github.com"><span>GitHub</span><strong id="githubLatency"></strong></div>
+        <div title="registry-1.docker.io/v2/"><span>Docker Hub 镜像仓库</span><strong id="dockerLatency"></strong></div>
+        <p id="networkAdvice" hidden></p>
+      </div>
+    </div>
   </form>
 </dialog>
 <dialog id="githubFlow" aria-labelledby="githubTitle">
@@ -904,13 +1033,111 @@
     <button class="primary" id="verifyRun">开始验证</button>
   </form>
 </dialog>
+<dialog id="appCompare" aria-labelledby="compareTitle">
+  <div class="title"><h2 id="compareTitle" data-i="compare">应用信息对比</h2><button class="icon" data-i="x" data-close aria-label="关闭对比"></button></div>
+  <div class="body">
+    <p role="status" id="compareNote"></p>
+    <table aria-label="开发工程和实机应用信息" id="compareTable" hidden>
+      <thead><tr><th scope="col">信息</th><th scope="col">开发工程</th><th scope="col">实机应用</th></tr></thead>
+      <tbody id="compareRows"></tbody>
+    </table>
+  </div>
+  <div class="actions"><button id="compareRefresh" class="link" data-i="refresh">刷新对比</button>
+    <span class="spacer"></span><button id="compareJump" hidden></button><button data-close class="primary">关闭</button></div>
+</dialog>
+<dialog id="appInfoDialog" aria-labelledby="appInfoTitle">
+  <div class="title"><h2 data-i="edit" id="appInfoTitle">编辑应用信息</h2>
+    <button id="appInfoClose" class="icon" data-i="x" aria-label="关闭"></button></div>
+  <form id="appInfoForm" class="body">
+    <p id="appInfoNote">保存在编译机的工程中，不会直接修改实机。</p>
+    <div class="grid">
+      <label>应用版本<input name="version" id="appInfoVersion" required maxlength="32" placeholder="例如 1.0.1-dev" autocomplete="off" spellcheck="false"></label>
+      <label>作者<input name="author" required maxlength="128" autocomplete="off"></label>
+    </div>
+    <div class="row" id="versionHelper"><span id="appVersionHint"></span><button type="button" id="nextVersion" class="link"></button></div>
+    <div class="grid">
+      <label>中文名称<input name="name_zh" required maxlength="128"></label>
+      <label>英文名称<input name="name_en" required maxlength="128" lang="en"></label>
+    </div>
+    <label>中文简介<textarea name="description_zh" rows="2" required maxlength="512"></textarea></label>
+    <label>英文简介<textarea name="description_en" rows="2" required maxlength="512" lang="en"></textarea></label>
+    <p id="appInfoError" role="alert" class="error" hidden></p>
+  </form>
+  <div class="actions"><button id="appInfoCancel">取消</button>
+    <button id="appInfoReload" class="link" hidden>重新读取</button>
+    <button type="submit" form="appInfoForm" id="appInfoSave" class="primary">保存到工程</button></div>
+</dialog>
+<dialog id="appActionDialog" class="setupPrompt" aria-labelledby="appActionTitle">
+  <div class="title"><h2 id="appActionTitle"></h2></div>
+  <div class="body"><p id="appActionText"></p><p id="appActionHint" class="policyNote"></p>
+    <code id="appActionPin" hidden></code></div>
+  <div class="actions"><button data-close autofocus>取消</button><button id="appActionConfirm"></button></div>
+</dialog>
+<dialog id="officialDialog" class="setupPrompt" aria-labelledby="officialTitle">
+  <div class="title"><h2 id="officialTitle">官方应用</h2><button class="icon" data-i="x" data-close aria-label="关闭"></button></div>
+  <div class="body stack">
+    <p id="officialStatus" role="status"></p>
+    <div id="officialItems" class="stack"></div>
+    <details id="officialSignature" hidden><summary>官方签名已核验 · 查看公钥指纹</summary><code></code></details>
+  </div>
+  <div class="actions"><button data-close autofocus id="officialCancel">关闭</button>
+    <button id="officialGo" class="primary" hidden>重新获取</button></div>
+</dialog>
+<dialog id="deviceRemoveDialog" class="setupPrompt" aria-labelledby="deviceRemoveHeading">
+  <div class="title"><h2 id="deviceRemoveHeading">从实机卸载</h2></div>
+  <div class="body">
+    <strong id="deviceRemoveApp"></strong>
+    <p id="deviceRemoveImpact" class="policyNote" data-mode="full" role="status"></p>
+    <p id="deviceRemoveNote">保留工程源码、个人数据和共享运行库。</p>
+  </div>
+  <div class="actions"><button data-close autofocus>取消</button>
+    <button id="deviceRemoveConfirm" class="remove" disabled>确认卸载</button></div>
+</dialog>
 <dialog id="appPicker" aria-label="选择应用">
-  <div class="title"><h2>选择一个应用</h2><button class="icon" data-i="x" data-close aria-label="关闭列表"></button></div>
+  <div class="title"><h2 id="appPickerHeading">选择一个应用</h2><button class="icon" data-i="x" data-close aria-label="关闭列表"></button></div>
 </dialog>
 <dialog id="discardRequest" class="setupPrompt" aria-labelledby="discardTitle">
   <div class="title"><h2 id="discardTitle">说明还没有复制</h2></div>
   <div class="body"><p>离开后，刚才输入的内容会丢失，不会保存为草稿。</p></div>
   <div class="actions"><button class="danger" id="discardConfirm">放弃内容</button><button data-close class="primary" autofocus>继续编辑</button></div>
+</dialog>
+<dialog id="identityDialog" aria-labelledby="identityTitle">
+  <div class="title"><h2 id="identityTitle" data-i="shield">开发者身份</h2><button class="icon" data-i="x" data-close aria-label="关闭"></button></div>
+  <div class="body stack">
+    <section id="identityAccount" class="stack">
+      <strong id="identityOwner"></strong>
+      <p>GitHub 账号只用于标识身份，不保存私钥。换电脑后请从备份恢复，不要重新生成。</p>
+    </section>
+    <section id="identityRemote" class="stack" hidden>
+      <strong>当前工程使用 Linux 编译账户的签名</strong>
+      <p>双机签名留在 Linux 上，不使用接板电脑的密钥。请在开发设置中检查工程，再核对并信任编译账户的公钥。</p>
+      <code id="identityRemoteDigest" hidden></code>
+      <button id="identityCompiler" class="primary">核对编译账户签名</button>
+      <button id="identityManageLocal" class="link">管理本机签名与备份</button>
+    </section>
+    <section id="identityLocal" class="stack" hidden>
+      <strong id="identityState"></strong>
+      <div id="identityDigest" hidden><small>开发公钥指纹 · SHA-256</small><code></code></div>
+      <div class="row">
+        <button id="identityCreate" class="primary" hidden>创建开发签名</button>
+        <button id="identityBackup" hidden>备份私钥</button>
+        <button id="identityRestore">从备份恢复</button>
+      </div>
+      <small>备份文件包含未加密的私钥，请妥善保存，不要上传到仓库或发送给 AI。</small>
+      <section id="identityReview" class="stack" hidden>
+        <strong>待恢复的公钥指纹</strong><code></code>
+        <p>请核对指纹。恢复不会更改键盘信任。如有不同的本机密钥，将先保留原密钥的备份。</p>
+        <div class="row"><button id="identityCancel">取消</button><button id="identityApply" class="primary">确认恢复</button></div>
+      </section>
+    </section>
+    <section id="identityKeyboard" class="stack" hidden>
+      <strong>键盘信任 · 本机开发签名</strong>
+      <p id="identityTrustState"></p>
+      <div class="row"><button id="identityCheck">检查键盘信任</button><button id="identityTrust" class="primary" hidden>让键盘信任此公钥</button></div>
+    </section>
+    <p id="identityMessage" role="status"></p>
+  </div>
+  <div class="actions"><button data-close>关闭</button></div>
 </dialog>
 <dialog id="handoffDialog" aria-labelledby="handoffTitle">
   <div class="title"><h2 data-i="spark" id="handoffTitle">继续开发</h2><button class="icon" data-i="x" data-leave aria-label="关闭"></button></div>
@@ -918,6 +1145,7 @@
     <div id="workspaceFields">
       <label>你想做什么？<select id="handoffGoal">
         <option value="revise">继续开发</option><option value="develop">新建应用</option>
+        <option value="authorization">授权入口</option>
         <optgroup label="只读检查">
           <option value="failure">排查失败原因</option><option value="connect">检查键盘连接</option><option value="boot">核验启动结果</option>
         </optgroup>

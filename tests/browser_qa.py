@@ -25,20 +25,618 @@ class Browser(SSHFixture):
         self.assertFalse(await form.locator('input[type="password"], #passwordOnly').count())
         self.assertTrue(await page.is_visible("#rememberDevice"))
         self.assertFalse(await page.is_checked("#rememberDevice"))
-        self.assertEqual(await form.locator("button:visible").count(), 1)
+        self.assertEqual(await form.locator("button[type=submit]:visible").count(), 1)
         self.assertTrue(await page.is_visible("#loginSubmit:focus"))
         self.assertFalse(await page.is_visible("main"))
 
-    async def open_workstation(self, page, service, *, professional=False):
+    async def manual_setup(self, page):
+        await page.click("#devAdvanced summary")
+        await page.click("#devManualSetup")
+        await page.click("#devPause")
+        await page.wait_for_selector("body:not(.locked) #board")
+
+    async def open_workstation(self, page, service, *, professional=False, onboarding=False):
+        # Non-onboarding cases exercise a workstation whose user already
+        # opted into manual setup; the first-run cases use the real dialog.
+        if not onboarding:
+            service.development.save(onboarding="manual")
         await page.goto(service.launch_url())
         await self.check_setup_dialog(page)
         with github_device(service):
             await page.click("#loginSubmit")
-            await page.wait_for_selector("body:not(.locked) #board")
-
+            await page.wait_for_selector("#development[open]" if onboarding else "body:not(.locked) #board")
         if professional:
             await page.click("#proTab")
             await page.wait_for_selector("#channels .channel")
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux test SSH server")
+    async def test_development_password_and_verified_key(self):
+        self.enable_direct()
+        self.b.run = FakeTools()
+        async with async_playwright() as pw:
+            browser = await getattr(pw, os.getenv("RK_BROWSER", "chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            with listener(self.b) as service, patch("boardduet.editor.tools",
+                    return_value=dict(editor="/usr/bin/code", ssh=True, extension=True)):
+                self.link = service.stations
+                page = await browser.new_page()
+                page.set_default_timeout(10000)
+                await self.open_workstation(page, service, onboarding=True)
+                await page.click("#devRemote")
+                await page.wait_for_selector('#devNext:enabled:has-text("下一步")')
+                self.assertFalse(await page.is_visible("#devSSH"))
+                await page.click("#devNext")
+                await page.fill("#devAddress", "127.0.0.1")
+                await page.fill("#devUser", self.ssh.login)
+                await page.click("#devSSH details:first-of-type summary")
+                await page.fill("#devPort", str(self.cfg["port"]))
+                for _ in range(80):
+                    if service.development.data.get("progress", {}).get("port") == str(self.cfg["port"]):
+                        break
+                    await asyncio.sleep(.025)
+                await page.reload()
+                await page.wait_for_selector("#devSSH")
+                self.assertEqual(await page.input_value("#devPort"), str(self.cfg["port"]))
+                self.assertEqual(await page.input_value("#devUser"), self.ssh.login)
+                await page.click("#devNext")
+                await page.wait_for_selector('#devNext:has-text("信任并连接")')
+                self.assertEqual(await page.inner_text("#devFingerprint"), self.cfg["fingerprint"])
+                await page.click("#devNext")
+                await page.fill("#devPassword", self.cfg["password"])
+                await page.click("#devNext")
+                await page.click("#devKey")
+                await page.wait_for_selector('#devKeyHint:has-text("已通过独立免密连接验证")')
+                self.assertEqual(await page.input_value("#devPassword"), "")
+                self.assertFalse(self.b.programs.grants)
+                await page.click("#devNext")
+                await page.wait_for_selector("#devProject")
+                await page.click("#devPick")
+                await page.wait_for_selector("#folderPicker[open]")
+                self.assertIn("127.0.0.1", await page.inner_text("#folderOrigin"))
+                self.link.dispatch("station.disconnect", {})
+                await self.wait("idle")
+            await browser.close()
+
+    async def test_local_developer_identity_backup_and_keyboard_trust(self):
+        self.b.run = FakeTools()
+        self.b.cfg.update(adb="ADB1")
+        errors, exchanges = [], []
+        backup = self.home/"backup.bdidentity"
+        def exchange(board,name,row):
+            exchanges.append(row)
+            return dict(state="trusted" if "confirm" in row else "missing",
+                        fingerprint=row["proof"]["fingerprint"],revision="3"*64,
+                        apps=["other"],system=["setting"],granted=[],systems=[])
+        async with async_playwright() as pw:
+            engine = getattr(pw,os.getenv("RK_BROWSER","chromium"))
+            browser = await engine.launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            page = await browser.new_page(viewport={"width":390,"height":760})
+            page.set_default_timeout(7000)
+            page.on("pageerror",lambda exc:errors.append(str(exc)))
+            with patch.dict(os.environ,HOME=str(self.home)), listener(self.b) as service, \
+                    patch("boardduet.signing._exchange",side_effect=exchange), \
+                    patch("boardduet.developer_identity.choose_backup",return_value=backup):
+                self.assertTrue(service.developer_identity.folder.is_relative_to(self.home))
+                await self.open_workstation(page,service)
+                await page.click("#identityOpen")
+                await page.wait_for_selector('#identityOwner:has-text("TestUser")')
+                self.assertFalse(exchanges)
+                page.once("dialog",lambda d:d.accept())
+                await page.click("#identityCreate")
+                await page.wait_for_selector("#identityBackup")
+                fingerprint=await page.inner_text("#identityDigest code")
+                self.assertRegex(fingerprint,r"^[a-f0-9]{64}$")
+                await page.click("#identityCheck")
+                await page.wait_for_selector("#identityTrust")
+                self.assertNotIn("confirm",exchanges[0])
+                page.once("dialog",lambda d:d.dismiss())
+                await page.click("#identityTrust")
+                self.assertEqual(len(exchanges),1)
+                page.once("dialog",lambda d:d.accept())
+                await page.click("#identityTrust")
+                await page.wait_for_selector('#identityTrustState:has-text("已信任")')
+                self.assertEqual(exchanges[-1]["confirm"],dict(fingerprint=fingerprint,revision="3"*64,apps=[],system=[]))
+                self.assertFalse(await page.is_visible("#identityTrust"))
+                page.once("dialog",lambda d:d.accept())
+                await page.click("#identityBackup")
+                await page.wait_for_selector('#identityMessage:has-text("已保存")')
+                self.assertTrue(backup.is_file())
+                await page.click("#identityRestore")
+                await page.wait_for_selector("#identityReview")
+                self.assertEqual(await page.inner_text("#identityReview code"),fingerprint)
+                await page.click("#identityApply")
+                await page.wait_for_selector('#identityMessage:has-text("已恢复")')
+                self.assertNotIn("PRIVATE KEY",await page.content())
+                self.assertEqual(len(exchanges),2)
+                for width in (320,390,1024,1280,1440):
+                    await page.set_viewport_size({"width":width,"height":740})
+                    self.assertTrue(await page.locator("#identityDialog").evaluate("e=>e.scrollWidth<=e.clientWidth"))
+                    self.assertTrue(await page.evaluate("() => document.documentElement.scrollWidth<=innerWidth"))
+                self.assertFalse(self.b.programs.grants or self.b.run.writes or errors,errors)
+            await browser.close()
+
+    async def test_visible_contribution_onboarding_and_consent(self):
+        self.b.run = FakeTools()
+        root = self.home/"project"
+        (root/"tools").mkdir(parents=True)
+        (root/"tools/escreen").touch()
+        (root/"apps/demo").mkdir(parents=True)
+        async with async_playwright() as pw:
+            browser = await getattr(pw, os.getenv("RK_BROWSER", "chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            with listener(self.b) as service:
+                dev = service.development
+                dev.request(dict(op="select", mode="local", folder=str(root), trust=True))
+                calls = []
+                def github(p):
+                    calls.append(p["action"])
+                    return dict(stage="fork",login="fixture",fork="fixture/escreen",upstream="PhageStudioEscreen/escreen",base="master")
+                with patch("boardduet.contribute.request",side_effect=github):
+                    page = await browser.new_page(viewport={"width":390,"height":780})
+                    page.set_default_timeout(8000)
+                    await self.open_workstation(page,service)
+                    await page.wait_for_selector('#appNodes [data-id="demo"]',state="attached")
+                    await page.wait_for_selector("#contributeOpen:visible")
+                    self.assertFalse(calls)
+                    await page.click("#contributeOpen")
+                    await page.wait_for_selector('#contributionNext:has-text("创建 Fork")')
+                    self.assertEqual(await page.locator("#contributionSteps span").count(),6)
+                    self.assertIn("fixture/escreen",await page.inner_text("#contributionHint"))
+                    page.once("dialog", lambda dialog: dialog.dismiss())
+                    await page.click("#contributionNext")
+                    self.assertEqual(calls,["status"])
+                    await page.keyboard.press("Escape")
+                    self.assertFalse(await page.is_visible("#contribute"))
+                status = self.b.status
+                with patch.object(self.b,"status",side_effect=lambda *a,**kw:dict(status(*a,**kw),system="win32")), \
+                        patch("boardduet.contribute.request",side_effect=[dict(stage="git"),dict(stage="install")]), \
+                        patch("boardduet.dev_tools.install",return_value=dict(version="test")) as install:
+                    await page.wait_for_function('() => state.system==="win32"')
+                    await page.click("#contributeOpen")
+                    await page.wait_for_selector('#contributionHeading:text-is("安装 Git")')
+                    page.once("dialog",lambda dialog:dialog.dismiss())
+                    await page.click("#contributionNext")
+                    await page.wait_for_selector('#contributionHint:has-text("已取消安装")')
+                    install.assert_not_called()
+                    page.once("dialog",lambda dialog:dialog.accept())
+                    await page.click("#contributionNext")
+                    await page.wait_for_selector('#contributionHeading:text-is("安装 GitHub CLI")')
+                    install.assert_called_once_with("git",True)
+            await browser.close()
+
+    async def test_development_editor_return_and_windows_preflight(self):
+        self.b.run = FakeTools()
+        status = self.b.status
+        hardware = dict(cpu="AMD64", vendor="Intel", build=26300, ram=32*1024**3, free=88*1024**3,
+                        capability=True, firmware=False, whp=1, vmp=1, home="C:/Users/test")
+        tools = dict(editor="", containers=False, assets=dict(image=False,sdk=False,size=4096,offline=True),
+                     docker=dict(desktop=False, engine="missing", home=hardware["home"]))
+        async with async_playwright() as pw:
+            browser = await getattr(pw, os.getenv("RK_BROWSER", "chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            with listener(self.b) as service, patch.object(self.b, "status", side_effect=lambda *a, **kw:
+                    dict(status(*a, **kw), system="win32")):
+                original = service.development.request
+                calls = []
+                def host(params):
+                    calls.append(params["op"])
+                    if params["op"] == "environment":
+                        return hardware
+                    if params["op"] == "tools":
+                        return tools
+                    if params["op"] == "volumes":
+                        return dict(volumes=["bd-escreen-"+"a"*24])
+                    if params["op"] == "editorNetwork":
+                        return "ok"
+                    if params["op"] == "prepareAsset":
+                        self.assertTrue(params["confirm"])
+                        tools["assets"]["job"] = dict(id="fixture-"+params["asset"],asset=params["asset"],
+                                                        phase="build" if params["asset"]=="image" else "import")
+                        return dict(job=tools["assets"]["job"])
+                    if params["op"] == "assetProgress":
+                        job=tools["assets"].pop("job")
+                        self.assertEqual(params["id"],job["id"])
+                        tools["assets"][job["asset"]] = True
+                        return dict(phase="done",result=tools["assets"])
+                    if params["op"] == "startDocker":
+                        return {}
+                    return original(params)
+                with patch.object(service.development, "request", side_effect=host):
+                    page = await browser.new_page(viewport={"width": 390, "height": 700})
+                    page.set_default_timeout(8000)
+                    await self.open_workstation(page, service, onboarding=True)
+                    await page.click("#devLocal")
+                    await page.wait_for_selector('#devNext:enabled:has-text("下一步")')
+                    self.assertIn("监控程序正在运行", await page.inner_text("#devHostList"))
+                    self.assertNotIn("tools", calls)
+                    self.assertEqual(await page.inner_text('#devSteps [aria-current="step"]'), "检查虚拟化")
+                    self.assertEqual(await page.locator('#devHostList [data-check=pass]').count(), 7)
+                    await page.click("#devNext")
+                    await page.wait_for_selector('#devToolList:has-text("下载 Docker Desktop")')
+                    self.assertEqual(await page.locator('#devToolList [data-check=fail]').count(), 3)
+                    self.assertIn("Dev Containers",await page.inner_text("#devToolList"))
+                    self.assertNotIn("Git", await page.inner_text("#devToolList"))
+                    self.assertNotIn("installTool",calls)
+                    self.assertTrue(await page.is_disabled("#devNext"))
+                    self.assertNotIn("SSH", await page.inner_text("#devToolList"))
+                    self.assertTrue(await page.locator("#development .body").evaluate("el=>el.scrollWidth<=el.clientWidth"))
+                    await page.evaluate("window.open=(url)=>{window.download=url}")
+                    await page.click('#devToolList button:has-text("下载 VS Code")')
+                    self.assertEqual(await page.evaluate("window.download"),"https://code.visualstudio.com/download")
+                    tools["editor"] = "C:/Code.exe"
+                    tools["containers"] = True
+                    await page.evaluate("window.dispatchEvent(new Event('focus'))")
+                    await page.wait_for_selector('#devToolList [data-check=pass]:has-text("VS Code")')
+                    await page.reload()
+                    await page.wait_for_selector('#devToolList:has-text("下载 Docker Desktop")')
+                    self.assertEqual(calls.count("environment"), 1)
+                    tools["docker"].update(desktop=True, running=False, engine="offline", canStart=True)
+                    await page.click("#devOther")
+                    await page.click('#devToolList button:has-text("启动 ›")')
+                    await page.wait_for_selector('#devHint:has-text("等待 Docker")')
+                    self.assertEqual(calls.count("startDocker"), 1)
+                    tools["docker"].update(running=True, engine="ok", version="test",storage=dict(backend="docker-vmm",drive="C:",free=40000000000))
+                    await page.click("#devOther")
+                    await page.wait_for_selector("#devNext:enabled")
+                    self.assertEqual(await page.inner_text('#devSteps [aria-current="step"]'), "准备开发环境")
+                    await page.click("#devNext")
+                    await page.wait_for_selector('#devDisk:has-text("C:")')
+                    await page.click("#devDiskHelp")
+                    self.assertIn("VM resources", await page.inner_text("#devHelp"))
+                    self.assertNotIn("prepareAsset",calls)
+                    tools["docker"]["storage"]["drive"]="D:"
+                    await page.click("#devOther")
+                    await page.wait_for_selector('#devDisk:has-text("D:")')
+                    await page.click('#devNext:has-text("在本机制作镜像")')
+                    await page.wait_for_selector('#devStatus:has-text("在本机制作")')
+                    await page.reload()
+                    await page.click('#devNext:has-text("下一步")')
+                    self.assertEqual(calls.count("prepareAsset"),1)
+                    await page.wait_for_selector('#devNext:has-text("导入 SDK")')
+                    await page.reload()
+                    await page.click('#devNext:has-text("导入 SDK")')
+                    await page.click('#devNext:has-text("下一步")')
+                    self.assertEqual(calls.count("prepareAsset"),2)
+                    await page.wait_for_selector("#devProject")
+                    self.assertFalse(await page.is_visible("#devPick"))
+                    self.assertIn("Docker", await page.inner_text("#devDestination"))
+                    await page.click("#devExisting")
+                    await page.wait_for_selector("#devVolume")
+                    await page.select_option("#devVolume","bd-escreen-"+"a"*24)
+                    self.assertFalse(await page.is_visible("#devFolder"))
+                    self.assertTrue(await page.is_enabled("#devNext"))
+                    await page.reload()
+                    await page.wait_for_selector("#devProject")
+                    await page.wait_for_function('() => $("devVolume").value.endsWith("aaaaaaaa")')
+                    await page.click("#devBack")
+                    await page.wait_for_selector('#devPhases [aria-current=step]:has-text("SDK")')
+                    await page.click("#devBack")
+                    await page.click("#devBack")
+                    await page.wait_for_selector("#devToolList")
+                    await page.click("#devBack")
+                    await page.wait_for_selector("#devHostList")
+                    self.assertNotIn("installTool",calls)
+                    self.assertFalse(self.b.programs.grants or self.b.run.writes)
+            await browser.close()
+
+    async def test_pinned_image_onboarding_and_resume(self):
+        from boardduet import dev_sources
+        self.b.run = FakeTools()
+        status = self.b.status
+        ref = dev_sources.image_reference(dev_sources.load()["image"])
+        version = ref.split("@")[0].rsplit(":", 1)[1]
+        async with async_playwright() as pw:
+            browser = await getattr(pw, os.getenv("RK_BROWSER", "chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            with listener(self.b) as service, patch.object(self.b, "status", side_effect=lambda *a, **kw:
+                    dict(status(*a, **kw), system="win32")):
+                dev = service.development
+                dev.save(progress=dict(mode="local", step=3, part="image", resume=True, paused=False))
+                original = dev.request
+                attempts = []
+                assets = dict(image=False, imageRef=ref, imageSource="pull", sdk=False, sdkSource="download", size=96*1048576)
+
+                def request(params):
+                    if params["op"] == "tools":
+                        return dict(editor="Code.exe", containers=True, docker=dict(home="C:/Work"), assets=assets)
+                    if params["op"] == "prepareAsset":
+                        attempts.append((params["asset"], params["confirm"], params["local"]))
+                        if params["asset"] == "image":
+                            assets.update(image=True)
+                        elif not assets.get("sdkPartial"):
+                            assets.update(sdkPartial=8*1048576)
+                            return dict(job=dict(phase="failed",code="SDK_INTERRUPTED",error="已保留下载进度。"))
+                        else:
+                            assets.update(sdk=True, sdkSource="cache", sdkPartial=0)
+                        return dict(job=dict(phase="done",result=assets))
+                    return original(params)
+
+                with patch.object(dev, "request", side_effect=request):
+                    page = await browser.new_page(viewport={"width":390, "height":720})
+                    page.set_default_timeout(8000)
+                    await self.open_workstation(page, service, onboarding=True)
+                    await page.wait_for_selector('#devHint:has-text("无需单独登录镜像仓库")')
+                    self.assertIn(version, await page.inner_text("#devAssetList"))
+                    self.assertFalse(attempts)
+                    await page.click('#devNext:has-text("获取开发镜像")')
+                    await page.wait_for_selector('#devAssetList:has-text("已准备")')
+                    self.assertFalse(await page.is_visible("#devBuildInstead"))
+                    await page.reload()
+                    await page.wait_for_selector('#devHint:has-text("无需重复下载")')
+                    await page.click('#devNext:has-text("下一步")')
+                    await page.wait_for_selector('#devHint:has-text("不用下载完整固件源码")')
+                    self.assertEqual(attempts, [("image", True, False)])
+                    await page.click('#devNext:has-text("下载并校验 SDK")')
+                    await page.wait_for_selector('#devError:has-text("已保留下载进度")')
+                    await page.reload()
+                    await page.wait_for_selector('#devHint:has-text("8.0 / 96.0 MB")')
+                    await page.click('#devNext:has-text("继续下载 SDK")')
+                    await page.wait_for_selector('#devHint:has-text("无需重复下载")')
+                    await page.wait_for_selector('#devNext:enabled:has-text("下一步")')
+                    self.assertEqual(attempts, [("image", True, False), ("sdk", True, False), ("sdk", True, False)])
+            await browser.close()
+
+    async def test_missing_distribution_does_not_fake_success_or_autofallback(self):
+        self.b.run = FakeTools()
+        status = self.b.status
+        async with async_playwright() as pw:
+            browser = await getattr(pw, os.getenv("RK_BROWSER", "chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            with listener(self.b) as service, patch.object(self.b, "status", side_effect=lambda *a, **kw:
+                    dict(status(*a, **kw), system="win32")):
+                dev = service.development
+                dev.save(progress=dict(mode="local", step=3, part="image", resume=True, paused=False))
+                original = dev.request
+                attempts = []
+                assets = dict(image=False, sdk=False, imageSource="pull", sdkSource="manifest", size=0)
+                def request(params):
+                    if params["op"] == "tools":
+                        return dict(editor="Code.exe",containers=True,docker=dict(home="C:/Work"),assets=assets)
+                    if params["op"] == "prepareAsset":
+                        attempts.append(params.get("local"))
+                        if not params.get("local"):
+                            if len(attempts) == 1:
+                                return dict(job=dict(phase="failed",code="IMAGE_ACCESS",error="镜像仓库拒绝了下载请求。"))
+                            raise Fault("IMAGE_MISSING", "仓库中未找到指定镜像。")
+                        assets.update(image=True,imageSource="build")
+                        return dict(job=dict(phase="done",result=assets))
+                    return original(params)
+
+                with patch.object(dev, "request", side_effect=request):
+                    page = await browser.new_page(viewport={"width": 390, "height": 720})
+                    page.set_default_timeout(8000)
+                    await self.open_workstation(page, service, onboarding=True)
+                    await page.click('#devNext:has-text("获取开发镜像")')
+                    await page.wait_for_selector('#devError:has-text("镜像仓库拒绝")')
+                    self.assertEqual(attempts, [False])
+                    await page.click('#devNext:has-text("获取开发镜像")')
+                    await page.wait_for_selector('#devError:has-text("未找到指定镜像")')
+                    self.assertEqual(attempts, [False, False])
+                    await page.click('#devBuildInstead:has-text("在本机制作")')
+                    await page.click('#devNext:has-text("下一步")')
+                    await page.wait_for_selector('#devHint:has-text("校验清单")')
+                    self.assertTrue(await page.is_disabled("#devNext"))
+                    self.assertEqual(attempts, [False, False, True])
+                    await page.click('#devBuildInstead:has-text("改用 Linux")')
+                    await page.wait_for_selector("#devModes")
+                    self.assertNotIn("onboarding",dev.data)
+            await browser.close()
+
+    async def test_virtualization_help_and_resume(self):
+        self.b.run = FakeTools()
+        status = self.b.status
+        hardware = dict(cpu="AMD64", vendor="AMD", build=26300, ram=8*1024**3, free=88*1024**3,
+                        capability=False, firmware=False, whp=2, vmp=2, home="C:/Users/test")
+        async with async_playwright() as pw:
+            browser = await getattr(pw, os.getenv("RK_BROWSER", "chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            with listener(self.b) as service, patch.object(self.b, "status", side_effect=lambda *a, **kw:
+                    dict(status(*a, **kw), system="win32")):
+                original = service.development.request
+                settings = []
+                def host(params):
+                    if params["op"] == "environment":
+                        return hardware
+                    if params["op"] == "windowsSettings":
+                        settings.append(params["section"])
+                        return {}
+                    return original(params)
+                with patch.object(service.development, "request", side_effect=host):
+                    page = await browser.new_page()
+                    page.set_default_timeout(8000)
+                    await self.open_workstation(page, service, onboarding=True)
+                    await page.click("#devLocal")
+                    await page.click('#devHostList [data-check=fail]:has-text("硬件虚拟化")')
+                    text = await page.inner_text("#devHelp")
+                    self.assertLess(text.index("SVM Mode"), text.index("Intel VT-x"))
+                    self.assertIn("Enabled", text)
+                    self.assertTrue(await page.is_disabled("#devNext"))
+                    self.assertFalse(settings)
+                    await page.click("#devHelp button")
+                    await page.click('#devHostList button:has-text("虚拟机平台")')
+                    await page.click("#devHelp button")
+                    await page.wait_for_selector("#devOther:enabled")
+                    self.assertEqual(settings, ["recovery","features"])
+                    hardware.update(firmware=True, whp=1, vmp=1, vendor="Intel")
+                    await page.reload()
+                    await page.wait_for_selector('#devNext:enabled:has-text("下一步")')
+                    await page.click('#devHostList [data-check=pass]:has-text("硬件虚拟化")')
+                    text = await page.inner_text("#devHelp")
+                    self.assertLess(text.index("Intel VT-x"),text.index("SVM Mode"))
+                    self.assertEqual(await page.inner_text('#devSteps [aria-current="step"]'), "检查虚拟化")
+            await browser.close()
+
+    async def test_firmware_home_is_optional_and_does_not_select_a_mode(self):
+        self.b.run=FakeTools()
+        status=self.b.status
+        async with async_playwright() as pw:
+            browser=await getattr(pw,os.getenv("RK_BROWSER","chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            page=await browser.new_page(viewport={"width":390,"height":740})
+            page.set_default_timeout(7000)
+            with listener(self.b) as service, patch.object(self.b,"status",side_effect=lambda *a,**kw:
+                    dict(status(*a,**kw), system="win32")), patch.object(service.development,"container"), \
+                    patch("boardduet.dev_volume.open_firmware",side_effect=[Fault("DOCKER_FAILED","请启动 Docker Desktop"),dict(editor=False)]) as launch:
+                await self.open_workstation(page,service,onboarding=True)
+                await page.click("#devAdvanced summary")
+                launch.assert_not_called()
+                await page.click("#devFirmwareOpen")
+                await page.wait_for_selector('#devFirmwareHint:has-text("请启动 Docker Desktop")')
+                await page.click("#devFirmwareOpen")
+                await page.wait_for_selector('#devFirmwareHint:has-text("终端")')
+                self.assertEqual(launch.call_count,2)
+                self.assertTrue(await page.is_visible("#devModes"))
+                self.assertNotIn("active",service.development.data)
+                self.assertNotIn("onboarding",service.development.data)
+                await page.click("#devRemote")
+                await page.click("#devAdvanced summary")
+                self.assertFalse(await page.is_visible("#devFirmwareOpen"))
+            await browser.close()
+
+    async def test_development_windows_first_launch_pause_and_switch(self):
+        self.b.run = FakeTools()
+        doctor = self.b.status
+        async with async_playwright() as pw:
+            browser = await getattr(pw, os.getenv("RK_BROWSER", "chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            with listener(self.b) as service, patch.object(self.b, "status", side_effect=lambda *a, **kw:
+                    dict(doctor(*a, **kw), system="win32")), patch("boardduet.editor.discover", return_value=None):
+                page = await browser.new_page(viewport={"width": 390, "height": 800})
+                page.set_default_timeout(6000)
+                await self.open_workstation(page, service, onboarding=True)
+                await page.wait_for_selector("#devModes")
+                self.assertEqual(await page.locator("#devSteps li").count(), 5)
+                self.assertTrue(await page.locator("#development").evaluate("el=>el.scrollWidth<=el.clientWidth"))
+                await page.click("#devRemote")
+                await page.wait_for_selector('#devToolList:has-text("下载 VS Code")')
+                self.assertTrue(await page.is_disabled("#devNext"))
+                self.assertFalse(await page.is_visible("main"))
+                self.assertFalse(await page.locator("#devClose").count())
+                self.assertEqual(await page.locator("#development").evaluate(
+                    "node=>getComputedStyle(node,'::backdrop').backgroundColor"), "rgb(241, 246, 245)")
+                await page.keyboard.press("Escape")
+                await page.mouse.click(2, 2)
+                self.assertTrue(await page.is_visible("#development"))
+                await page.reload()
+                await page.wait_for_selector('#devToolList:has-text("下载 VS Code")')
+                self.assertFalse(await page.is_visible("main"))
+                await page.click("#devAdvanced summary")
+                await page.click("#devManualSetup")
+                await page.keyboard.press("Escape")
+                self.assertTrue(await page.is_visible("#development"))
+                self.assertNotIn("onboarding", service.development.data)
+                await page.click("#devManualSetup")
+                await page.click("#devPause")
+                await page.wait_for_selector('#devSettings:has-text("继续设置")')
+                await page.reload()
+                await page.wait_for_selector('#devSettings:has-text("继续设置")')
+                self.assertFalse(await page.is_visible("#development"))
+                self.assertEqual(service.development.data["onboarding"], "manual")
+                self.assertNotIn("active", service.development.data)
+                await page.click("#devSettings")
+                await page.click("#devSwitch")
+                await page.click("#devRemote")
+                await page.wait_for_selector('#devToolList:has-text("Remote - SSH")')
+                self.assertFalse(await page.is_visible("#devSSH"))
+                await page.click("#devBack")
+                await page.keyboard.press("Escape")
+                self.assertTrue(await page.is_visible("#devModes"))
+                await self.manual_setup(page)
+                self.assertTrue(await page.is_visible("#deviceHome"))
+            await browser.close()
+
+    @unittest.skipUnless(os.getenv("ESCREEN_TEST_CLI"), "EScreen checkout")
+    async def test_development_linux_without_device(self):
+        root = Path(os.environ["ESCREEN_TEST_CLI"]).resolve(strict=True).parents[1]
+        self.b.run = FakeTools()
+        async with async_playwright() as pw:
+            browser = await getattr(pw, os.getenv("RK_BROWSER", "chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            with listener(self.b) as service, patch("boardduet.editor.launch") as launch, \
+                    patch("boardduet.editor.discover", return_value=Path("/usr/bin/code")):
+                page = await browser.new_page(viewport={"width": 1280, "height": 800})
+                page.set_default_timeout(8500)
+                await self.open_workstation(page, service, onboarding=True)
+                await page.click("#devLocal")
+                await page.wait_for_selector('#devToolList [data-check=pass]:has-text("VS Code")')
+                await page.click("#devNext")
+                await page.wait_for_selector('#devHostList [data-check=pass]:has-text("Python")')
+                await page.click("#devNext")
+                await page.click("#devExisting")
+                await page.locator("#devFolder").evaluate(
+                    "(el,path)=>{el.value=path;el.dispatchEvent(new Event('input'))}", str(root))
+                await page.click("#devNext")
+                await page.wait_for_selector('#devNext:has-text("验证模拟与打包")')
+                self.assertNotIn("先编辑工程", await page.inner_text("#development"))
+                await page.reload()
+                await page.wait_for_selector('#devNext:has-text("验证模拟与打包")')
+                self.assertFalse(await page.is_visible("main"))
+                if not os.getenv("BOARDDUET_TRIAL_QA"):
+                    await self.manual_setup(page)
+                    await page.wait_for_selector('#appNodes [data-id="template"]')
+                    await browser.close()
+                    return
+                with patch.dict(os.environ, HOME=str(self.home)):
+                    await page.click("#devNext")
+                    await page.wait_for_selector('#devNext:enabled:has-text("下一步"), #devError:visible', timeout=650000)
+                    self.assertIn("首帧", await page.inner_text("#devFacts"))
+                    self.assertEqual(await page.inner_text('#devSteps [aria-current="step"]'), "准备工程")
+                    await page.click("#devNext")
+                    self.assertIn("模板已编译并签名", await page.inner_text("#devFacts"))
+                await page.wait_for_selector('#devNext:has-text("打开 VS Code")')
+                self.assertFalse(self.b.programs.grants)
+                await page.click("#devNext")
+                await page.wait_for_selector('#devNext:has-text("选择应用")')
+                self.assertEqual(launch.call_args.args[0][-1], root.as_uri())
+                self.assertEqual(service.development.data["onboarding"], "configured")
+                await page.click("#devOther")
+                await page.click('#appNodes [data-id="template"]')
+                self.assertTrue(await page.is_enabled("#treeEdit"))
+                self.assertTrue(await page.is_enabled("#treePackage"))
+                self.assertFalse(await page.is_visible("#treeBuild"))
+                await page.click("#treeEdit")
+                await page.wait_for_selector("#appInfoDialog[open]")
+                await page.click("#appInfoCancel")
+                await page.reload()
+                await page.wait_for_selector('#appNodes [data-id="template"]')
+                self.assertFalse(await page.is_visible("#development"))
+            await browser.close()
+
+    async def test_network_hint_does_not_gate_login(self):
+        async with async_playwright() as pw:
+            browser = await getattr(pw, os.getenv("RK_BROWSER", "chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            with listener(self.b) as service:
+                page = await browser.new_page()
+                page.set_default_timeout(8000)
+                async def color(selector):
+                    value, dot, size = await page.locator(selector).evaluate("""node=>{
+                        const marker=getComputedStyle(node,"::before");
+                        return [getComputedStyle(node).color,marker.backgroundColor,marker.width];
+                    }""")
+                    self.assertEqual((dot, size), (value, "8px"))
+                    return value
+
+                with patch.object(service.network_latency, "check", side_effect=[
+                        dict(github=dict(status="ok", ms=249, first_ms=812), docker=dict(status="ok", ms=250)),
+                        dict(github=dict(status="ok", ms=399), docker=dict(status="ok", ms=400)),
+                        dict(github=dict(status="dns"), docker=dict(status="timeout"))]):
+                    await page.goto(service.launch_url())
+                    await self.check_setup_dialog(page)
+                    await page.wait_for_selector('#githubLatency[data-speed=fast]:has-text("249 ms")')
+                    self.assertEqual(await page.inner_text("#dockerLatency"), "250 ms")
+                    self.assertEqual(await page.get_attribute("#dockerLatency", "data-speed"), "good")
+                    self.assertEqual(await color("#githubLatency"), "rgb(8, 126, 113)")
+                    self.assertEqual(await color("#dockerLatency"), "rgb(21, 101, 192)")
+                    self.assertEqual(await page.locator("#githubHelp details").count(), 0)
+                    self.assertNotIn("812 ms", await page.inner_text("#githubHelp"))
+                    await page.click("#networkRetry")
+                    await page.wait_for_selector('#dockerLatency[data-speed=slow]:has-text("400 ms")')
+                    self.assertEqual(await page.get_attribute("#githubLatency", "data-speed"), "good")
+                    self.assertEqual(await color("#githubLatency"), "rgb(21, 101, 192)")
+                    self.assertEqual(await color("#dockerLatency"), "rgb(173, 86, 0)")
+                    self.assertFalse(await page.is_visible("#networkAdvice"))
+                    self.assertEqual(await page.get_attribute("#githubHelp a", "href"), "https://github.com/signup")
+                    await page.click("#networkRetry")
+                    await page.wait_for_selector('#networkHint:has-text("DNS")')
+                    self.assertEqual(await page.inner_text("#dockerLatency"), "连接超时")
+                    self.assertEqual(await page.get_attribute("#dockerLatency", "data-speed"), "error")
+                    self.assertEqual(await color("#dockerLatency"), "rgb(180, 54, 39)")
+                    self.assertNotIn("ms", await page.inner_text("#networkHint"))
+                    with github_device(service):
+                        await page.click("#loginSubmit")
+                        await page.wait_for_selector("#devModes")
+            await browser.close()
 
     async def test_local_program_review_and_revocation(self):
         self.b.run = FakeTools()
@@ -122,7 +720,7 @@ class Browser(SSHFixture):
             page.on("pageerror", lambda exc: errors.append(str(exc)))
             with listener(self.b) as service, patch("boardduet.program_bridge.program_uid", return_value=20001), \
                     patch("boardduet.program_bridge.peer_uid", return_value=20001), \
-                    patch("boardduet.deployment.exchange", side_effect=device), \
+                    patch("boardduet.deployment.exchange", side_effect=device) as exchange, \
                     patch("boardduet.screen.read_frame", side_effect=fake_frame) as reader:
                 atomic_json(self.b.state/"local.json", dict(port=service.server_port, token=service.secret))
                 await self.open_workstation(page, service)
@@ -180,6 +778,33 @@ class Browser(SSHFixture):
                 await page.wait_for_selector('#deployReceipt:has-text("1.1.0")')
                 self.assertEqual(len(device.applied), 1)
                 self.assertFalse(await page.is_visible("#programAlert"))
+                await page.wait_for_selector('#deployReceipt:has-text("已核对安装版本")')
+                # A later release for a development app is a backup, not a launchable update.
+                release = device(None, "ADB1", dict(action="plan", pick=device.pick))
+                release.update(current="2.0.0-dev", backup_only=True, backup_current="1.0.0",
+                               risks=["unofficial", "replace_release"])
+                active = dict(pick="launch:clock", app="clock", name="时钟", version="2.0.0-dev", source="lab",
+                              original=dict(version="1.0.0",source="lab"), restore="restore:clock")
+                calls = []
+                def backup(tool, target, params):
+                    calls.append(params["action"])
+                    if params["action"] == "list":
+                        return dict(items=[active, device(tool,target,params)["items"][0]], skipped=0)
+                    if params["action"] == "plan":
+                        return release
+                    self.assertEqual(params["accept"], release["risks"])
+                    return dict(token=release["token"],version=release["version"],verified="backed_up")
+                exchange.side_effect = backup
+                await page.click("#deployList")
+                await page.select_option("#deployPick", device.pick)
+                self.assertIn("更新正式版备份", await page.inner_text("#deployPick option:checked"))
+                await page.click("#deploySubmit")
+                await page.wait_for_selector('#deployReceipt:has-text("已更新正式版备份，未切换应用")')
+                self.assertIn("v1.0.0 → v1.1.0", await page.inner_text("#deployReceipt"))
+                self.assertIn("继续使用 v2.0.0-dev", await page.inner_text("#deployReceipt"))
+                self.assertNotIn("已核对安装版本", await page.inner_text("#deployReceipt"))
+                self.assertIn("已备份，未切换", await page.text_content("#appReceipts"))
+                self.assertEqual(calls, ["list", "plan", "apply"])
                 self.assertTrue(await page.locator("#pgsDialog").evaluate("el=>el.scrollWidth<=el.clientWidth"))
                 self.assertFalse(errors)
             await browser.close()
@@ -636,12 +1261,12 @@ class Browser(SSHFixture):
                 await page.click("#treeContinue")
                 await page.fill("#requestText", "番茄钟试听")
                 text = await page.input_value("#handoffText")
-                for value in (project["project"], "preview simulator pomodoro", "preview ready", "GOAL.md", "TODO.md",
+                for value in ("PROJECT=current", "preview simulator pomodoro", "preview ready", "GOAL.md", "TODO.md",
                               "DONE.md", "apps/pomodoro/docs/", "apps/icon.png", "96×96", "RGBA",
                               "apps/pomodoro/base/icon.png", "build pomodoro", "launch:pomodoro", "switch_app", "开发优先"):
                     self.assertEqual(text.count(value), 1, value)
                 self.assertTrue(text.startswith("【需求】请继续修改：番茄钟试听"))
-                self.assertEqual(text.count("/tmp/boardduet-"), 1)
+                self.assertEqual(text.count("$HOME/.cache/boardduet/"), 1)
                 self.assertNotIn("烧录任务", text)
                 self.assertNotIn("高风险操作先确认", text)
                 self.assertFalse(await page.locator("#workspacePath,#appIdInput").count())
@@ -810,9 +1435,15 @@ class Browser(SSHFixture):
                 await page.locator("#keyboardArt").evaluate("img => img.decode()")
                 self.assertTrue(await page.is_visible("#deviceHome"))
                 self.assertIn("本机直连", await page.inner_text("#siteLabel"))
-                await page.wait_for_selector('#stepTitle:has-text("确认下载设备")')
+                await page.wait_for_selector('#journey button:nth-child(2)[aria-current="step"]')
+                self.assertNotIn("下载设备", await page.inner_text("#stepTitle"))
                 for hidden in ("#channels", "#timeline", "#firmwareSide", "#adbTab"):
                     self.assertFalse(await page.is_visible(hidden))
+                await page.click('[data-goal="authorization"]')
+                await page.wait_for_selector('#pgsDialog[open] #toast:has-text("没有可用的授权入口")')
+                self.assertFalse(await page.is_visible("#handoffDialog"))
+                self.assertFalse(self.b.programs.summary())
+                await page.keyboard.press("Escape")
                 for goal in ("develop", "revise", "failure"):
                     await page.click(f'[data-goal="{goal}"]')
                     self.assertEqual(await page.input_value("#handoffGoal"), goal)
@@ -849,7 +1480,7 @@ class Browser(SSHFixture):
                 self.assertIn("devices.list", actions)
                 self.assertFalse(set(actions) & {"adb.console.open", "serial.open", "flash.scan",
                                                  "firmware.scan", "station.connect", "link.pair", "config.set"})
-                await page.click("#stepAction")
+                await page.click("#journey button:first-child")
                 self.assertTrue(self.b.devices.get("adb"))
                 await page.click("#loaderLater")
                 await page.wait_for_selector('#journey button:nth-child(2)[aria-current="step"]')
@@ -1536,7 +2167,7 @@ class Browser(SSHFixture):
                 await page.select_option("#rememberMinutes", "0")
                 with github_device(service):
                     await page.click("#loginSubmit")
-                    await page.wait_for_selector("body:not(.locked) #board")
+                    await self.manual_setup(page)
                 saved = await page.context.storage_state()
                 self.assertNotIn("TEST-CODE", json.dumps(saved))
                 self.assertEqual(len(saved["cookies"]), 1)
@@ -1618,7 +2249,7 @@ class Browser(SSHFixture):
                 start = await page.evaluate("performance.timeOrigin")
                 with github_device(service):
                     await page.click("#githubRetry")
-                    await page.wait_for_selector("body:not(.locked) #board")
+                    await self.manual_setup(page)
                 self.assertEqual(await page.evaluate("performance.timeOrigin"), start)
                 with github_device(service, uid=99):
                     await other.click("#loginSubmit")
@@ -1662,6 +2293,8 @@ class Browser(SSHFixture):
                     await page.keyboard.press("Escape")
                     with github_device(service):
                         await page.click("#loginSubmit:enabled")
+                        if address.startswith("http:"):
+                            await self.manual_setup(page)
                         await page.wait_for_selector("body:not(.locked) #board")
                     self.assertFalse(await page.context.cookies())
                     await page.click("#proTab")
@@ -1908,6 +2541,15 @@ class Browser(SSHFixture):
                 self.assertFalse(self.b.programs.summary()[0].get("used"))
                 self.assertFalse(self.link.saved["share"])
                 self.assertFalse(server.stations.status()["devices"])
+                await usb.keyboard.press("Escape")
+                await usb.click('[data-goal="authorization"]')
+                await usb.wait_for_selector("#handoffText:focus")
+                entry = await usb.input_value("#handoffText")
+                self.assertIn(grant["handle"], entry)
+                self.assertIn("--station="+grant["target"], entry)
+                self.assertNotIn(self.b.programs.grants[grant["id"]]["ticket"],entry)
+                await usb.keyboard.press("Escape")
+                await usb.click("#pgsOpen")
                 await linux.select_option("#pgsTarget", "local")
                 self.assertTrue(await linux.is_disabled("#pgsCheck"))
                 self.assertNotIn("在线", await linux.inner_text("#pgsDevice"))
@@ -1960,7 +2602,7 @@ class Browser(SSHFixture):
                 await page.check("#rememberDevice")
                 await page.click("#loginSubmit")
                 await page.wait_for_selector('#githubCode:has-text("DEMO-CODE")')
-                await page.wait_for_selector("body:not(.locked) #board")
+                await self.manual_setup(page)
                 await page.reload()
                 await page.wait_for_selector("body:not(.locked) #board")
                 await page.click('[data-goal="develop"]')
@@ -2004,7 +2646,7 @@ class Browser(SSHFixture):
                 self.assertFalse(await page.is_visible("main"))
                 with github_device(service):
                     await page.click("#loginSubmit:enabled")
-                    await page.wait_for_selector("body:not(.locked) #board")
+                    await self.manual_setup(page)
                 await page.click("#settings")
                 await page.wait_for_selector('#ownerName:has-text("@TestUser")')
                 self.assertFalse(await page.locator("#bindGithub").count())
@@ -2118,6 +2760,430 @@ class Browser(SSHFixture):
                 self.assertFalse(errors or self.b.run.writes, errors)
             await browser.close()
 
+    @unittest.skipUnless(sys.platform=="linux" and os.geteuid()!=0, "Linux SSH fixture")
+    async def test_workspace_edit_build_and_uninstall(self):
+        await self.check_workspace_actions("full")
+
+    @unittest.skipUnless(sys.platform=="linux" and os.geteuid()!=0, "Linux SSH fixture")
+    async def test_workspace_approval_and_mobile_editor(self):
+        await self.check_workspace_actions("ask")
+
+    async def check_workspace_actions(self,scope):
+        self.enable_direct()
+        self.b.run, self.b.file_runner = FakeTools(), FakeFiles()
+        self.b.cfg.update(adb="ADB1", rockusb="123")
+        project_fixture(self.home, signing=True)
+        for app in ("clock", "other", "menu"):
+            folder = self.home/"apps"/app/"base"
+            folder.mkdir(parents=True)
+            (folder/"info.json").write_text(json.dumps(dict(id=app, version="1.0.0", author="Studio",
+                name={"zh-cn":"时钟","en":"Clock"},description={"zh-cn":"时间","en":"Time"})))
+        manifest = self.home/"apps/clock/base/info.json"
+        installed, applied, approvals, errors = ["1.0.0"], [], [], []
+
+        def signing(board, web, parent, route, confirm):
+            board.programs.approval(route["grant"], parent, signer="a"*64)
+            if confirm:
+                approvals.append(confirm)
+            return dict(state="trusted", fingerprint="a"*64, previous="a"*64, revision="b"*64, changed=False,
+                        apps=[], system=[] if approvals else ["clock"], systems=["clock"] if approvals else [],
+                        granted=["clock"] if approvals else [])
+
+        def device(tool, target, request):
+            row = dict(app="clock", name="时钟", source="builtin")
+            original = dict(version="1.0.0", source="builtin")
+            if request["action"]=="list":
+                items = [dict(row,pick="launch:clock",version=installed[0],uninstall="uninstall:clock",system=True)] if installed else []
+                if items and installed[0].endswith("-dev"):
+                    items[0].pop("uninstall")
+                    items[0]["original"]=original
+                items.append(dict(row,pick="rollback:other",app="other",version="1.0.0"))
+                return dict(items=items,skipped=1,installed_complete=True)
+            remove = request["pick"]=="uninstall:clock"
+            restore = request["pick"]=="restore:clock"
+            dev = json.loads(manifest.read_bytes())["version"].removesuffix("-dev")+"-dev"
+            release = installed[0] if remove else "1.0.0" if restore else dev
+            if request["action"]=="plan":
+                if restore:
+                    return dict(row, current=installed[0], version=release, pick=request["pick"], token="e"*64, risks=[])
+                return dict(row, current=installed[0] if installed else "", token="d"*64,
+                            original=original,
+                            sha256="e"*64 if remove else digest(manifest), publisher="" if remove else "a"*64,
+                            core="test", risks=["remove_system"] if remove else ["unofficial"],
+                            install_runtime=False, required=0, pick=request["pick"], version=release)
+            applied.append(request.copy())
+            installed[:]=[] if remove else [release]
+            return dict(token=request["token"],version=release,verified="removed" if remove else "restored" if restore else "installed")
+
+        with patch("boardduet.signing.enrollment", side_effect=signing), patch("boardduet.deployment.exchange", side_effect=device):
+            async with async_playwright() as pw:
+                engine = getattr(pw, os.getenv("RK_BROWSER", "chromium"))
+                browser = await engine.launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+                page = await browser.new_page(viewport={"width":1280,"height":720})
+                page.set_default_timeout(14000)
+                page.on("pageerror",lambda exc:errors.append(str(exc)))
+                with listener(self.b) as service:
+                    service.linux_server = False
+                    self.link = service.stations
+                    await self.open_workstation(page,service)
+                    self.link.dispatch("station.connect",dict(self.cfg,direct=True))
+                    await self.wait("online")
+                    link = self.link.status()["program_link"]
+                    row = await asyncio.to_thread(self.link.request_connected,dict(
+                        board=self.b.cfg["board"],connection=link["connection"],user=link["user"],scope=scope,minutes=0))
+                    await page.click("#grantAllow")
+                    await page.wait_for_selector("#grantDecision",state="hidden")
+                    await asyncio.to_thread(self.link.compiler,"pgs.attach",dict(board=row["board"],compiler="connected",
+                        connection=link["connection"],grant=row["id"],target=row["target"],folder=str(self.home)),False)
+                    await page.reload()
+                    await page.click('#appNodes [data-id="other"]')
+                    await page.wait_for_selector('#treeInstalled:has-text("未安装")')
+                    self.assertFalse(await page.is_visible("#treeUninstall"))
+                    await page.click('#appNodes [data-id="menu"]')
+                    self.assertFalse(await page.is_visible("#treeBuild") or await page.is_visible("#treeUninstall"))
+                    await page.click('#appNodes [data-id="clock"]')
+                    await page.wait_for_selector("#treeUninstall:visible")
+                    await page.click("#deviceSource")
+                    self.assertTrue(await page.is_visible("#deviceApps"))
+                    self.assertFalse(await page.is_visible("#treeDetails"))
+                    await page.click("#projectSource")
+                    self.assertTrue(await page.is_visible("#treeDetails"))
+                    self.assertEqual(await page.locator("#appNodes [aria-selected=true]").get_attribute("data-id"), "clock")
+                    self.assertTrue(await page.locator("#treeDetails").evaluate("e=>e.scrollWidth<=e.clientWidth"))
+                    if scope=="ask":
+                        await page.set_viewport_size({"width":390,"height":710})
+                        await page.click("#workspaceSwitch")
+                    await page.click("#treeEdit")
+                    await page.fill("#appInfoVersion","1.2")
+                    self.assertTrue(await page.locator("#appInfoDialog").evaluate("e=>e.scrollWidth<=e.clientWidth"))
+                    await page.click("#appInfoSave")
+                    await page.wait_for_selector('#appInfoError:has-text("三段")')
+                    await page.fill("#appInfoVersion","1.0.0")
+                    await page.fill('#appInfoForm [name="author"]',"Lin")
+                    manifest.write_text(manifest.read_text()+"\n")
+                    await page.click("#appInfoSave")
+                    await page.click("#appInfoReload:visible")
+                    await page.wait_for_selector("#appInfoReload",state="hidden")
+                    self.assertEqual(await page.input_value('#appInfoForm [name="author"]'),"Studio")
+                    await page.fill('#appInfoForm [name="author"]',"Lin")
+                    await page.fill('#appInfoForm [name="name_zh"]',"我的时钟")
+                    await page.click("#appInfoSave")
+                    await page.wait_for_selector('#treeAuthor:has-text("Lin")')
+                    if scope=="ask":
+                        await page.keyboard.press("Escape")
+                        await page.set_viewport_size({"width":1280,"height":720})
+                    self.assertEqual(json.loads(manifest.read_bytes())["name"]["zh-cn"],"我的时钟")
+                    self.assertFalse(applied or approvals)
+                    await page.click("#treeBuild")
+                    await page.click('#appActionConfirm:has-text("允许并编译安装")')
+                    if scope=="ask":
+                        await page.click('#programRows button:has-text("允许新建一次")')
+                        await page.wait_for_selector('#programRows .deployCard.pending')
+                        self.assertFalse(applied)
+                        await page.check('#programRows .deployCard [value=unofficial]')
+                        await page.click('#programRows .deployCard button:has-text("确认安装")')
+                        await page.keyboard.press("Escape")
+                    await page.wait_for_selector('#treeInstalled:has-text("1.0.0-dev")')
+                    self.assertEqual(json.loads(manifest.read_bytes())["version"], "1.0.0")
+                    self.assertEqual(await page.inner_text("#treeOriginal"), "v1.0.0")
+                    self.assertFalse(await page.is_visible("#treeUninstall"))
+                    self.assertEqual(approvals[0]["system"],["clock"])
+                    self.assertEqual(len(applied),1)
+                    self.assertTrue(applied[0]["consume"])
+                    if scope=="full":
+                        for expected in (2,3):
+                            await page.click("#treeEdit")
+                            await page.fill("#appInfoVersion","1.0.1-dev")
+                            await page.fill('#appInfoForm [name="description_zh"]',"开发迭代 "+str(expected))
+                            await page.click("#appInfoSave")
+                            await page.wait_for_selector('#treeVersion:has-text("1.0.1-dev")')
+                            await page.click("#treeBuild:enabled")
+                            await page.wait_for_selector('#treeInstalled:has-text("1.0.1-dev")')
+                            for _ in range(80):
+                                if len(applied)==expected:
+                                    break
+                                await page.wait_for_timeout(100)
+                            self.assertEqual(len(applied),expected)
+                            self.assertFalse(await page.is_visible("#appInfoDialog"))
+                        self.assertEqual(len(approvals),1)
+                    installs=len(applied)
+                    await page.click("#treeRestore:enabled")
+                    await page.wait_for_selector("#deviceRemoveConfirm:enabled")
+                    self.assertIn("→ v1.0.0",await page.inner_text("#deviceRemoveApp"))
+                    await page.keyboard.press("Escape")
+                    self.assertEqual(len(applied),installs)
+                    await page.click("#treeRestore:enabled")
+                    await page.click('#deviceRemoveConfirm:has-text("确认恢复")')
+                    await page.wait_for_selector("#treeUninstall:visible")
+                    self.assertEqual(await page.inner_text("#treeInstalled"),"v1.0.0")
+                    self.assertFalse(await page.is_visible("#treeRestore"))
+                    self.assertEqual(applied[-1]["pick"],"restore:clock")
+                    self.assertEqual(len(applied),installs+1)
+                    installs=len(applied)
+                    await page.click("#treeUninstall")
+                    await page.click("#appActionDialog [data-close]")
+                    self.assertEqual(len(applied),installs)
+                    await page.click("#treeUninstall")
+                    await page.click('#appActionConfirm:has-text("确认卸载")')
+                    if scope=="ask":
+                        await page.wait_for_selector("#programRows .deployCard.pending")
+                        self.assertEqual(len(applied),installs)
+                        await page.check('#programRows .deployCard [value=remove_system]')
+                        await page.click('#programRows .deployCard button:has-text("确认卸载")')
+                        await page.keyboard.press("Escape")
+                    await page.wait_for_selector('#treeInstalled:has-text("未安装")')
+                    self.assertFalse(await page.is_visible("#treeUninstall"))
+                    self.assertEqual(applied[-1]["pick"],"uninstall:clock")
+                    self.assertEqual(len(applied),installs+1)
+                    self.assertEqual(json.loads(manifest.read_bytes())["version"],"1.0.1-dev" if scope=="full" else "1.0.0")
+                    self.assertFalse(errors,errors)
+                await browser.close()
+
+    @unittest.skipUnless(sys.platform=="linux" and os.geteuid()!=0, "Linux SSH fixture")
+    async def test_project_device_comparison_uses_id_and_stays_read_only(self):
+        self.enable_direct()
+        self.b.run = FakeTools()
+        self.b.cfg.update(adb="ADB1", rockusb="123")
+        project_fixture(self.home)
+        for app,title in (("clock","工程时钟"),("only_project","独立应用")):
+            base = self.home/"apps"/app/"base"
+            base.mkdir(parents=True)
+            (base/"info.json").write_text(json.dumps(dict(id=app, version="1.2.3-dev", author="Lin",
+                name={"zh-cn":title,"en":"Clock Dev"}, description={"zh-cn":"显示时间","en":"Time"},
+                dependencies={"pgs_core":{"version":"0.1.1-dev"}}, private="SECRET")))
+        items = [dict(app="clock",name="实机时钟",name_en="Clock",version="1.2.3",source="builtin",
+                      author="Alice",core="0.1.1",description="设备时间",description_en="Time"),
+                 dict(app="only_device",name="独立应用",version="1.0.0",source="official")]
+        actions, errors = [], []
+        async with async_playwright() as pw:
+            browser = await getattr(pw, os.getenv("RK_BROWSER","chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            with listener(self.b) as service:
+                service.linux_server = False
+                service.device_apps.inventory = lambda _: dict(items=items,skipped=0,legacy=False)
+                self.link = service.stations
+                page = await browser.new_page(viewport={"width":1280,"height":760})
+                page.on("pageerror",lambda exc:errors.append(str(exc)))
+                page.on("request",lambda r: actions.append(r.post_data_json["action"])
+                        if r.url.endswith("/v1") and r.method=="POST" else None)
+                page.set_default_timeout(10000)
+                await self.open_workstation(page,service)
+                self.link.dispatch("station.connect",dict(self.cfg,direct=True))
+                await self.wait("online")
+                link = self.link.status()["program_link"]
+                row = await asyncio.to_thread(self.link.request_connected,dict(board=self.b.cfg["board"],
+                    connection=link["connection"],user=link["user"],scope="read",minutes=0))
+                await page.click("#grantAllow")
+                await page.wait_for_selector("#grantDecision",state="hidden")
+                await asyncio.to_thread(self.link.compiler,"pgs.attach",dict(board=row["board"],compiler="connected",
+                    connection=link["connection"],grant=row["id"],target=row["target"],folder=str(self.home)),False)
+                await page.reload()
+                await page.click('#appNodes [data-id="clock"]')
+                await page.wait_for_selector('#treeInstalled:has-text("1.2.3")')
+                self.assertTrue(await page.is_disabled("#treeDevice"))
+                await page.click("#treeCompare")
+                await page.wait_for_selector("#compareTable:visible")
+                result = await page.inner_text("#compareTable")
+                for field in ("工程时钟","实机时钟","Lin","Alice","1.2.3-dev","0.1.1-dev","开发版","设备时间"):
+                    self.assertIn(field,result)
+                self.assertNotIn("SECRET",result)
+                self.assertTrue(await page.locator("#compareRows tr.different").count()>=4)
+                await page.click("#compareJump")
+                await page.wait_for_selector('#deviceAppList details[open][data-app="clock"]')
+                await page.click('#deviceAppList [data-app="only_device"] summary')
+                await page.click('#deviceAppList [data-app="only_device"] .compareApp')
+                await page.wait_for_selector('#compareNote:has-text("当前工程中没有")')
+                self.assertFalse(await page.is_visible("#compareJump"))
+                await page.keyboard.press("Escape")
+                await page.click('#deviceAppList [data-app="clock"] summary')
+                await page.click('#deviceAppList [data-app="clock"] .compareApp')
+                await page.click("#compareJump:visible")
+                await page.wait_for_selector('#appNodes [data-id="clock"][aria-expanded="true"]')
+                await page.set_viewport_size({"width":390,"height":710})
+                await page.click("#workspaceSwitch")
+                await page.click('#appNodes [data-id="only_project"]')
+                await page.click("#treeCompare")
+                await page.wait_for_selector('#compareNote:has-text("尚未安装")')
+                self.assertTrue(await page.locator("#appCompare").evaluate("e=>e.scrollWidth<=e.clientWidth"))
+                await page.keyboard.press("Escape")
+                self.assertFalse({"ui.app.save","ui.app.build","pgs.deploy","ui.device.review","ui.device.uninstall"}.intersection(actions))
+                self.assertFalse(errors or self.b.run.writes,errors)
+            await browser.close()
+
+    async def test_official_backup_requires_confirmation(self):
+        from boardduet.device_apps import DeviceApps
+        self.b.run=FakeTools()
+        self.b.cfg.update(adb="ADB1",rockusb="123")
+        item=dict(app="clock",name="时钟",version="1.2.0",sha256="c"*64,size=1000000,
+                  current="2.0.0-dev",backup_only=True,backup_current="1.0.0",update=True,older=False)
+        calls,errors=[],[]
+        def exchange(tool,target,cmd):
+            action=cmd["action"]
+            calls.append(action)
+            if action=="inventory":
+                return dict(items=[],skipped=0)
+            if action=="official-list":
+                if calls.count(action)==1:
+                    raise Fault("NO_CATALOG","no catalog")
+                return dict(items=[item],publisher="b"*64)
+            self.assertEqual(cmd["pick"],"install:"+item["sha256"])
+            if action=="official-prepare":
+                return dict(item,pick=cmd["pick"],source="official",publisher="b"*64,token="d"*64,
+                            risks=["replace_release"],install_runtime=False)
+            self.assertEqual(action,"official-apply")
+            self.assertEqual(cmd["accept"],["replace_release"])
+            return dict(version=item["version"],token=cmd["token"],verified="backed_up")
+        async with async_playwright() as pw:
+            browser=await getattr(pw,os.getenv("RK_BROWSER","chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            with listener(self.b) as service, patch("boardduet.deployment.exchange",side_effect=exchange):
+                service.linux_server=False
+                service.device_apps=DeviceApps(self.b)
+                page=await browser.new_page(viewport={"width":390,"height":720})
+                page.set_default_timeout(8500)
+                page.on("pageerror",lambda exc:errors.append(str(exc)))
+                await self.open_workstation(page,service)
+                await page.click("#workspaceSwitch")
+                await page.click("#officialOpen")
+                await page.wait_for_selector('#officialStatus:has-text("清单暂不可用")')
+                await page.click("#officialGo")
+                await page.click("#officialSignature summary")
+                await page.wait_for_selector('#officialSignature code:visible')
+                self.assertTrue(await page.locator("#officialDialog").evaluate("e=>e.scrollWidth<=e.clientWidth"))
+                await page.click(".officialEntry button")
+                await page.wait_for_selector('#officialItems:has-text("不切换应用")')
+                await page.click("#officialCancel")
+                self.assertNotIn("official-apply",calls)
+                await page.click("#officialOpen")
+                await page.click(".officialEntry button")
+                await page.click('#officialGo:has-text("确认更新正式版备份")')
+                await page.wait_for_selector('#officialStatus:has-text("正式版备份已更新")')
+                self.assertEqual(calls.count("official-apply"),1)
+                self.assertFalse(errors or self.b.programs.grants,errors)
+            await browser.close()
+
+    async def test_restore_original_offline_from_installed_apps(self):
+        from boardduet.device_apps import DeviceApps
+        self.b.run = FakeTools()
+        self.b.cfg.update(adb="ADB1",rockusb="123")
+        original = dict(version="0.8.4",source="official")
+        installed = dict(app="clock",name="时钟",version="1.0.1-dev",source="dev-"+"a"*24,
+                         pick="launch:clock",original=original,restore="restore:clock")
+        calls,errors = [],[]
+
+        def device(tool,target,command):
+            calls.append(command["action"])
+            if command["action"]=="inventory":
+                return dict(items=[installed.copy()], skipped=0)
+            self.assertEqual(command["pick"], "restore:clock")
+            if command["action"]=="plan":
+                return dict(original,app="clock",name="原来的时钟",current=installed["version"],
+                            pick=command["pick"],risks=["downgrade","exit_app"],token="e"*64)
+            self.assertEqual(command["accept"],["downgrade","exit_app"])
+            installed.pop("original")
+            installed.pop("restore")
+            installed.update(original,uninstall="uninstall:clock",system=True)
+            return dict(token=command["token"],verified="restored",version=original["version"])
+
+        async with async_playwright() as pw:
+            browser = await getattr(pw,os.getenv("RK_BROWSER","chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            with listener(self.b) as service, patch("boardduet.deployment.exchange",side_effect=device):
+                service.linux_server = False
+                service.device_apps = DeviceApps(self.b)
+                page=await browser.new_page(viewport={"width":390,"height":720})
+                page.on("pageerror",lambda exc:errors.append(str(exc)))
+                page.set_default_timeout(9500)
+                await self.open_workstation(page,service)
+                await page.click("#workspaceSwitch")
+                await page.click("#deviceAppList summary")
+                self.assertIn("0.8.4",await page.inner_text("#deviceAppList .backup"))
+                self.assertFalse(await page.is_visible("#deviceAppList .remove"))
+                await page.click("#deviceAppList .restore")
+                await page.wait_for_selector("#deviceRemoveConfirm:enabled")
+                self.assertIn("v1.0.1-dev → v0.8.4",await page.inner_text("#deviceRemoveApp"))
+                self.assertIn("无需下载",await page.inner_text("#deviceRemoveImpact"))
+                self.assertIn("官方源",await page.inner_text("#deviceRemoveImpact"))
+                self.assertNotIn("apply",calls)
+                await page.click("#deviceRemoveConfirm")
+                await page.wait_for_selector("#deviceAppList .remove")
+                self.assertFalse(await page.is_visible("#deviceAppList .restore"))
+                self.assertIn("v0.8.4",await page.inner_text("#deviceAppList summary"))
+                self.assertEqual(calls.count("apply"),1)
+                self.assertFalse(self.b.programs.grants or service.stations.direct or errors,errors)
+            await browser.close()
+
+    async def test_device_apps_without_compiler(self):
+        from boardduet.device_apps import DeviceApps
+        self.b.run = FakeTools()
+        self.b.cfg.update(adb="ADB1", rockusb="123")
+        calls, errors, actions = [], [], []
+        installed = [dict(app="clock", name="时钟", name_en="Clock", author="Lin", version="1.1.0",
+                          source="builtin", description="查看当地时间。", pick="launch:clock",
+                          uninstall="uninstall:clock", system=True),
+                     dict(app="timer", name="番茄钟", author="Studio", version="1.0.1",
+                          source="dev-012345678901234567890123", pick="launch:timer")]
+
+        def exchange(tool, target, command):
+            calls.append(command["action"])
+            self.assertEqual(target,"ADB1")
+            if command["action"] == "inventory":
+                return dict(items=installed.copy(), skipped=0)
+            self.assertEqual(command["pick"],"uninstall:clock")
+            if command["action"] == "plan":
+                return dict(installed[0], pick=command["pick"], token="b"*64, risks=["remove_system","exit_app"])
+            self.assertEqual(command["accept"],["remove_system","exit_app"])
+            installed.pop(0)
+            return dict(token=command["token"],version="1.1.0",verified="removed")
+
+        async with async_playwright() as pw:
+            browser = await getattr(pw,os.getenv("RK_BROWSER","chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            with listener(self.b) as service, patch("boardduet.deployment.exchange",side_effect=exchange):
+                service.linux_server = False
+                service.device_apps = DeviceApps(self.b)
+                page = await browser.new_page(viewport={"width":1280,"height":720})
+                page.set_default_timeout(8500)
+                page.on("pageerror",lambda exc: errors.append(str(exc)))
+                page.on("request",lambda r: actions.append(r.post_data_json["action"])
+                        if r.url.endswith("/v1") and r.method=="POST" else None)
+                await self.open_workstation(page,service)
+                await page.wait_for_selector('#deviceCount:has-text("2")')
+                self.assertFalse(await page.is_visible("#appTree") or await page.is_visible("#treeNew"))
+                self.assertFalse(await page.is_visible("#treeContinue") or await page.is_visible("#treeBuild"))
+                await page.click('#deviceAppList [data-app="clock"] summary')
+                for text in ("时钟","Clock","Lin","查看当地时间","系统内置","1.1.0"):
+                    self.assertIn(text,await page.inner_text("#deviceAppList details[open]"))
+                self.assertTrue(await page.evaluate("() => document.documentElement.scrollHeight<=innerHeight"))
+                await page.click('#deviceAppList button.remove')
+                await page.wait_for_selector("#deviceRemoveConfirm:enabled")
+                self.assertIn("退出",await page.inner_text("#deviceRemoveImpact"))
+                await page.keyboard.press("Escape")
+                self.assertNotIn("apply",calls)
+                await page.click('#deviceAppList button.remove')
+                await page.wait_for_selector("#deviceRemoveConfirm:enabled")
+                await page.evaluate("""() => {
+                    window.savedInventory=devices;
+                    devices={adb:[]};
+                    appWorkspace.sync();
+                }""")
+                self.assertFalse(await page.is_visible("#deviceRemoveDialog"))
+                self.assertFalse(await page.locator("#deviceAppList details").count())
+                self.assertNotIn("apply",calls)
+                await page.evaluate("() => {devices=window.savedInventory;appWorkspace.sync();}")
+                await page.wait_for_selector('#deviceCount:has-text("2")')
+                await page.set_viewport_size({"width":390,"height":760})
+                await page.click("#workspaceSwitch")
+                await page.click('#deviceAppList [data-app="timer"] summary')
+                self.assertFalse(await page.is_visible("#deviceAppList details[open] button.remove"))
+                self.assertTrue(await page.locator("#appPicker").evaluate("e=>e.scrollWidth<=e.clientWidth"))
+                await page.click('#deviceAppList [data-app="clock"] summary')
+                await page.click('#deviceAppList button.remove')
+                await page.click("#deviceRemoveConfirm:enabled")
+                await page.wait_for_selector('#deviceCount:has-text("1")')
+                self.assertEqual(calls.count("apply"),1)
+                self.assertFalse(await page.locator('#deviceAppList [data-app="clock"]').count())
+                self.assertFalse(self.b.programs.grants or service.stations.direct)
+                self.assertFalse(any(a.startswith(("program.", "pgs.", "ui.app.")) or a=="ui.apps" for a in actions),actions)
+                self.assertFalse(errors,errors)
+            await browser.close()
+
     async def test_single_app_tree_and_bounded_home(self):
         self.b.run = FakeTools()
         self.b.cfg.update(adb="ADB1", rockusb="123")
@@ -2171,6 +3237,9 @@ class Browser(SSHFixture):
                 await page.click("#treeContinue")
                 await page.fill("#requestText","时间数字加粗")
                 self.assertIn("apps/clock/docs/",await page.input_value("#handoffText"))
+                prompt=await page.input_value("#handoffText")
+                for text in ("apps/clock/base/info.json","0.1.1-dev","PGS_CORE_VERSION","dependencies.pgs_core.version","只读查看"):
+                    self.assertIn(text,prompt)
                 self.assertNotIn("apps/game/",await page.input_value("#handoffText"))
                 await page.keyboard.press("Escape")
                 await page.click("#discardConfirm")
@@ -2193,6 +3262,8 @@ class Browser(SSHFixture):
                 text = await page.input_value("#handoffText")
                 self.assertIn("中英文",text)
                 self.assertIn("APP_ID",text)
+                self.assertIn("apps/APP_ID/base/info.json",text)
+                self.assertIn("0.1.1-dev",text)
                 self.assertNotIn("my_app",text)
                 self.assertTrue(await page.is_enabled("#copyHandoff"))
                 self.assertFalse(await page.locator("#appIdInput,#workspacePath,#manualId").count())
@@ -2333,6 +3404,7 @@ with patch.object(DeviceFlow, 'start', return_value=dict(challenge='test', user_
             await self.check_setup_dialog(page)
             await page.check("#rememberDevice")
             await page.click("#loginSubmit")
+            await self.manual_setup(page)
             await page.wait_for_selector("body:not(.locked) #settings")
             token = await page.evaluate("sessionStorage.getItem('rk-local')")
             await page.evaluate("""() => {
@@ -2376,7 +3448,7 @@ with patch.object(DeviceFlow, 'start', return_value=dict(challenge='test', user_
             page.on("pageerror", lambda exc: errors.append(str(exc)))
             with listener(self.b) as service:
                 await self.open_workstation(page, service)
-                await page.locator("#stepAction").filter(has_text="绑定下载设备").click()
+                await page.click("#journey button:first-child")
                 await page.wait_for_selector("#loaderDialog[open]")
                 self.assertTrue(await page.locator("#loaderDialog").evaluate("el=>el.scrollWidth<=el.clientWidth"))
                 await page.click("#loaderConfirm")
@@ -2410,7 +3482,17 @@ with patch.object(DeviceFlow, 'start', return_value=dict(challenge='test', user_
         self.enterContext(patch("boardduet.deployment.exchange", side_effect=FakeDeployment()))
         self.b.run = LoaderTools()
         self.b.cfg.update(adb="")
-        project_fixture(self.home)
+        project_fixture(self.home, signing=True)
+        approvals = []
+
+        def signing(board, web, parent, route, confirm):
+            if confirm is not None:
+                approvals.append(confirm)
+            return dict(state="trusted" if approvals else "missing", fingerprint="a"*64, previous="",
+                        revision="b"*64, apps=[] if approvals else ["pomodoro"], system=["setting"],
+                        granted=["pomodoro"] if approvals else [], systems=[], changed=False)
+
+        self.enterContext(patch("boardduet.signing.enrollment", side_effect=signing))
         (self.home/"apps").mkdir(exist_ok=True)
         errors, actions = [], []
         async with async_playwright() as pw:
@@ -2499,7 +3581,15 @@ with patch.object(DeviceFlow, 'start', return_value=dict(challenge='test', user_
                 await page.fill("#flowFolder", str(self.home))
                 self.assertFalse(await page.is_visible("#guideError"))
                 await advance("选择项目", "信任并检查项目")
+                await page.wait_for_selector('#guideHeading:has-text("确认开发签名")')
+                self.assertFalse(approvals)
+                self.assertEqual(await page.inner_text("#flowSigning code"), "a"*64)
+                self.assertFalse(await page.is_checked('#flowSigning input[value="setting"]'))
+                await page.check('#flowSigning input[value="pomodoro"]')
+                await advance("选择项目", "信任开发签名")
                 await page.wait_for_selector('#guideHeading:has-text("连接完成")')
+                self.assertEqual(approvals, [dict(fingerprint="a"*64, previous="", revision="b"*64,
+                                                  apps=["pomodoro"], system=[])])
                 self.assertEqual(await page.locator("#journey .done").count(), 4)
                 await advance("", "继续开发")
                 await page.wait_for_selector("#handoffDialog[open]")
@@ -2517,6 +3607,25 @@ with patch.object(DeviceFlow, 'start', return_value=dict(challenge='test', user_
                 self.assertFalse((self.home/"apps/my_app").exists())
                 await page.keyboard.press("Escape")
                 await page.click("#discardConfirm")
+                await page.evaluate("""() => Object.defineProperty(navigator, 'clipboard',
+                    {value: {writeText: async value => {globalThis.copied = value;}}})""")
+                await page.click('[data-goal="authorization"]')
+                await page.wait_for_selector('#toast:has-text("已复制授权入口")')
+                self.assertFalse(await page.is_visible("#handoffDialog"))
+                entry = await page.evaluate("globalThis.copied")
+                for item in ("每次询问", "BD_DIR=", "run.py hardware doctor", "run.py device status", "PROJECT=current"):
+                    self.assertIn(item,entry)
+                for item in (service.secret, self.cfg["password"], "晨间提醒", "GOAL.md", "deploy", "build APP"):
+                    self.assertNotIn(item,entry)
+                await page.evaluate("() => {navigator.clipboard.writeText=async()=>{throw Error('blocked')};}")
+                await page.click('[data-goal="authorization"]')
+                await page.wait_for_selector("#handoffText:focus")
+                self.assertEqual(await page.input_value("#handoffText"), entry)
+                self.assertTrue(await page.locator("#handoffText").evaluate(
+                    "e=>e.readOnly && !e.selectionStart && e.selectionEnd===e.value.length"))
+                await page.select_option("#handoffGoal","develop")
+                self.assertFalse(await page.locator("#handoffText").evaluate("e=>e.readOnly"))
+                await page.keyboard.press("Escape")
                 (self.home/"apps/water_timer").mkdir()
                 await page.click("#workspaceSwitch")
                 await page.click("#workspaceRefresh:enabled")
@@ -2529,8 +3638,7 @@ with patch.object(DeviceFlow, 'start', return_value=dict(challenge='test', user_
                 for action in ("devices.bind_adb", "station.connect", "program.request_connected",
                                "program.approve", "pgs.check"):
                     self.assertEqual(actions.count(action), 1, action)
-                # A verified reconnect via Connection management reuses approval,
-                # not the old project or its previous successful check.
+                # Reconnect: fresh worker and device check, no new approval or folder selection.
                 await page.keyboard.press("Escape")
                 await page.click("#discardConfirm")
                 await page.click("#remote")
@@ -2538,11 +3646,26 @@ with patch.object(DeviceFlow, 'start', return_value=dict(challenge='test', user_
                 await self.wait("idle")
                 await page.fill("#serverPassword", self.cfg["password"])
                 await page.click("#joinServer")
-                await page.wait_for_selector("#guide[open] #flowPick")
-                self.assertEqual(await page.locator("#journey .done").count(), 3)
-                self.assertEqual(await page.input_value("#flowFolder"), str(self.home))
+                await page.wait_for_selector('#guide[open] #guideHeading:has-text("连接完成")')
+                self.assertEqual(await page.locator("#journey .done").count(), 4)
+                self.assertEqual(actions.count("pgs.check"), 2)
+                self.assertFalse(await page.is_visible("#flowPick"))
+                self.assertEqual(len(approvals), 1)
                 self.assertEqual(actions.count("program.approve"), 1)
                 self.assertEqual(actions.count("pgs.attach"), 2)
+                await page.click("#guideNext")
+                await page.wait_for_selector("#handoffDialog[open]")
+                await page.keyboard.press("Escape")
+                await page.click("#identityOpen")
+                await page.wait_for_selector("#identityRemoteDigest")
+                self.assertIn("a"*64,await page.inner_text("#identityRemoteDigest"))
+                self.assertFalse(await page.is_visible("#identityLocal"))
+                await page.click("#identityCompiler")
+                await page.wait_for_selector('#pgsSigning button:has-text("关联 GitHub")')
+                page.once("dialog",lambda dialog:dialog.accept())
+                await page.click('#pgsSigning button:has-text("关联 GitHub")')
+                await page.wait_for_selector('#pgsSigning:has-text("已关联 @TestUser")')
+                self.assertEqual(len(approvals),1)
                 self.assertFalse(self.b.run.writes or errors, errors)
             await browser.close()
 
@@ -2596,6 +3719,23 @@ with patch.object(DeviceFlow, 'start', return_value=dict(challenge='test', user_
                 checked = await page.evaluate("globalThis.copied")
                 for forbidden in ("web serve", "GOAL.md", "deploy", "preview ready"):
                     self.assertNotIn(forbidden, checked)
+                await page.keyboard.press("Escape")
+                await page.click('[data-goal="authorization"]')
+                await page.wait_for_function("() => globalThis.copied.includes('BoardDuet 授权入口')")
+                entry = await page.evaluate("globalThis.copied")
+                self.assertIn(grant["handle"],entry)
+                self.assertIn("rkctl-remote",entry)
+                self.assertNotIn("web serve",entry)
+                await page.click('[data-goal="failure"]')
+                await page.select_option("#handoffGoal","authorization")
+                self.assertEqual(await page.input_value("#handoffText"),entry)
+                await page.evaluate("""() => {
+                    const grant=state.programs[0];
+                    grant.expires=1;
+                    diagnostics.refreshAuthorization();
+                }""")
+                self.assertTrue(await page.is_disabled("#copyHandoff"))
+                self.assertEqual(await page.input_value("#handoffText"),"")
                 await page.keyboard.press("Escape")
                 await page.click("#remote")
                 await page.wait_for_selector("#stations #stationForm #serverHost")

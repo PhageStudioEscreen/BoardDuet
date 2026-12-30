@@ -117,7 +117,7 @@ const guide=(()=>{
       heading="在键盘上试一次，才算完成";
       text="查看任务进度，确认应用已安装并启动。";
       items=["已打包：文件还在开发电脑上，键盘没有改变。",
-        "已安装：确认应用名称和版本。首次信任开发签名时，需独立核对公钥指纹。",
+        "已安装：确认应用名称和版本。更换开发密钥或更新内置应用时，在「开发设置」核对签名与范围。",
         "已启动：对照实机画面，试一次开始、暂停和返回。效果不对就把实际情况交给 Copilot。"];
       tip="断线或结果不明时，请查原任务，不要重复安装。回滚只能恢复保留的旧版本，不保证恢复应用数据。";
       button="回首页看进度";action=()=>{close();homeViewNavigate();};
@@ -264,6 +264,7 @@ const guide=(()=>{
     if(!directory?.program_link&&!setupFlow.local())missing.push("未连接编译机，无法从这里访问编译机上的项目。");
     if(!setupFlow.authorized())missing.push("未完成设备授权，编译账户下的程序无法操作键盘屏幕。");
     if(!compilerPanel.setup?.().verified)missing.push("项目尚未通过检查，暂时不能从工作台部署应用。");
+    if(compilerPanel.setup?.().signed===false)missing.push("开发签名尚未确认，新应用可能无法安装到实机。");
     const current=Math.min(stage,3);
     $("guideExitStep").textContent="第 "+(current+1)+" 步，共 4 步 · "+tabs[current];
     $("guideExitStatus").textContent=state.loader?.busy?"绑定仍会在后台继续，请保持键盘连接。":
@@ -311,7 +312,7 @@ const setupFlow=(()=>{
   const ready=()=>diagnostics.connection().kind==="ready";
   const route=()=>compilerPanel.setup?.();
   let step=0, epoch=0, key="", selected="", connecting=false, working=false, action=null;
-  let local=false, copied=false, changeFolder=false;
+  let local=false, copied=false, changeFolder=false, approval="";
   const here=()=>!directory?.program_link&&state.compiler?.local&&(local||route()?.view?.account?.target==="local");
   const binding=()=>JSON.stringify([station,state.board,cfg.adb,directory?.program_link?.connection,!!here()]);
   const label=(id,value)=>{if($(id).textContent!==value)$(id).textContent=value;};
@@ -335,7 +336,7 @@ const setupFlow=(()=>{
     return rows.find(g=>g.id===chosen)||(rows.length===1?rows[0]:null);
   }
   function progress(check){
-    if(check.kind!=="ready"||loaderSetup.recommended())return 0;
+    if(check.kind!=="ready"||state.loader?.busy)return 0;
     const data=route(), view=data?.view;
     if(!link()&&!here()){
       if(!view?.source||!view.connected&&!view.account)return 1;
@@ -345,7 +346,7 @@ const setupFlow=(()=>{
       if(!item||item.status!=="active")return 2;
       if(view?.account?.id!==item.id)return 3;
     }
-    return view?.runner&&data.verified?4:3;
+    return view?.runner&&data.verified&&data.signed!==false?4:3;
   }
   function paintSteps(container,stage){
     Array.from(container.children).forEach((button,i)=>{
@@ -366,16 +367,19 @@ const setupFlow=(()=>{
     const start=(title,hint,label)=>({title,hint,label,stage,action:()=>open(stage)});
     if(!stage){
       if(state.loader?.busy)return start("正在绑定下载设备","屏幕会自动恢复正常启动。请保持键盘连接。","查看进度");
-      if(loaderSetup.recommended())return start("确认下载设备","ADB 已连接。可重启屏幕识别固件下载设备，不会写入固件。","绑定下载设备");
       if(check.kind==="start"&&cfg.adb)return {title:check.title,hint:check.hint,label:"检测屏幕",stage,action:guide.inspect};
       return start(check.title,check.hint,check.kind==="start"?"开始连接":check.candidates.length?"核对设备编号":"检查键盘连接");
     }
-    if(stage===1)return start("连接编译机","键盘已就绪。接下来连接存放 EScreen 项目的 Linux 电脑。","下一步：连接编译机");
+    if(stage===1&&directory?.saved?.direct&&["connecting","retrying"].includes(directory.phase))
+      return start("正在重连编译机","连接恢复后会自动核对记住的授权和项目，不必重新申请。","查看连接");
+    if(stage===1)return start("连接编译机","键盘已就绪，可直接查看和卸载实机应用。开发应用时再连接存放工程的 Linux 电脑。","下一步：连接编译机");
     if(stage===2){
       const who=here()?"本机开发账户":link()?.user||"编译账户";
       return start("确认设备权限","编译机已连接。请核对 "+who+" 可以在键盘上执行的操作。","下一步：设备授权");
     }
     const data=route();
+    if(data?.verified&&data.signed===false)return start(data.signing.title,"首次配置时确认开发账户的公钥，新应用就不必逐个添加签名。","核对开发签名");
+    if(data?.view?.account?.recovering)return start("正在恢复项目","原授权仍然有效，项目恢复后将自动重新检查。","查看进度");
     if(data?.view?.runner&&data.last)return null;
     return start("选择 EScreen 项目",here()?"账户已授权。让 VS Code 内置 Copilot 接入本机项目，再检查键盘。":
       "账户已授权。选中 VS Code 使用的项目文件夹，检查设备和开发环境。","下一步：选择项目");
@@ -413,6 +417,7 @@ const setupFlow=(()=>{
     step=n;
     if(link())local=false;
     key=binding();
+    approval=account()?.approval_id||"";
     $("flowContent").hidden=false;
     for(const [i,id] of ["flowServer","flowGrant","flowProject"].entries())$(id).hidden=n!==i+2;
     if(n===2){
@@ -431,6 +436,7 @@ const setupFlow=(()=>{
       $("flowManual").open=false;
       const item=account();
       folder.value=item?compilerPanel.lastFolder(item):"";
+      approval=item?.approval_id||"";
       if(item?.status==="active"){
         selected=item.id;
         compilerPanel.selectGrant(item);
@@ -565,6 +571,7 @@ const setupFlow=(()=>{
     $("flowChooseProject").hidden=busy||changeFolder||!projects.length||projects.length===1&&!!chosen;
     $("flowInstructions").hidden=!current||!!projects.length||!$("flowInstructions").value;
     $("flowResult").hidden=true;
+    $("flowSigning").hidden=true;
     if(!item||item.status!=="active"||item.id!==selected)return show("授权已变化","请再次核对当前账户的权限。","","返回设备授权",()=>guide.open(3));
     if(!current||data.error){
       return show("读取项目",data.error||"正在同步编译机上的授权…","",data.reading?"正在同步…":"刷新授权",
@@ -577,6 +584,10 @@ const setupFlow=(()=>{
     }
     runner.value=chosen?.id||"";
     if(busy)return show("检查项目和键盘","正在核对开发工具和设备连接。","","检查中…",null);
+    if(view.account.recovering&&!projects.length){
+      $("flowPath").hidden=true;
+      return show("正在恢复项目","正在接入之前确认的目录，不需要重新授权。","","接入中…",null);
+    }
     if(!projects.length||changeFolder){
       if(here())return show("在 VS Code 中接入项目","用 "+item.user+" 打开可信的 EScreen 项目，把接入说明粘贴到内置 Copilot。",
         copied?"说明已复制。接入后，这里会自动显示项目。":"项目接入后，回到这里检查设备。",
@@ -589,7 +600,8 @@ const setupFlow=(()=>{
       const path=folder.value.trim();
       label("flowPathLabel",path||"浏览编译机上的文件夹");
       return show("选择 EScreen 项目","找到 VS Code 打开的 EScreen 文件夹，里面通常有 apps 和 tools。",
-        path?"将以 "+item.user+" 运行 tools/escreen。已授权的 Copilot 可在此项目启动模拟，请只接入可信项目。":"选中项目文件夹后，再确认是否信任并检查。",
+        path?"将以 "+item.user+" 检查项目并准备开发签名。下次连接同一账户和键盘时会自动接入此目录。":
+          view.account.restore_error?"无法核对原项目目录，请重新选择可信项目。":"选中项目文件夹后，再确认是否信任并检查。",
         path?"信任并检查项目":"选择项目文件夹",path?()=>run("正在接入…",async valid=>{
           if(await compilerPanel.attach(path,valid)&&valid())changeFolder=false;
         }):()=>$("flowPick").click());
@@ -616,6 +628,14 @@ const setupFlow=(()=>{
       other("查看检查详情",()=>$("pgsOpen").click());
     }
     if(good){
+      if(data.signed===false){
+        $("flowResult").hidden=true;
+        $("flowSigning").hidden=false;
+        const sign=data.signing;
+        return show(sign.title,"项目检查通过。请核对这台编译机上 "+item.user+" 的开发签名。",
+          "只需确认一次。更换密钥时需重新核对。",sign.action,
+          sign.run?()=>run("核对中…",sign.run):null);
+      }
       paintSteps($("guideSteps"),4);
       return show("连接完成","写下你想实现的效果，再把说明粘贴到 VS Code 内置的 Copilot。","",
       "完成，继续开发",()=>{dialog.close();diagnostics.handoff("customize");});
@@ -639,8 +659,18 @@ const setupFlow=(()=>{
     }
     $("flowContent").hidden=false;
     if(step===2)return server();
+    if(link()&&key!==binding()&&approval){
+      const restored=accounts().find(g=>g.restored&&g.status==="active"&&g.approval_id===approval);
+      if(restored&&route()?.view?.account?.id===restored.id&&route().view.connection===link().connection){
+        selected=restored.id;
+        key=binding();
+        folder.value="";changeFolder=false;
+      }
+    }
     if((!link()&&!here())||key!==binding()){
       $("flowContent").hidden=true;
+      if(approval&&["connecting","retrying"].includes(directory?.phase))
+        return show("正在恢复连接","重连后将核对已有授权和项目，不用重新申请。","","正在连接…",null);
       return show("编译机连接已变化","请重新核对连接和账户。","","返回连接编译机",()=>guide.open(2));
     }
     const host=here()?(account()?.user||"本机")+" @ "+directory.host:link().user+" @ "+directory.saved.host.split("@").pop();
