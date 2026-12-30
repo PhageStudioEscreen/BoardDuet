@@ -53,3 +53,13 @@ def https_url(value):
                 and url.password is None and not url.fragment and url.port in (None, 443))
     except ValueError:
         return False
+
+
+def sdk_version(spec):
+    """Only expose a public release number, never a local manifest URL."""
+    url = spec.get("url") if isinstance(spec, dict) else None
+    if not isinstance(url, str):
+        return ""
+    match = re.fullmatch(r"https://github\.com/PhageStudioEscreen/sdk/releases/download/"
+                         r"toolchain-v([0-9]+\.[0-9]+\.[0-9]+)/rk3506-sdk\.tar\.zst", url)
+    return match[1] if match else ""

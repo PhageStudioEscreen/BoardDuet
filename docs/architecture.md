@@ -164,7 +164,7 @@ VS Code、Copilot 和构建任务都针对同一 Linux 目录。Remote - SSH 和
 | E1 | PGS CLI 0.4.0 通过直连读取 Windows 的真实 ADB 绑定，固定查询内核得到 `6.1.99`；撤销后临时入口消失。[自动化](../tests/test_direct.py)不创建 Linux 工作台，覆盖受限转发、断线重连与隔离 | Windows 源码版已验证项目进程退出和 SSH 通道中断后自动恢复；安装版原地升级、macOS 仍待现场验收 |
 | E3 | 真实 SSH 下的串口回环、命令审批、图文提示、文件传输和截图。Windows 与 Linux 之间已验证合成帧变成 536 × 240 PNG | 实体串口、真实显示内容和画面方向 |
 | E4 | 已有 SDK 交叉编译并签名两版模板；[跨仓测试](../tests/pgs_cli_qa.py)通过临时设备根目录运行真实包管理器，核对安装、升级、模拟桌面启动交接和回滚 | ESCREEN 1.91 实机已验证同一账户签名的模板新装和番茄钟更新预检。本次未安装或回滚应用 |
-| E2 / E5 | Linux 原生 SDK 模板、模拟器首帧、独立签名打包；编辑器启动参数和 Windows 只读预检。Bubblewrap 仅验证精简 SDK 布局 | 真实 VS Code 窗口和 Copilot 对话、Docker 分发与升级回退 |
+| E2 / E5 | Linux 原生 SDK 模板、模拟器首帧、独立签名打包；编辑器启动参数和 Windows 只读预检。公开应用 SDK 已在 Linux 和 Windows Docker 上实际编译，断点续传、验签和导入复用通过 | 真实 VS Code 窗口和 Copilot 对话、Docker 分发与升级回退 |
 
 ## E5：准备和维护编译环境
 
@@ -193,7 +193,7 @@ python3 scripts/verify_dev_image.py 1.0.0 sha256:8f82ceb95daefdd40c17efb381132fd
 
 - `repository` 固定为官方 escreen 的 Git HTTPS 地址，`branch` 为 master。先在同盘临时目录克隆，检查开发工具、模板、模拟入口、子模块源和 Git 记录后再交付目录。在 Linux 开发端或 Windows 单机的隔离容器内执行同一段 [Git 操作](../boardduet/dev_host.py)。只初始化缺失的子模块，并核对其提交与主仓库索引一致。维护者可在仓库根目录执行 `BOARDDUET_SOURCE_QA=1 python3 -m unittest tests.test_dev_sources.DistributionSources.test_public_checkout_and_pinned_modules` 做一次隔离的真实下载验收，不会推送。
 - `image` 当前固定为 [1.0.0](https://github.com/PhageStudioEscreen/docker/releases/tag/v1.0.0) 的完整 GHCR 引用（版本和 `@sha256:` 摘要），不跟随浮动标签。首次准备时可以匿名拉取；既有同配方本机制作的镜像仍可使用，不为切换来源重建工作区。若发行清单指定 `image: null` 则只使用本机配方。若拉取失败，只在用户明确选择后改为本机制作。拉取或制作后运行容器检查 Ubuntu 版本、架构、工作目录、非 root 用户及必要工具，再原子保存镜像记录。
-- `sdk` 固定应用工具包的目标、格式版本、大小和 SHA-256。当前使用旧版 [SDK 清单](https://github.com/PhageStudioEscreen/sdk/tree/rk3506-76c0c450194a) 对应的离线工具包；只在公开附件经过实际下载验证后启用 `url`。本机 `dev-assets/rk3506-sdk.json` 优先。HTTPS 下载按摘要隔离缓存，续传时核对响应范围，服务器不支持续传时从头下载。只允许同主机 HTTPS 跳转或 GitHub 官方发布资产存储。下载完成仍需校验并导入。
+- `sdk` 固定应用工具包的目标、格式版本、大小和 SHA-256。当前固定到 [toolchain-v1.0.0](https://github.com/PhageStudioEscreen/sdk/releases/tag/toolchain-v1.0.0) 的 92,971,739 字节工具链，不跟随固件 Latest。清单的 `version: 1` 是数据格式版本，界面上的 1.0.0 是工具链版本。本机 `dev-assets/rk3506-sdk.json` 优先。HTTPS 下载按摘要隔离缓存，续传时核对响应范围，服务器不支持续传时从头下载。只允许同主机 HTTPS 跳转或 GitHub 官方发布资产存储。下载完成仍需校验并导入。
 - [准备任务](../boardduet/dev_tasks.py)在服务中单独运行。页面重新加载后只查询当前任务，不重复提交。界面报告实际阶段、已用时间和可核对的 SDK 字节数，不以等待时间估算完成百分比。
 
 ### 完整固件工作区
@@ -209,6 +209,8 @@ python3 scripts/verify_dev_image.py 1.0.0 sha256:8f82ceb95daefdd40c17efb381132fd
 [工程管理](../boardduet/dev_volume.py)使用带所有权标签的本机 Docker 命名卷。首次获取由镜像内 Git 通过 HTTPS 完成，失败不占用已有工程；只对已批准的工程补缺失子模块。编辑容器使用独立的用户目录卷和可写工程卷，SDK 独立只读。镜像不包含源码、SDK、账户或凭据。工程卷与容器生命周期独立；删除工程卷或重置 Docker 会丢失未备份工作。Windows 不用安装 Git、SSH、GitHub CLI 或配置共享文件夹。双机继续使用 SSH、SFTP 和 Remote - SSH。
 
 [准备流程](../web/dev-preparation.js)只允许用户主动触发固定任务。[Docker 适配器](../boardduet/dev_container.py)仅连接本机命名管道，使用按摘要固定的 Ubuntu 22.04 amd64 [构建配方](../environment/Dockerfile)。镜像构建不传用户工程上下文；按配方版本、发布引用和实际镜像 ID 复用。镜像变化不清理 SDK 卷，复用前仍需核对 SDK 摘要和卷状态。工程与 SDK 在编译、模拟时只读，不转发 SSH、USB、Docker 套接字或签名身份。ARM 暂存树使用容器自带的匿名输出卷。构建结束后，同一容器中的签名进程使用固定的 `dev-package --root ... --dev-version`；私钥由接板电脑保管，不挂载密钥目录。退出时清理任务容器和匿名卷，保留工程、SDK 和已导出产物。模拟通道沿用工作台的 noVNC、键鼠及 PCM 音频。
+
+应用 SDK 与固件源码分开发行。普通用户只下载 x86-64 Linux 编译工具、ARM 头文件、链接库及许可，不运行 Buildroot。[制作脚本与输入锁](https://github.com/PhageStudioEscreen/sdk/tree/main/scripts/app_sdk)由 SDK 仓库统一维护。[自动构建](https://github.com/PhageStudioEscreen/sdk/actions/workflows/toolchain.yml)对独立工具链标签进行断网编译、验收、草稿回读和发布；正式附件包括二进制、配套源码、JSON、SHA256SUMS。更新安装清单前，执行 `BOARDDUET_SDK_QA=1 python -m unittest tests.test_app_sdk` 匿名核对清单、断点续传和缓存复用。在 Windows PowerShell 另设 `$env:BOARDDUET_WINDOWS_SDK_QA="1"` 后运行同一测试，使用临时配置、独立 Docker 卷及临时密钥，验收真实下载、工程克隆、子模块和 ARM 模板签名，测试结束清理自建卷。不要把已有固件 host 目录直接打包发布。
 
 SDK 下载以 SHA-256 区分缓存。只复用通过长度和摘要检查的文件；离线包尺寸不匹配时，有可信在线来源就仍可选下载，不覆盖原离线包。断线后展示已保存的部分和「继续下载 SDK」，服务端拒绝续传或内容不一致时不会把它当成已安装的开发环境。本机覆盖清单位于工作台数据目录的 `dev-assets/rk3506-sdk.json`，对应离线文件为 `dev-assets/rk3506-sdk.tar.zst`。不从网页接收 URL 或命令。校验后导入新卷，核对交叉编译器、sysroot 和 CMake，成功才切换安装记录。
 

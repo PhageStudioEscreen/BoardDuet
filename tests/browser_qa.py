@@ -330,7 +330,9 @@ class Browser(SSHFixture):
                 dev.save(progress=dict(mode="local", step=3, part="image", resume=True, paused=False))
                 original = dev.request
                 attempts = []
-                assets = dict(image=False, imageRef=ref, imageSource="pull", sdk=False, sdkSource="download", size=96*1048576)
+                sdk = dev_sources.load()["sdk"]
+                assets = dict(image=False, imageRef=ref, imageSource="pull", sdk=False, sdkSource="download",
+                              sdkVersion=dev_sources.sdk_version(sdk), size=sdk["size"])
 
                 def request(params):
                     if params["op"] == "tools":
@@ -362,10 +364,12 @@ class Browser(SSHFixture):
                     await page.click('#devNext:has-text("下一步")')
                     await page.wait_for_selector('#devHint:has-text("不用下载完整固件源码")')
                     self.assertEqual(attempts, [("image", True, False)])
+                    self.assertIn("SDK "+assets["sdkVersion"], await page.inner_text("#devAssetList"))
                     await page.click('#devNext:has-text("下载并校验 SDK")')
                     await page.wait_for_selector('#devError:has-text("已保留下载进度")')
                     await page.reload()
-                    await page.wait_for_selector('#devHint:has-text("8.0 / 96.0 MB")')
+                    size = sdk["size"]/1048576
+                    await page.wait_for_selector(f'#devHint:has-text("8.0 / {size:.1f} MiB")')
                     await page.click('#devNext:has-text("继续下载 SDK")')
                     await page.wait_for_selector('#devHint:has-text("无需重复下载")')
                     await page.wait_for_selector('#devNext:enabled:has-text("下一步")')

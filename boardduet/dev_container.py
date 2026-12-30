@@ -115,6 +115,7 @@ class Container:
                 except OSError:
                     pass
         return dict(image=installed, sdk=sdk, size=size, offline=offline, sdkPartial=partial,
+                    sdkVersion=dev_sources.sdk_version(self.spec),
                     imageSource=self.data.get("source", "build") if installed else ("pull" if self.reference else "build"),
                     imageId=image if installed else "", imageRef=self.reference or "",
                     sdkSource="cache" if sdk else "manifest" if not size else "offline" if offline

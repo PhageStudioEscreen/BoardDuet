@@ -17,7 +17,7 @@ const devPreparation=(()=>{
       if(job.phase==="done")return job.result;
       if(job.phase==="failed")throw Object.assign(new Error(job.error),{code:job.code});
       const bytes=job.phase==="download"&&job.total?
-        " · "+(job.downloaded/1048576).toFixed(1)+" / "+(job.total/1048576).toFixed(1)+" MB":"";
+        " · "+(job.downloaded/1048576).toFixed(1)+" / "+(job.total/1048576).toFixed(1)+" MiB":"";
       $("devStatus").textContent=(phases[job.phase]||"准备中")+bytes+" · 已用 "+(job.seconds||0)+" 秒";
       await new Promise(resolve=>setTimeout(resolve,1000));
       if(live())job=await call("assetProgress",{id:job.id});
@@ -26,9 +26,9 @@ const devPreparation=(()=>{
   function asset(part,assets,{call,run,primary,secondary,nextStep,refresh,advance}){
     const image=part==="image", ready=!!assets[part], pull=assets.imageSource==="pull";
     const version=pull&&assets.imageRef?.match(/:(\d+\.\d+\.\d+)@sha256:/)?.[1];
-    const size=assets.size?(assets.size/1048576).toFixed(1)+" MB":"";
+    const size=assets.size?(assets.size/1048576).toFixed(1)+" MiB":"";
     const resume=!image&&assets.sdkSource==="download"&&assets.sdkPartial>0;
-    const name=image?"Ubuntu 22.04 开发镜像":"RK3506 应用 SDK";
+    const name=image?"Ubuntu 22.04 开发镜像":"RK3506 应用 SDK"+(assets.sdkVersion?" "+assets.sdkVersion:"");
     const source=image?(pull?"优先复用本机已有版本。首次从 GitHub 下载，无需单独登录镜像仓库。镜像只包含开发工具，不含 SDK 或工程。":
       "使用 Docker Hub 的 Ubuntu 22.04 基础镜像，在这台电脑制作开发镜像。首次制作需要下载编译和模拟工具，不会上传你的工程。"):
       assets.offline?"已找到 "+size+" 离线包，校验后导入独立的 Linux 卷。":
