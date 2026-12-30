@@ -101,7 +101,32 @@ class Container:
                 raise
             catalog, source = self.pinned, "offline"
         self.select_catalog(self.pinned or catalog)
-        return dict(self.status(), catalogSource=source, updateAvailable=self.catalog != catalog)
+        result = dict(self.status(), catalogSource=source, updateAvailable=self.catalog != catalog)
+        if result["sdk"] and source=="online":
+            result.update(self.sdk_update(catalog))
+        return result
+
+    def sdk_update(self, catalog):
+        # Neither a private manifest nor a different Docker image is replaced
+        # silently by an SDK-only update.
+        if (self.folder/"rk3506-sdk.json").exists():
+            return dict(updateNote="正在使用本机专用 SDK，不自动替换。")
+        if self.data.get("sdk")==catalog["sdk"]["sha256"]:
+            return dict(updateNote="已安装此版本的应用 SDK。")
+        compatible = (self.data.get("reference")==catalog["image"] if self.data.get("source")=="pull"
+                      else self.data.get("tag")=="boardduet/escreen-ubuntu:jammy-"+catalog["dockerfile"]["sha256"][:16])
+        if not compatible:
+            return dict(updateNote="新工具链需要不同的开发镜像，保留当前环境。")
+        return dict(updateId=dev_sources.identity([self.data,catalog]), newVersion=dev_sources.sdk_version(catalog["sdk"]),
+                    newSize=catalog["sdk"]["size"])
+
+    def update_sdk(self, expected, report):
+        catalog = dev_sources.load(self.folder)
+        require(catalog and expected and self.status()["sdk"] and self.sdk_update(catalog).get("updateId")==expected,
+                "SOURCE_CHANGED","开发资源或已安装版本已变化，请重新检查更新。")
+        self.select_catalog(catalog)
+        require(self.spec == catalog["sdk"], "SOURCE_CHANGED", "检测到本机专用 SDK，请重新检查。")
+        return self.prepare("sdk", report=report, update=True)
 
     def resource(self, key):
         if not self.catalog:
@@ -207,12 +232,12 @@ class Container:
         return dict(self.data, tag=self.tag, image=image, source=source,
                     reference=self.reference if source=="pull" else None)
 
-    def prepare(self, action, *, local=False, report=lambda *args: None):
+    def prepare(self, action, *, local=False, report=lambda *args: None, update=False):
         require(LOCK.acquire(blocking=False), "BUSY", "已有环境准备任务正在运行，请稍后重新检测。")
         try:
             self.folder.mkdir(mode=0o700, exist_ok=True)
             status = self.status()
-            if status[action]:
+            if status[action] and not update:
                 return status
             if not self.catalog and (action == "image" or not self.spec):
                 report("catalog")
@@ -235,9 +260,17 @@ class Container:
                     self.execute(["volume","rm",volume],check=False)
                     raise
                 updated = dict(self.data, sdk=self.spec["sha256"], volume=volume)
+                if update:
+                    updated["previousSdk"] = {k:self.data[k] for k in ("volume","sdk","catalog") if k in self.data}
+                    updated["editorSuffix"] = volume[-12:]
             if self.catalog:
                 updated["catalog"] = self.catalog
                 self.pinned = self.catalog
+            if update:
+                require(json.loads(self.store.read_text("utf8"))==self.data
+                        and dev_sources.load(self.folder)==self.catalog
+                        and not (self.folder/"rk3506-sdk.json").exists(), "SOURCE_CHANGED",
+                        "安装记录或清单已变化，新 SDK 已保留但未启用。请重新核对。")
             atomic_json(self.store, updated)
             self.data = updated
             return self.status()

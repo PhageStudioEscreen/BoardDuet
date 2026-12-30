@@ -20,12 +20,17 @@ class AssetTask:
             return dict(row, seconds=int(time.monotonic() - row["started"]))
 
     def start(self, container, asset, local):
+        return self.submit(asset, lambda report: container.prepare(asset, local=local, report=report))
+
+    def submit(self, asset, operation, *, context=None):
         with self.lock:
             require(not self.job or self.job["phase"] in ("failed", "done"),
                     "BUSY", "已有准备任务，请先检查当前进度。")
             key = secrets.token_hex(12)
             self.job = dict(id=key, asset=asset, phase="checking", started=time.monotonic())
-            worker = threading.Thread(target=self._run, args=(container,asset,local), daemon=True)
+            if context:
+                self.job["context"] = context
+            worker = threading.Thread(target=self._run, args=(operation,), daemon=True)
             try:
                 worker.start()
             except RuntimeError:
@@ -33,12 +38,12 @@ class AssetTask:
                 raise
             return dict(job=self.job.copy())
 
-    def _run(self, container, asset, local):
+    def _run(self, operation):
         def report(phase, downloaded=0, total=0):
             with self.lock:
                 self.job.update(phase=phase, downloaded=downloaded, total=total)
         try:
-            result = container.prepare(asset, local=local, report=report)
+            result = operation(report)
         except Fault as exc:
             outcome = dict(phase="failed", code=exc.code, error=str(exc))
         except Exception:

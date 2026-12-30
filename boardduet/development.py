@@ -94,6 +94,8 @@ class Development:
         self.lock = threading.RLock()
         self.build = threading.Lock()
         self.assets = AssetTask()
+        from boardduet.dev_sdk import Manager
+        self.sdk = Manager(self)
         self.asset_dir = self.path.parent/"dev-assets"
         try:
             self.data = json.loads(read_private(self.path, 65536) or b"{}")
@@ -176,7 +178,7 @@ class Development:
                     active.get("entry") or self.data.get("progress", {}).get("step") == 5):
                 self.save(onboarding="configured")
             return {k: v for k, v in self.data.items()
-                    if k in ("active", "local", "remote", "progress", "candidate", "onboarding", "checked_id")}
+                    if k in ("active", "local", "remote", "progress", "candidate", "onboarding", "checked_id", "full", "fullMode", "scope")}
 
     def select(self, p):
         mode, tag = p["mode"], p.get("connection", "")
@@ -271,7 +273,9 @@ class Development:
                 sources = dev_sources.checkout(self.asset_dir, online=False)
             except Fault:
                 sources = None
-            return dict(self.status(), sources=sources)
+            return dict(self.status(), sources=sources, sdkTask=self.assets.status())
+        if op in ("sdkPlan", "sdkApply", "sdkOpen"):
+            return self.sdk.request(p)
         if op == "onboarding":
             # This is a workstation preference, not evidence of hardware access,
             # editor authentication or live build capabilities.
@@ -280,16 +284,18 @@ class Development:
                     self.save(onboarding="manual")
                 else:
                     _, profile = self.resolve(p.get("id"), p.get("connection", ""))
-                    self.save(onboarding="configured", checked_id=profile["id"])
+                    self.save(onboarding="configured", scope="app", checked_id=profile["id"])
             return {}
         if op == "progress":
             step, mode = p["step"], p["mode"]
             require(step in (1, 2, 3, 4, 5) and mode in ("", "remote", "local"),
                     "BAD_INPUT", "请重新选择开发方式")
             progress = dict(step=step, mode=mode, paused=p.get("paused") is True)
+            if p.get("scope") == "full" or (self.data.get("full") and p.get("scope") == "app"):
+                progress["scope"] = p["scope"]
             if p.get("resume") is True and not progress["paused"] and step < 5:
                 progress["resume"] = True
-            if mode == "local" and p.get("part") in ("tools","image","sdk","source","verify"):
+            if mode == "local" and p.get("part") in ("tools","image","sdk","source","verify","full"):
                 progress["part"] = p["part"]
             if step == 3 and mode == "remote":
                 # Host input is a hint, never a trusted identity or a password.
@@ -304,7 +310,12 @@ class Development:
                     if mode == "remote":
                         _, endpoint = self.endpoint(mode, p.get("connection"))
                         progress["endpoint"] = endpoint
-            self.save(progress=progress)
+            selection = {}
+            if step == 5:
+                selection["scope"] = progress.get("scope", "app")
+                if selection["scope"] == "full" and mode in self.data.get("full", {}):
+                    selection["fullMode"] = mode
+            self.save(progress=progress, **selection)
             return {}
         if op == "editorNetwork":
             if p.get("extension") is True:
@@ -332,6 +343,20 @@ class Development:
             container = self.container()
             assets = container.query_catalog(p.get("refresh") is True)
             return dict(assets=assets, sources=dev_sources.project(container.catalog))
+        if op == "sdkUpdate":
+            require(set(p) <= {"op","board","confirm","updateId"} and p.get("confirm") is True
+                    and isinstance(p.get("updateId"),str) and p["updateId"],
+                    "CONFIRM_REQUIRED","请先核对应用 SDK 版本。")
+            container = self.container()
+            def update(report):
+                require(self.build.acquire(blocking=False), "BUILD_BUSY", "请等编译任务完成后再更新。")
+                try:
+                    result = container.update_sdk(p["updateId"], report)
+                    self.save(checked_id=None)
+                    return result
+                finally:
+                    self.build.release()
+            return self.assets.submit("sdk", update)
         if op == "firmwareWorkspace":
             from boardduet import dev_volume
             require(p.get("confirm") is True and set(p) <= {"op","board","confirm"},

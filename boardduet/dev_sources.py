@@ -58,10 +58,18 @@ def valid_spec(data):
 
 def validate(catalog):
     try:
-        require(isinstance(catalog, dict) and set(catalog) == {
+        require(isinstance(catalog, dict) and set(catalog) - {"full"} == {
             "version", "repository", "branch", "submodules", "image", "sdk", *FILES}
             and type(catalog["version"]) is int and catalog["version"] == 1
             and image_reference(catalog["image"]), "BAD_SOURCES", INVALID)
+        if "full" in catalog:
+            full = catalog["full"]
+            require(isinstance(full, dict) and set(full) == {"repository","revision","sha256","size","projects"}
+                    and full["repository"] == "https://github.com/PhageStudioEscreen/sdk.git"
+                    and re.fullmatch("[0-9a-f]{40}", full["revision"])
+                    and re.fullmatch("[0-9a-f]{64}", full["sha256"])
+                    and type(full["size"]) is int and 0 < full["size"] < 128*1024**3
+                    and type(full["projects"]) is int and 0 < full["projects"] <= 4096, "BAD_SOURCES", INVALID)
         sdk = catalog["sdk"]
         require(valid_spec(sdk) and sdk_version(sdk)
                 and set(sdk) == {"version", "target", "size", "sha256", "url"}, "BAD_SOURCES", INVALID)

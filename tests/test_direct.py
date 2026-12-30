@@ -59,6 +59,27 @@ class DirectFixture(SSHFixture):
 
 
 class SingleDesktop(DirectFixture):
+    async def test_remote_sdk_plan_is_bound_to_ssh_connection(self):
+        from boardduet import dev_sources
+        from tests.catalog_fixture import catalog
+        from tests.test_managed_sdk import release
+        dev = self.desktop.development
+        with patch.object(dev_sources,"fetch",return_value=json.dumps(dict(catalog(),full=release())).encode()):
+            row = await asyncio.to_thread(dev.request,dict(op="sdkPlan",scope="full",mode="remote",
+                                            connection=self.connection,folder=str(self.home)))
+        self.assertEqual(row["root"],str(self.home/"BoardDuet-RK3506"))
+        self.assertFalse((self.home/"BoardDuet-RK3506").exists())
+        if "token" not in row:
+            self.assertTrue(row["missing"] or not row["compatible"])
+            return
+        self.ssh.conn.abort()
+        await self.wait("retrying")
+        await self.wait("online")
+        with self.assertRaises(Fault):
+            await asyncio.to_thread(dev.request,dict(op="sdkApply",confirm=True,token=row["token"]))
+        self.assertIsNone(dev.assets.status())
+        self.assertFalse((self.home/"BoardDuet-RK3506").exists())
+
     async def test_recover_checkout_only_on_same_account_and_directory(self):
         folder = self.home/"my project"
         project_fixture(folder)

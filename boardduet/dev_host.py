@@ -29,7 +29,9 @@ def environment():
     home = Path.home()
     return dict(system=sys.platform, cpu=platform.machine(), free=shutil.disk_usage(home).free,
                 home=str(home), writable=os.access(home, os.W_OK), python=list(sys.version_info[:3]),
-                missing=[tool for tool in ("openssl", "make") if not shutil.which(tool)])
+                missing=[tool for tool in ("openssl", "make") if not shutil.which(tool)],
+                fullMissing=[tool for tool in ("git", "curl", "tar", "gzip", "python2")
+                             if not shutil.which(tool) and not (tool=="python2" and shutil.which("python2.7"))])
 
 
 def docker_engine():

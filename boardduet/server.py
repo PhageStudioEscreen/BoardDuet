@@ -558,6 +558,8 @@ class Handler(BaseHTTPRequestHandler):
                     result["installer"] = None
             elif action == "ui.upgrade":
                 require(manager and not self.lan and not station, "DENIED", "只能在本机管理网页升级")
+                require(not self.server.development or not self.server.development.assets.status(),
+                        "BUSY", "请等待开发环境任务完成，再更新 BoardDuet。")
                 result = updater.begin(self.server, p, self.authorized)
                 stop_after_reply = True
             elif manager and action == "ui.usb" and not station:

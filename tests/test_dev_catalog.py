@@ -119,6 +119,44 @@ class Catalog(unittest.TestCase):
         self.assertEqual(store.read_bytes(), before)
         self.assertTrue(all(call.args[0][1] == "inspect" for call in self.run.call_args_list))
 
+    def test_app_sdk_update_needs_consent_snapshot_and_keeps_old_volume(self):
+        old = catalog()
+        record = dict(source="pull", image="sha256:"+"f"*64, reference=old["image"], sdk=old["sdk"]["sha256"],
+                      volume="bd-rk3506-"+"e"*24, catalog=old)
+        self.folder.mkdir()
+        store = self.folder/"installed.json"
+        store.write_text(json.dumps(record))
+        newer = dict(old, sdk=dict(old["sdk"], sha256="8"*64, url=old["sdk"]["url"].replace("2.3.4","2.3.5")))
+        self.fetch.return_value = json.dumps(newer).encode()
+        get = lambda: dev_container.Container(self.state)
+        offer = get().query_catalog(refresh=True)
+        self.assertEqual(offer["newVersion"],"2.3.5")
+        self.assertEqual(json.loads(store.read_bytes()), record)
+        with patch.object(dev_container,"obtain",return_value=store) as obtain:
+            with self.assertRaises(Fault):
+                get().update_sdk("expired",lambda *a:None)
+            obtain.assert_not_called()
+
+            def fail(args,**kwargs):
+                if args[0]=="run":
+                    raise Fault("DOCKER_FAILED","interrupted")
+                return subprocess.CompletedProcess([],0,b"")
+            self.run.side_effect = fail
+            with self.assertRaises(Fault):
+                get().update_sdk(offer["updateId"],lambda *a:None)
+            self.assertEqual(json.loads(store.read_bytes()),record)
+            self.run.side_effect = None
+            result = get().update_sdk(offer["updateId"],lambda *a:None)
+            self.assertTrue(result["sdk"])
+            latest = json.loads(store.read_bytes())
+            self.assertNotEqual(latest["volume"],record["volume"])
+            self.assertEqual(latest["previousSdk"]["volume"],record["volume"])
+            self.assertTrue(latest["volume"].endswith(latest["editorSuffix"]))
+            self.assertEqual(get().spec,newer["sdk"])
+            self.assertFalse(any(c.args[0]==["volume","rm",record["volume"]] for c in self.run.call_args_list))
+            with self.assertRaises(Fault):
+                get().update_sdk(offer["updateId"],lambda *a:None)
+
     def test_compose_refuses_unsafe_directives_before_docker_up(self):
         for bad in (dict(privileged=True), dict(volumes=["C:/data:/data"]), dict(command=["sh"]),
                     dict(env_file="external"), dict(ports=["22:22"]), dict(cap_add=["ALL"]),

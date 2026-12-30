@@ -87,7 +87,9 @@ def editor_container(container, checkout):
     """Start an editor only on explicit request. No host mounts, keys, USB or Docker socket."""
     volume = checkout["volume"]
     token = volume.removeprefix("bd-escreen-")
-    name = "bd-editor-"+token
+    suffix = container.data.get("editorSuffix", "")
+    require(not suffix or re.fullmatch("[0-9a-f]{12}",suffix), "PROJECT_CHANGED", "请核对编辑器环境。")
+    name = "bd-editor-"+token+("-"+suffix if suffix else "")
     image = container.data["image"]
     home = "bd-editor-home-"+token
     with EDITOR_LOCK:
@@ -145,8 +147,7 @@ def firmware_config(container):
     return json.dumps(config).encode()
 
 
-def open_firmware(container, code):
-    from boardduet import editor
+def ensure_firmware(container):
     require(FIRMWARE_LOCK.acquire(blocking=False),"BUSY","正在准备固件工作区，请等待当前任务完成。")
     try:
         # An existing installation must be reopenable without a catalog, network
@@ -179,10 +180,16 @@ def open_firmware(container, code):
         if not row["State"]["Running"]:
             container.execute(["start", cid])
         container.execute(["exec",cid,"sh","-ec",'test "$PWD" = "$HOME/rk3506" && test -w .'])
-        if code and editor.extension_installed(code,"remote-containers"):
-            editor.open_project(code,dict(container=row["Name"].lstrip("/"),checkout=dict(root=FIRMWARE_ROOT)))
-            return dict(editor=True)
-        editor.launch([*container.cmd,"exec","-it",cid,"bash","-i"],terminal=True)
-        return dict(editor=False)
+        return cid, row.get("Name", cid).lstrip("/")
     finally:
         FIRMWARE_LOCK.release()
+
+
+def open_firmware(container, code):
+    from boardduet import editor
+    cid, name = ensure_firmware(container)
+    if code and editor.extension_installed(code,"remote-containers"):
+        editor.open_project(code,dict(container=name,checkout=dict(root=FIRMWARE_ROOT)))
+        return dict(editor=True)
+    editor.launch([*container.cmd,"exec","-it",cid,"bash","-i"],terminal=True)
+    return dict(editor=False)
