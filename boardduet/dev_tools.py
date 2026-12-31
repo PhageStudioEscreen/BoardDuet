@@ -17,7 +17,8 @@ def version(name):
     path = executable(name)
     if path:
         try:
-            result = subprocess.run([path, "--version"], stdin=subprocess.DEVNULL, capture_output=True, timeout=6)
+            result = subprocess.run([path, "--version"], stdin=subprocess.DEVNULL, capture_output=True, timeout=6,
+                                    creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
             text = result.stdout.decode("utf8", "replace").splitlines()
             if result.returncode == 0 and text and text[0].startswith(name+" version "):
                 return text[0].split()[2][:48]
@@ -48,7 +49,7 @@ def install(name, confirm):
             proc = subprocess.run([exe, "install", "--id", PACKAGES[name], "--exact", "--source", "winget",
                                    "--silent", "--accept-package-agreements", "--accept-source-agreements",
                                    "--disable-interactivity", "--no-upgrade"], stdin=subprocess.DEVNULL,
-                                  capture_output=True, timeout=900)
+                                  capture_output=True, timeout=900, creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise Fault("INSTALL_UNKNOWN", "没有收到安装结果，请先重新检测，或从官网下载。") from exc
         current = version(name)

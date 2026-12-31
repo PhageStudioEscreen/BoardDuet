@@ -444,7 +444,8 @@ class Container:
                 "python3","-I","-B","-u","-c",source]
         conn, peer = socket.socketpair()
         with conn, peer, subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,bufsize=0,
-                                          stderr=subprocess.DEVNULL) as proc:
+                                          stderr=subprocess.DEVNULL,
+                                          creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0)) as proc:
             def incoming():
                 try:
                     while data := peer.recv(65536):

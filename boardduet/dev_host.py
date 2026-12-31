@@ -46,11 +46,12 @@ def docker_engine():
     try:
         cmd = [exe, "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"]
         target = os.getenv("DOCKER_HOST") or subprocess.check_output(
-            cmd, stderr=subprocess.DEVNULL, timeout=5).decode().strip()
+            cmd, stderr=subprocess.DEVNULL, timeout=5, creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0)).decode().strip()
         if not target.startswith("unix://"):
             return "context"
         result = subprocess.run([exe, "info", "--format", "{{.OSType}}/{{.Architecture}}"],
-                                stdin=subprocess.DEVNULL, capture_output=True, timeout=6)
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=6,
+                                creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
         if result.returncode:
             return "denied" if b"permission denied" in result.stderr.lower() else "offline"
         return "ok" if result.stdout.strip() in (b"linux/x86_64", b"linux/amd64") else "wrong"
@@ -91,7 +92,8 @@ def transfer(argv,cwd,env,source):
     # Text mode splits Git's carriage-return progress and normal line endings.
     # Only fixed phase names and numbers go to the parent process.
     with subprocess.Popen(argv,cwd=cwd,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
-                          stderr=subprocess.PIPE,text=True,encoding="utf-8",errors="replace") as proc:
+                          stderr=subprocess.PIPE,text=True,encoding="utf-8",errors="replace",
+                          creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0)) as proc:
         timer=threading.Timer(600,proc.kill)
         timer.daemon=True
         timer.start()
@@ -136,7 +138,7 @@ def git(path, *args, progress=None):
     if STREAM and progress:
         return transfer(argv,path,env,progress)
     return subprocess.run(argv, cwd=path, stdin=subprocess.DEVNULL,
-                          capture_output=True, env=env, timeout=600)
+                          capture_output=True, env=env, timeout=600, creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
 
 
 def git_error(result, fallback):

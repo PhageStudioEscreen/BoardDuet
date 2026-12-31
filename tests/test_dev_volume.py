@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from boardduet import dev_container, dev_sources, dev_volume, editor, windows_host
+from boardduet import contribute, dev_container, dev_sources, dev_tools, dev_volume, editor, windows_host
 from boardduet.core import Fault
 from tests.catalog_fixture import project, compose
 
@@ -22,6 +22,27 @@ class VolumeTests(unittest.TestCase):
         self.container = Mock(data={"image":"sha256:"+"b"*64})
         self.container.status.return_value = {"image":True,"sdk":True}
         self.info = dict(Driver="local",Options=None,Name=self.volume,Labels={dev_volume.LABEL:self.volume})
+
+    def test_windows_background_workers_never_request_an_interactive_console(self):
+        flag=0x08000000
+        self.enterContext(patch.object(subprocess,"CREATE_NO_WINDOW",flag,create=True))
+        with patch.object(subprocess,"Popen",side_effect=OSError) as start:
+            self.container.cmd=["docker"]
+            self.container.args.return_value=["run"]
+            with self.assertRaises(OSError),dev_container.Container.simulation(self.container,self.checkout):
+                self.fail("unexpected simulation")
+            self.assertEqual(start.call_args.kwargs["creationflags"],flag)
+            with self.assertRaises(Fault):
+                editor.launch(["Code.exe"])
+            self.assertEqual(start.call_args.kwargs["creationflags"],flag)
+        with patch.object(subprocess,"run",return_value=subprocess.CompletedProcess([],0,b"git version 2.4")) as run:
+            with patch.object(dev_tools,"executable",return_value="git"):
+                self.assertEqual(dev_tools.version("git"),"2.4")
+            contribute.invoke(["git","status"],self.dir)
+            with patch("sys.platform","win32"),patch.object(dev_tools,"winget",return_value="winget"), \
+                    patch.object(dev_tools,"version",side_effect=["","2.4"]):
+                self.assertEqual(dev_tools.install("git",True),dict(version="2.4"))
+            self.assertEqual([c.kwargs.get("creationflags") for c in run.call_args_list],[flag]*3)
 
     def test_docker_disk_only_reports_verified_location(self):
         with patch.dict(os.environ,APPDATA=str(self.dir),LOCALAPPDATA=str(self.dir)):
