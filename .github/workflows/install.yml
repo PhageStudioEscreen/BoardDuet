@@ -12,6 +12,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2025, macos-15, macos-15-intel, ubuntu-22.04]
+        # Each channel gets a clean machine. Preview can be older than stable.
+        channel: [stable, preview]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 12
     steps:
@@ -23,6 +25,7 @@ jobs:
           python-version: '3.12'
       - name: Install, reinstall and start the released executable with isolated state
         env:
+          CHANNEL: ${{ matrix.channel }}
           BOARDDUET_API_TOKEN: ${{ runner.os != 'Windows' && github.token || '' }}
         shell: python
         run: |
@@ -31,28 +34,28 @@ jobs:
           sys.path.insert(0, str(Path.cwd()))
           from scripts.build_native import smoke_test
 
+          preview = os.environ["CHANNEL"] == "preview"
           if sys.platform == "win32":
               exe = Path(os.environ["LOCALAPPDATA"]) / "BoardDuet/BoardDuet.exe"
               cmd = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-                     "& ([scriptblock]::Create((Get-Content -Raw scripts/install/install.ps1))) -Preview -NoStart"]
+                     "& ([scriptblock]::Create((Get-Content -Raw scripts/install/install.ps1)))"
+                     + (" -Preview" if preview else "") + " -NoStart"]
           else:
               exe = (Path.home() / "Applications/BoardDuet.app/Contents/MacOS/BoardDuet"
                      if sys.platform == "darwin" else Path("/usr/bin/boardduet"))
-              cmd = ["bash", "scripts/install/install.sh", "--preview", "--no-start"]
-          # Exercise the exact default too. A preview-only repository must fail
-          # closed without even creating the install target.
-          stable = [arg.replace(" -Preview ", " ") for arg in cmd if arg != "--preview"]
-          probe = subprocess.run(stable, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-          print(probe.stdout.decode("utf-8", "replace"), flush=True)
-          if probe.returncode:
-              assert b"No stable release" in probe.stdout and not exe.exists()
-          else:
-              assert b"SHA-256 OK" in probe.stdout and b"may be unstable" not in probe.stdout
-          for _ in range(2):
+              cmd = ["bash", "scripts/install/install.sh", "--no-start"]
+              if preview:
+                  cmd.append("--preview")
+          for attempt in range(2):
               result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
               print(result.stdout.decode("utf-8", "replace"), flush=True)
+              if not preview and not attempt and result.returncode and b"No stable release" in result.stdout:
+                  # A preview-only repository must fail closed without installing anything.
+                  assert not exe.exists()
+                  sys.exit(0)
               result.check_returncode()
-              assert b"SHA-256 OK" in result.stdout and b"may be unstable" in result.stdout
+              assert exe.is_file() and b"SHA-256 OK" in result.stdout
+              assert (b"may be unstable" in result.stdout) == preview
               version = re.search(rb"Downloading BoardDuet v([0-9.]+)", result.stdout)[1].decode()
           os.environ.pop("BOARDDUET_API_TOKEN", None)
-          smoke_test(exe, version)
+          smoke_test(exe, version, published=True)
