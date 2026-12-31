@@ -10,6 +10,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
 
+from boardduet import github_api
 from boardduet.contribute import UPSTREAM
 from boardduet.core import Fault, atomic_json, https_context, require
 
@@ -106,14 +107,17 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise Fault("BAD_SOURCES", INVALID)
 
 
-def fetch(url):
+def fetch(url, *, limit=LIMIT):
+    body=github_api.metadata(url,limit)
+    if body is not None:
+        return body
     opener = urllib.request.build_opener(NoRedirect(), urllib.request.HTTPSHandler(context=https_context()))
     request = urllib.request.Request(url, headers={"User-Agent":"BoardDuet", "Accept-Encoding":"identity"})
     try:
         with opener.open(request, timeout=10) as response:
             require(response.status == 200, "BAD_SOURCES", INVALID)
-            body = response.read(LIMIT+1)
-            require(0 < len(body) <= LIMIT, "BAD_SOURCES", INVALID)
+            body = response.read(limit+1)
+            require(0 < len(body) <= limit, "BAD_SOURCES", INVALID)
             return body
     except (OSError, HTTPException) as exc:
         if isinstance(exc, urllib.error.HTTPError):
@@ -155,12 +159,19 @@ def query(folder, *, refresh=False):
         try:
             try:
                 catalog = validate(json.loads(fetch(CHANNEL), object_pairs_hook=unique))
+            except Fault as exc:
+                if exc.code!="SOURCES_MISSING":
+                    raise
+                from boardduet import dev_releases
+                rows,source=dev_releases.discover(folder,refresh=True)
+                return rows[0]["catalog"],source
             except (ValueError, RecursionError):
                 raise Fault("BAD_SOURCES", INVALID) from None
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
             atomic_json(folder/"catalog.json", dict(catalog=catalog, checksum=identity(catalog)))
             return catalog, "online"
         except (Fault, OSError) as exc:
+            github_api.note(exc)
             if cached:
                 return cached, "offline"
             if isinstance(exc, Fault):

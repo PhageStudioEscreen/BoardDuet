@@ -10,7 +10,8 @@ import time
 
 from boardduet.access import DAY, grant_minutes
 from boardduet.core import Fault, atomic_json, require
-from boardduet.github_login import CLIENT, DEFAULT_CLIENT_ID, DeviceFlow, valid_user
+from boardduet import github_api
+from boardduet.github_login import CLIENT, DEFAULT_CLIENT_ID, DeviceFlow, Identity, valid_user
 
 SESSION_SECONDS = 12 * 3600
 DEFAULT_REMEMBER = 7 * DAY
@@ -67,8 +68,21 @@ class WebAuth:
         self.github = DeviceFlow(client)
         self.session_lock = threading.Lock()
         self.sessions = {}
+        self.public_queries = github_api.Client()
+        self.query_clients = {}
         self.device_path = state / "web-devices.json"
+        self.query_path = state / "web-github-queries.json"
         self.devices = read_devices(self.device_path) if self.account else {}
+        self.saved_queries = {}
+        try:
+            stored=json.loads(read_private(self.query_path,MAX_DEVICES*17000) or b"{}")
+            if isinstance(stored,dict):
+                self.saved_queries={k:v for k,v in stored.items() if k in self.devices
+                                    and isinstance(v,str) and len(v)<=16384}
+            if self.saved_queries!=stored:
+                self._write_queries()
+        except (OSError,ValueError,RecursionError,Fault):
+            pass
         # Retire credentials, not the workstation configuration. An existing
         # GitHub owner's device verifiers are already bound to that account.
         (state / "web-password.hash").unlink(missing_ok=True)
@@ -106,12 +120,63 @@ class WebAuth:
                 account = dict(user, seed=secrets.token_hex(32), client=self.github.client)
                 atomic_json(self.account_path, account)
                 self.account = account
-            return self._issue()
+            session=self._issue()
+            if not lan and isinstance(user,Identity):
+                self.query_clients[session]=user.queries()
+            return session
+
+    def _write_queries(self):
+        try:
+            if self.saved_queries:
+                atomic_json(self.query_path,self.saved_queries)
+            else:
+                self.query_path.unlink(missing_ok=True)
+        except OSError:
+            # The remembered login itself does not depend on query storage.
+            pass
+
+    def _prune_queries(self):
+        now=time.monotonic()
+        expired={key for key in self.saved_queries if not self._remembered(key)}
+        for session,client in list(self.query_clients.items()):
+            end,device=self.sessions.get(session,(0,None))
+            if device and not client.authenticated():
+                expired.add(device)
+            if end<=now or (device and not self._remembered(device)) or not client.authenticated():
+                self.query_clients.pop(session)
+                if client not in self.query_clients.values():
+                    client.invalidate()
+        if expired:
+            for key in expired:
+                self.saved_queries.pop(key,None)
+            self._write_queries()
+
+    def expire_queries(self,closing=False):
+        if not self.query_clients and not self.saved_queries:
+            return
+        with self.session_lock:
+            self._prune_queries()
+            if closing:
+                for client in self.query_clients.values():
+                    client.invalidate()
+                self.query_clients.clear()
+
+    def query_scope(self,session,*,revalidate=False):
+        with self.session_lock:
+            self._prune_queries()
+            return github_api.scope(self.query_clients.get(session,self.public_queries),
+                                    self.public_queries,revalidate=revalidate)
 
     def _issue(self, device=None):
         now = time.monotonic()
         self.sessions = {key: row for key, row in self.sessions.items() if row[0] > now}
         token = secrets.token_urlsafe(32)
+        self._prune_queries()
+        if device:
+            client=next((c for other,c in reversed(self.query_clients.items())
+                         if self.sessions[other][1]==device),None)
+            if client:
+                self.query_clients[token]=client
         self.sessions[token] = (now + SESSION_SECONDS, device)
         return token
 
@@ -126,6 +191,12 @@ class WebAuth:
     def _save_devices(self, devices):
         atomic_json(self.device_path, devices)
         self.devices = devices
+        if self.saved_queries.keys()-devices.keys():
+            self.saved_queries={k:v for k,v in self.saved_queries.items() if k in devices}
+            self._write_queries()
+
+    def _binding(self,key,cookie):
+        return cookie,key,self.account["id"],self.github.client,self.devices[key]
 
     def remember(self, token, origin, minutes=DEFAULT_REMEMBER):
         grant_minutes(minutes)
@@ -140,6 +211,10 @@ class WebAuth:
             devices[key] = now + minutes * 60 if minutes else PERMANENT
             self._save_devices(devices)
             self.sessions[token] = (self.sessions[token][0], key)
+            client=self.query_clients.get(token)
+            if client and (record:=client.seal(*self._binding(key,cookie))):
+                self.saved_queries[key]=record
+                self._write_queries()
         return selector, cookie
 
     def _remembered(self, key):
@@ -157,7 +232,15 @@ class WebAuth:
             end, device = self.sessions.get(current, (0, None))
             if device == key and end > time.monotonic():
                 return current
-            return self._issue(key)
+            session=self._issue(key)
+            if key in self.saved_queries and session not in self.query_clients:
+                client=github_api.Client.restore(self.saved_queries[key],*self._binding(key,cookie))
+                if client:
+                    self.query_clients[session]=client
+                else:
+                    del self.saved_queries[key]
+                    self._write_queries()
+            return session
 
     def valid(self, token):
         if not isinstance(token, str):
@@ -176,4 +259,5 @@ class WebAuth:
                 self._save_devices({k: end for k, end in self.devices.items() if k not in revoke})
                 self.sessions = {k: row for k, row in self.sessions.items() if row[1] not in revoke}
             self.sessions.pop(token, None)
+            self._prune_queries()
             return bool(revoke)

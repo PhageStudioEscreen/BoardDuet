@@ -10,6 +10,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
+from boardduet import github_api
 from boardduet.core import ROOT, Fault, https_context, require
 
 VERSION = (ROOT / "VERSION").read_text("ascii").strip()
@@ -52,8 +53,11 @@ def release_info(data, current, system, machine, preview=False):
 
 def catalog():
     try:
-        with open_official(LATEST, 10) as response:
-            data = json.loads(response.read(8 * 1024 * 1024))
+        raw=github_api.metadata(LATEST,8*1024*1024)
+        if raw is None:
+            with open_official(LATEST, 10) as response:
+                raw=response.read(8*1024*1024)
+        data=json.loads(raw)
         require(isinstance(data, list), "UPDATE_CHECK", "GitHub 发布列表格式无效")
         result = []
         for row in data:
