@@ -1,6 +1,11 @@
 * text=auto
 *.py text eol=lf
 *.bat text eol=crlf
+# Preserve the pinned firmware key and bundled pages on Windows checkouts.
+boardduet/escreen-ota.pub text eol=lf
+web/*.html text eol=lf
+web/*.js text eol=lf
+web/*.css text eol=lf
 web/vendor/** -text
 
 *.command text eol=lf

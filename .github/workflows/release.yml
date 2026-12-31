@@ -30,6 +30,8 @@ jobs:
           python-version: '3.12'
       - name: Install build environment
         run: 'python -m pip install --only-binary=:all: -r scripts/requirements-build.txt'
+      - name: Check package layout and exact OTA trust anchor on the build OS
+        run: python -m unittest tests.test_distribution.Distribution.test_package_layout
       - name: Offline tests
         if: runner.os == 'Linux'
         run: python -m unittest discover
