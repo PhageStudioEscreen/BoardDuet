@@ -72,6 +72,7 @@ async function checkUpdate(automatic){
     updateCatalog=result;
     localStorage.setItem("boardduet-last-check",String(Date.now()));
     displayUpdate(automatic);
+    return result;
   }catch(err){
     status.textContent=err.message;
   }finally{

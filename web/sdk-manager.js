@@ -3,6 +3,34 @@
 // The desktop updater keeps its own channel, signature checks and restart flow.
 // SDK plans never invoke ui.upgrade, and a desktop update never applies a plan.
 const sdkManager=(()=>{
+  // The dialog is part of the workstation. Escape, close and navigation
+  // all cancel; only submitting the named action grants confirmation.
+  const prompt=$("devConfirm");
+  function cancelConfirmation(owner){
+    if(prompt.open&&prompt.dataset.owner===owner.id)prompt.close("cancel");
+  }
+  function confirmChange({title,message,items,action,warning="",remove=false},owner=$("development")){
+    if(prompt.open||!owner.open)return false;
+    prompt.dataset.owner=owner.id;
+    prompt.returnValue="";
+    $("devConfirmTitle").textContent=title;
+    $("devConfirmMessage").textContent=message;
+    $("devConfirmItems").replaceChildren(...items.flatMap(([label,value])=>[el("dt",label),el("dd",value)]));
+    $("devConfirmWarning").textContent=warning;
+    $("devConfirmWarning").hidden=!warning;
+    $("devConfirmAccept").textContent=action;
+    $("devConfirmAccept").classList.toggle("remove",remove);
+    return new Promise(resolve=>{
+      const cancel=()=>cancelConfirmation(owner);
+      owner.addEventListener("close",cancel);
+      prompt.onclose=()=>{
+        owner.removeEventListener("close",cancel);
+        prompt.onclose=null;
+        resolve(owner.open&&prompt.returnValue==="accept");
+      };
+      prompt.showModal();
+    });
+  }
   function toolUpdates(){
     const modal=$("devUpdateDialog"), controls=$("updates"), parent=controls.parentElement, after=controls.nextSibling;
     const wasHidden=controls.hidden,wasOpen=controls.open;
@@ -44,7 +72,7 @@ const sdkManager=(()=>{
       const row=await call("sdkPlan",{scope,mode,connection,folder:win?"":folder,id:profile?.id,refresh:!!refresh,confirm:win});
       if(!live())return;
       const current=row.current?.version, update=!!current&&!row.same;
-      const from=row.source==="offline"?"未能联网，显示上次核验的版本。":"";
+      const from=row.source==="offline"?(row.github?.message||"未能刷新发布信息。")+"仅显示上次核验的版本。":"";
       const ready=row.compatible&&row.writable&&!row.missing.length;
       const help=()=>devChecks.help("开发电脑上的工具",[
         "请在实际存放工程的 Linux 电脑安装："+row.missing.join("、")+"。完成后点「重新检查」。",
@@ -68,14 +96,21 @@ const sdkManager=(()=>{
       const resume=()=>done(row.profile);
       if(row.profile)record(row.profile);
       if(ready)secondary("检查 SDK 更新",retry);
-      if(row.profile&&(row.same||!row.token)){
+      if(current&&row.source!=="online"&&!row.same){
+        $("devHint").textContent=from+"请先检查 SDK 更新，当前 SDK 不会被缓存的版本替换。";
+        primary(row.profile?"继续使用当前版本":full?"重新检查":"返回工程检查",row.profile||!full?resume:retry);
+      }else if(row.profile&&(row.same||!row.token)){
         primary("下一步",resume);
       }else if(row.same&&!full){
         primary("重新检查工程",resume);
       }else if(row.token&&ready){
         if(row.profile)secondary("继续使用当前版本",resume);
-        primary(row.same?"核验已有 SDK":(update?"更新":"准备")+name,()=>{
-          if(update&&!confirm("将 "+name+" 从 "+current+" 更新到 "+row.version+"？请先保存工作并停止编译。旧目录和工程改动都会保留。"+(full?"旧 SDK 中的修改不会自动合并到新版。":"")))return;
+        primary(row.same?"核验已有 SDK":(update?"更新":"准备")+name,async()=>{
+          if(update&&!await confirmChange({
+            title:"更新"+name,action:"确认更新",items:[[name,current+" → "+row.version]],
+            message:"请先保存工作并停止编译。更新会保留旧目录和工程改动。",
+            warning:full?"旧 SDK 中的修改不会自动合并到新版。":""
+          }))return;
           primary("重新检查",retry);
           run("正在准备开发环境…",async active=>{
             const start=await call("sdkApply",{token:row.token,confirm:true});
@@ -85,5 +120,5 @@ const sdkManager=(()=>{
       }else primary("重新检查",retry);
     });
   }
-  return {toolUpdates,review};
+  return {toolUpdates,review,confirmChange,cancelConfirmation};
 })();

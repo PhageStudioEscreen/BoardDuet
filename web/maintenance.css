@@ -1,0 +1,42 @@
+#repoShortcuts,#repoActions{display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap}
+#repoShortcuts{margin-top:9px}
+#repoShortcuts span,#repoActions span{font-size:13px;color:#586f7a}
+#repoShortcuts button,#repoPanel button.link{padding:0;min-height:26px;height:auto}
+#repoPanel,#repoPrompt{width:min(640px,94vw)}
+#repoPanel .body,#repoPanel section{gap:12px;grid-template-columns:minmax(0,1fr)}
+#repoPanel section{padding:16px;border:1px solid var(--edge);border-radius:12px}
+#repoPanel h3,#repoPanel p,#repoPrompt p{margin:0}
+#repoPanel h3{font-size:16px}
+#repoPanel p,#repoLocation,#repoPrompt p{font-size:13px;line-height:1.6;color:#516977;overflow-wrap:anywhere}
+#repoPanel .row{flex-wrap:wrap;gap:6px}
+#repoPanel .actions{flex-wrap:wrap}
+#repoScope{max-width:71%;min-width:0;text-overflow:ellipsis}
+#repoLocation:empty,#repoStatus:empty,#repoCopyHint:empty,#repoNote:empty,#repoVersions:empty{display:none}
+#repoPanel summary{cursor:pointer;color:var(--green);font-size:14px}
+#repoPanel #repoProject{background:#f6fbfa;border-color:#cbe7df;gap:8px}
+#repoActions{gap:6px;padding-top:4px}
+#repoActions span{margin-right:4px}
+#repoActions button{font-size:13px;padding:6px 10px;height:auto}
+#repoPanel #contributeOpen{justify-self:start;font-size:12px;color:#526a79}
+#repoModules{display:flex;gap:6px;flex-wrap:wrap}
+#repoModules span,#repoBadge:not(:empty){padding:4px 9px;border-radius:6px;font-size:12px}
+#repoPanel [data-tone=ok]{background:#e1f6ef;color:#046851}
+#repoPanel [data-tone=warn]{background:#fff1da;color:#8a4a09}
+#repoPanel ul{padding:0;margin:7px 0 0;list-style:none;max-height:200px;overflow:auto}
+#repoPanel li,#repoPanel .resource{display:flex;gap:9px;align-items:center;font-size:13px;padding:7px 0}
+#repoPanel li span{flex:none;padding:3px 6px;border-radius:5px;background:#e5f0f2;color:#375865}
+#repoPanel li code{min-width:0;overflow-wrap:anywhere;unicode-bidi:isolate}
+#repoSystems li code:last-child{margin-left:auto;flex:none}
+#repoPanel .resource{justify-content:space-between;border-bottom:1px solid var(--edge);padding:9px 0;gap:12px}
+#repoPanel .resource strong{font-size:14px}
+#repoPanel .resource.available p{color:#007764;font-weight:600}
+#repoPanel .resource :is(a,button){flex:none;font-weight:600;font-size:13px;color:var(--green)}
+#repoPanel #repoStatus,#repoPrompt #repoCopyHint{color:#096b60}
+#repoPromptText{width:100%;resize:vertical;max-height:48dvh;line-height:1.65;padding:12px;border:1px solid var(--edge);border-radius:9px}
+@media(max-width:600px){
+ #repoPanel .body,#repoPrompt .body{padding:12px}
+ #repoPanel section{padding:12px}
+ #repoActions span{flex-basis:100%}
+ #repoActions button{padding-inline:7px}
+ #repoShortcuts{gap:8px}
+}

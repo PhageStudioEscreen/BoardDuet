@@ -21,22 +21,13 @@ body:has(#development[open])>:is(header,main,#unavailable){visibility:hidden}
 #development .row input{flex:1}
 #development label:not(.check){display:grid;gap:6px}
 #development a{color:var(--green)}
-#devBadge,#devModes small{padding:3px 9px;color:#006554;background:#dbf5eb;border-radius:20px;font-size:12px;font-weight:600}
+#devBadge,#devScopes small{padding:3px 9px;color:#006554;background:#dbf5eb;border-radius:20px;font-size:12px;font-weight:600}
 #devBadge:empty,#devStatus:empty{display:none}
 #devSteps{display:flex;align-items:center;justify-content:space-between;background:#f4f8f8;list-style:none;padding:14px 24px;margin:0;counter-reset:step}
 #devSteps li{display:flex;align-items:center;gap:6px;color:#5e737e;font-size:13px}
 #devSteps li:before{counter-increment:step;content:counter(step);display:grid;place-items:center;width:23px;height:23px;border-radius:50%;background:#e4ebed}
 #devSteps [aria-current=step]{color:#016d60;font-weight:650}
 #devSteps [aria-current=step]:before{background:var(--green);color:white}
-#devModes{display:grid;grid-template-columns:1fr 1fr;gap:14px}
-#devModes button{flex-direction:column;align-items:start;text-align:left;white-space:normal;height:auto;line-height:1.7;padding:20px;border-radius:14px;gap:12px}
-#devModes:has(#devLocal[hidden]){grid-template-columns:1fr}
-#devModes strong{font-size:18px}
-#devModes span{flex:1;font-weight:400;font-size:14px;color:#486171}
-#devModes b{color:var(--green);font-size:14px}
-#devModes #devLocal{border-color:#81cdbc;background:#f1fcf8}
-#devModes button:hover{box-shadow:0 3px 12px #016d601c;transform:translateY(-2px)}
-#devModes button[data-current=true] strong:after{content:" · 当前";font-size:12px;color:#457067}
 #devHostList,#devToolList,#devFacts{display:grid;gap:7px;min-width:0}
 #devFingerprint,#devHelp{background:#f1f8f6;padding:12px 16px;border-radius:10px;line-height:1.6}
 #devHelp{gap:6px;border-left:3px solid var(--green)}
@@ -61,8 +52,6 @@ body:has(#development[open])>:is(header,main,#unavailable){visibility:hidden}
 #development .link{font-size:13px}
 @media(max-width:1000px){#devSettings{max-width:50%}#pgsRoute{flex-wrap:wrap}#journey{order:3;flex-basis:100%}}
 @media(max-width:600px){
- #devModes{grid-template-columns:1fr}
- #devModes button{padding:14px;gap:6px}
  #devSteps{padding:10px}
  #devSteps li{flex-direction:column;font-size:12px}
  #development .body{padding:16px}
@@ -71,8 +60,8 @@ body:has(#development[open])>:is(header,main,#unavailable){visibility:hidden}
  #devSettings{max-width:58%}
 }
 #devTrial{width:min(100%,360px);aspect-ratio:536/240;background:#102636;overflow:hidden;border-radius:8px;justify-self:center}
-#contributeOpen{background:#087e71;border-color:#087e71;color:white;flex:none}
-#contributeOpen:hover{background:#06675d}
+#repoOpen{background:#087e71;border-color:#087e71;color:white;flex:none}
+#repoOpen:hover{background:#06675d}
 #contributionSteps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
 #contributionSteps span{background:#f2f6f6;padding:8px 10px;border-radius:7px;color:#5f727c;font-size:13px}
 #contributionSteps [data-phase=current]{background:#087e71;color:white;font-weight:600}
@@ -82,7 +71,7 @@ body:has(#development[open])>:is(header,main,#unavailable){visibility:hidden}
 #contribute pre{white-space:pre-wrap;max-height:150px;overflow:auto}
 #prForm textarea{width:100%;padding:10px;border:1px solid var(--edge);border-radius:7px}
 @media(max-width:1150px){#pgsRoute{flex-wrap:wrap}#journey{order:3;flex-basis:100%}}
-@media(max-width:600px){#devSettings{max-width:48%}#contributeOpen{margin-left:auto}}
+@media(max-width:600px){#devSettings{max-width:48%}#repoOpen{margin-left:auto}}
 #devPhases{display:flex;gap:6px;margin:0;padding:0;list-style:none;counter-reset:part}
 #devPhases li{flex:1;text-align:center;font-size:12px;color:#526a7b;background:#f2f6f6;border-radius:6px;padding:6px 2px}
 #devPhases li::before{counter-increment:part;content:counter(part) ". "}
@@ -93,7 +82,6 @@ body:has(#development[open])>:is(header,main,#unavailable){visibility:hidden}
 #devStorage{padding:12px 15px;background:#f0f9f7;border:1px solid #cce8e2;border-radius:10px;gap:6px;overflow-wrap:anywhere}
 #devStorage p{margin:0;font-size:13px;line-height:1.55}
 #devDiskHelp{justify-self:start;padding:0;height:auto}
-#devVolume{max-width:100%}
 
 #identityOpen{color:#066f63;flex:none}
 #identityDialog{width:min(560px,94vw)}
@@ -113,33 +101,76 @@ body:has(#development[open])>:is(header,main,#unavailable){visibility:hidden}
  #pgsOpen{margin-left:auto}
 }
 @media(max-width:600px){
- #identityOpen,#contributeOpen,#devSettings{font-size:12px;padding-inline:8px}
+ #identityOpen,#repoOpen,#devSettings{font-size:12px;padding-inline:8px}
  #identityDialog .body{padding:14px}
 }
 
-#devScopes{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-#devScopes button{box-sizing:border-box;height:auto;flex-direction:column;align-items:flex-start;white-space:normal;text-align:left;line-height:1.55;gap:5px;padding:13px 16px;min-width:0}
-#devScopes strong{font-size:16px}
-#devScopes strong::before{content:"";display:inline-block;width:12px;height:12px;border:1px solid #9dafad;border-radius:50%;margin-right:8px;vertical-align:-1px}
-#devScopes [aria-pressed=true]{background:#eefaf6;border-color:#079881;color:#075d52}
-#devScopes [aria-pressed=true] strong::before{background:#058974;box-shadow:inset 0 0 0 2px #fff;border-color:#058974}
-#devScopes span{color:#47615b;font-size:13px;font-weight:400}
-#devSdkManage,#devSdkUpdate{justify-self:start;padding:0;height:auto}
+#devSdkManage{justify-self:start;padding:0;height:auto}
 #devSdkFacts{display:grid;gap:7px;min-width:0}
 #devFullReady,#devDestination{overflow-wrap:anywhere}
 #devUpdateDialog{width:min(540px,94vw)}
 #devUpdateDialog summary{color:var(--green)}
 #devUpdateBody{min-width:0;overflow-wrap:anywhere}
-#development[data-full=true] #devProject>label.check{display:none}
 #development[data-full=true] #devPhases{max-width:100%}
-#development[data-full=true] #devLocal{background:white;border-color:#dfe8e7}
 @media(max-width:600px){
- #devScopes{gap:7px}
- #devScopes button{padding:10px}
- #devScopes strong{font-size:14px}
- #devScopes strong::before{margin-right:4px;width:10px;height:10px}
- #devScopes span{font-size:12px}
  #development .body{padding:14px;gap:10px}
- #devModes button{gap:4px;padding:11px 14px}
- #devModes span{font-size:13px}
 }
+#development fieldset{margin:0;padding:0;border:0;min-width:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+#development fieldset legend{font-size:14px;font-weight:600;margin-bottom:8px}
+#development fieldset label{display:grid;grid-template-columns:18px minmax(0,1fr);align-content:start;align-items:center;gap:6px 10px;cursor:pointer;padding:16px;border:1px solid #dbe5e4;border-radius:12px;line-height:1.55}
+#development fieldset input{margin:0;width:17px;height:17px;accent-color:var(--green)}
+#development fieldset label:hover,#development fieldset label:focus-within{border-color:#64b4a3}
+#development fieldset label:has(:checked){border-color:var(--green);background:#effbf7;color:#065e53}
+#development fieldset label span{grid-column:2;color:#526973;font-size:13px;font-weight:400}
+#development #devScopes label:last-child small{background:#e9edf6;color:#44597a}
+#devModes:has(#devLocalCard[hidden]) label:last-child{grid-column:1/-1}
+#development .devPathNote{font-size:13px;color:#87531d}
+#devAssetList{display:grid;gap:10px}
+#devAssetList>.link{justify-self:start}
+.versionCard,.releaseSummary{border:1px solid #d7e5e3;border-radius:11px;padding:16px;min-width:0}
+.versionCard,.releaseLine,.versionControls{display:flex;align-items:center;gap:12px}
+.versionCard[data-picked=true]{background:#effbf7;border-color:var(--green)}
+.versionInfo{flex:1;min-width:0;display:grid;gap:7px}
+.versionInfo span,.releaseSummary small,#development .releaseMirror p{font-size:13px;color:#526973;overflow-wrap:anywhere}
+.versionInfo strong small{font-size:11px;background:#dbeee9;color:#136457;padding:3px 7px;border-radius:8px;margin-left:7px;display:inline-block}
+.versionControls{flex-wrap:wrap;justify-content:end}
+.versionSelect{color:var(--green);border-color:#69b7ac}
+.removeRelease{color:#a34530}
+#devStatus progress,#repoStatus progress,.releaseMirror input{display:block;width:100%;accent-color:var(--green);margin-top:8px}
+.releaseLine span{margin-left:auto;text-align:right;font-size:13px}
+.releaseLine+.releaseLine,.releaseSummary small,.releaseHistory .versionCard{display:flex;margin-top:10px}
+.releaseSummary{display:grid;gap:5px}
+#development .releaseContext,#development .releaseOk,#development .releaseWarning{background:#f2f7f6;border-radius:8px;padding:9px 12px;font-size:13px}
+#development .releaseWarning,.versionInfo .releaseRisk{color:#915419;background:#fff4df}
+#development .releaseGood,#development .releaseOk{color:#006853}
+@media(max-width:600px){
+ #development fieldset{gap:7px;grid-template-columns:1fr}
+ #development fieldset label{padding:10px 12px;gap:4px 8px}
+ .versionCard{flex-wrap:wrap;padding:12px}
+ .versionInfo{flex-basis:100%}
+ .versionControls{width:100%}
+ .releaseLine{flex-wrap:wrap;gap:6px}
+ #devPhases li{font-size:11px;padding:5px 2px}
+ #devPhases li:before{display:none}
+}
+.installMeter{display:grid;gap:5px;padding:10px 14px;border:1px solid #dfe9e7;border-radius:10px;margin-bottom:8px;font-size:13px;line-height:1.55}
+.installMeter[data-state=active]{border-color:#8ed4c4;background:#f1fbf8}
+.installMeter[data-state=done] .installLine{color:#076a58}
+.installMeter[data-state=waiting]{color:#738680}
+.installLine{display:flex;justify-content:space-between;gap:4px 12px;flex-wrap:wrap}
+.installLine span,.installMeter small,.installTime{font-variant-numeric:tabular-nums}
+.installMeter small,.installTime{color:#48655f;font-size:12px}
+#devGitNetwork{margin:10px 0;padding:10px 14px;border-radius:10px;background:#f4f8f8;font-size:13px;color:#405b65}
+#devGitNetwork>div,#devGitResults>span{display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px}
+#devGitNetwork>div:first-child{justify-content:space-between}
+#devGitNetwork .link{height:auto;font-size:13px}
+#devGitResults:not(:empty){margin-top:8px}
+#devGitResults>span{gap:6px}
+#devGitResults small{flex-basis:100%;line-height:1.5;font-size:12px}
+#devStatus .installMeter progress,#repoStatus .installMeter progress{height:9px;margin:0;min-width:0}
+#devConfirm .body{grid-template-columns:minmax(0,1fr)}
+#devConfirmItems{margin:0;display:grid;grid-template-columns:1fr minmax(0,1fr);gap:10px 16px;padding:14px 16px;border:1px solid #cde9e1;border-radius:10px;background:#f1faf7;font-size:14px}
+#devConfirmItems dt{font-weight:600}
+#devConfirmItems dd{margin:0;text-align:right;color:#056658;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#devConfirmWarning{padding:10px 14px;border-radius:8px;color:#86450a;background:#fff4df}
+#devConfirmAccept.remove{background:#b43b32;border-color:#b43b32}

@@ -19,6 +19,10 @@ from tests.fixtures import SSHFixture, enroll, github_device, legacy_password, l
 
 
 class Browser(SSHFixture):
+    def fixture_releases(self,full=False):
+        from tests.catalog_fixture import release_list
+        self.enterContext(patch("boardduet.dev_library.Library.list",return_value=release_list(full,False)))
+
     async def check_setup_dialog(self, page):
         await page.wait_for_selector('#login[open] #loginSubmit:has-text("使用 GitHub 登录")')
         form = page.locator("#loginForm")
@@ -51,6 +55,7 @@ class Browser(SSHFixture):
 
     @unittest.skipUnless(sys.platform == "linux", "Linux test SSH server")
     async def test_development_password_and_verified_key(self):
+        self.fixture_releases()
         self.enable_direct()
         self.b.run = FakeTools()
         async with async_playwright() as pw:
@@ -62,6 +67,7 @@ class Browser(SSHFixture):
                 page.set_default_timeout(10000)
                 await self.open_workstation(page, service, onboarding=True)
                 await page.click("#devRemote")
+                await page.click("#devNext:enabled")
                 await page.wait_for_selector('#devNext:enabled:has-text("下一步")')
                 self.assertFalse(await page.is_visible("#devSSH"))
                 await page.click("#devNext")
@@ -88,8 +94,8 @@ class Browser(SSHFixture):
                 self.assertEqual(await page.input_value("#devPassword"), "")
                 self.assertFalse(self.b.programs.grants)
                 await page.click("#devNext")
-                await page.wait_for_selector("#devProject")
-                await page.click("#devPick")
+                await page.wait_for_selector("#devReleaseLocation")
+                await page.click("#devReleasePick")
                 await page.wait_for_selector("#folderPicker[open]")
                 self.assertIn("127.0.0.1", await page.inner_text("#folderOrigin"))
                 self.link.dispatch("station.disconnect", {})
@@ -154,6 +160,128 @@ class Browser(SSHFixture):
                 self.assertFalse(self.b.programs.grants or self.b.run.writes or errors,errors)
             await browser.close()
 
+    @unittest.skipUnless(sys.platform=="linux","real local Git status")
+    async def test_engineering_status_prompts_and_versions(self):
+        from boardduet import dev_sources
+        from tests.catalog_fixture import catalog
+        from tests.test_maintenance import git, make_project, ref
+        self.b.run=FakeTools()
+        root=self.home/"escreen"
+        head=make_project(root)
+        (root/"apps/clock/clock.c").write_text("private-file-content")
+        (root/"apps/clock/<private-name>.c").touch()
+        calls=[]
+        def upstream(url):
+            calls.append(url)
+            if url==dev_sources.CHANNEL:
+                return json.dumps(catalog()).encode()
+            return ref(head)
+        async with async_playwright() as pw:
+            browser=await getattr(pw,os.getenv("RK_BROWSER","chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            with listener(self.b) as service, patch.object(dev_sources,"fetch",side_effect=upstream), \
+                    patch("boardduet.server.check_update",return_value=dict(newer=True,latest="9.0.0",downloads=[])) as check, \
+                    patch("boardduet.contribute.request") as github:
+                dev=service.development
+                dev.request(dict(op="select",mode="local",folder=str(root),trust=True))
+                page=await browser.new_page(viewport={"width":1280,"height":760})
+                page.set_default_timeout(7000)
+                errors=[]
+                page.on("pageerror",lambda e:errors.append(str(e)))
+                await self.open_workstation(page,service)
+                await page.evaluate("Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>globalThis.copied=text}})")
+                for kind,action in (("commit","不要推送"),("pr","确认公开范围")):
+                    await page.click('#repoShortcuts [data-repo-prompt="'+kind+'"]')
+                    await page.click("#repoCopy")
+                    self.assertIn(action,await page.evaluate("globalThis.copied"))
+                    await page.keyboard.press("Escape")
+                await page.click("#repoOpen")
+                await page.wait_for_selector('#repoBadge:has-text("2 项改动")')
+                await page.click("#repoFiles summary")
+                self.assertIn("<private-name>.c",await page.inner_text("#repoFiles"))
+                self.assertEqual(await page.locator("#repoFiles private-name").count(),0)
+                self.assertNotIn("private-file-content",await page.inner_text("#repoPanel"))
+                self.assertFalse(calls)
+                check.assert_not_called()
+                await page.click("#repoCheck:enabled")
+                await page.wait_for_selector('#repoOfficial:has-text("已提交版本与官方一致")')
+                await page.wait_for_selector('#repoVersions:has-text("9.0.0")')
+                await page.click('#repoActions [data-repo-prompt="sync"]')
+                text=await page.input_value("#repoPromptText")
+                self.assertIn(head[:12],text)
+                self.assertNotIn("private",text)
+                self.assertNotIn(str(root),text)
+                await page.keyboard.press("Escape")
+                for width in (1280,390,320):
+                    await page.set_viewport_size({"width":width,"height":740})
+                    self.assertTrue(await page.locator("#repoPanel .body").evaluate("e=>e.scrollWidth<=e.clientWidth"),width)
+                (root/"apps/clock/another.c").touch()
+                await page.click("#repoRefresh")
+                await page.wait_for_selector('#repoBadge:has-text("3 项改动")')
+                self.assertFalse(await page.is_visible("#repoOfficial"))
+                github.assert_not_called()
+                self.assertEqual(len(calls),2)
+                self.assertEqual(git(root,"rev-parse","HEAD"),head)
+                self.assertFalse(errors,errors)
+            await browser.close()
+
+    async def test_complete_sdk_review_and_image_update_consent(self):
+        self.b.run=FakeTools()
+        previous=self.b.status
+        async with async_playwright() as pw:
+            browser=await getattr(pw,os.getenv("RK_BROWSER","chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            with listener(self.b) as service, patch.object(self.b,"status",side_effect=lambda *a,**kw:
+                    dict(previous(*a,**kw), system="win32")),patch("boardduet.server.check_update",
+                    return_value=dict(newer=False,latest="0.9.1",downloads=[])):
+                dev=service.development
+                current=dict(key="full-"+"a"*40,version="a"*12)
+                profile=dict(mode="local",id="firmware-project",parent="/home/builder/rk3506",root="/home/builder/rk3506/BoardDuet-RK3506",current=current)
+                dev.save(scope="full",fullMode="local",full=dict(local=profile))
+                original=dev.request
+                writes=[]
+                def serve(p):
+                    if p["op"]=="repository":
+                        self.assertEqual(p["id"],profile["id"])
+                        if p.get("inventory"):
+                            self.assertTrue(p["refresh"])
+                            return dict(projects=[dict(path="buildroot",current="a"*40,pinned="a"*40,dirty=True)],
+                                        target="b"*12,changes=[dict(path="buildroot",old="a"*40,new="b"*40)])
+                        return dict(head="1"*40,branch="master",count=0,modules=[],files=[],sdk=current)
+                    if p["op"]=="versions":
+                        docker=dict(installed=True,image="1.1.0" if writes else "1.0.0")
+                        if p["refresh"] and not writes:
+                            docker.update(changed=True,latest="1.1.0",imagePlan="confirmed-image",withSdk=True)
+                        return dict(source="online" if p["refresh"] else "cache",docker=docker,sdk=dict(version="1.2.0"),
+                                    full=dict(version="b"*12,digest="b"*40))
+                    if p["op"]=="imageUpdate":
+                        self.assertTrue(p["confirm"])
+                        writes.append(p["updateId"])
+                        return dict(job=dict(id="task",phase="done",result={}))
+                    return original(p)
+                with patch.object(dev,"request",side_effect=serve):
+                    page=await browser.new_page(viewport={"width":390,"height":720})
+                    page.set_default_timeout(7000)
+                    await self.open_workstation(page,service)
+                    await page.click("#repoOpen")
+                    await page.click("#repoCheck:enabled")
+                    await page.wait_for_selector('#repoVersions:has-text("同时更新应用 SDK 至 1.2.0")')
+                    await page.click("#repoSystems summary")
+                    await page.wait_for_selector('#repoSystems:has-text("将变更 1 项")')
+                    self.assertIn("有改动",await page.inner_text("#repoSystems"))
+                    await page.click('#repoActions [data-repo-prompt="pr"]')
+                    self.assertIn("只处理 escreen 子目录",await page.input_value("#repoPromptText"))
+                    await page.keyboard.press("Escape")
+                    self.assertFalse(await page.is_visible("#contributeOpen"))
+                    await page.click('#repoVersions .resource:has-text("开发镜像") button')
+                    await page.wait_for_selector('#devConfirm[open]:has-text("1.2.0")')
+                    await page.click("#devConfirmCancel")
+                    self.assertFalse(writes)
+                    await page.click('#repoVersions .resource:has-text("开发镜像") button')
+                    await page.click('#devConfirmAccept:has-text("确认更新")')
+                    await page.wait_for_selector('#repoStatus:has-text("已切换开发镜像")')
+                    self.assertEqual(writes,["confirmed-image"])
+                    self.assertTrue(await page.locator("#repoPanel .body").evaluate("e=>e.scrollWidth<=e.clientWidth"))
+            await browser.close()
+
     async def test_visible_contribution_onboarding_and_consent(self):
         self.b.run = FakeTools()
         root = self.home/"project"
@@ -174,8 +302,9 @@ class Browser(SSHFixture):
                     page.set_default_timeout(8000)
                     await self.open_workstation(page,service)
                     await page.wait_for_selector('#appNodes [data-id="demo"]',state="attached")
-                    await page.wait_for_selector("#contributeOpen:visible")
+                    await page.wait_for_selector("#repoOpen:visible")
                     self.assertFalse(calls)
+                    await page.click("#repoOpen")
                     await page.click("#contributeOpen")
                     await page.wait_for_selector('#contributionNext:has-text("创建 Fork")')
                     self.assertEqual(await page.locator("#contributionSteps span").count(),6)
@@ -190,6 +319,7 @@ class Browser(SSHFixture):
                         patch("boardduet.contribute.request",side_effect=[dict(stage="git"),dict(stage="install")]), \
                         patch("boardduet.dev_tools.install",return_value=dict(version="test")) as install:
                     await page.wait_for_function('() => state.system==="win32"')
+                    await page.click("#repoOpen")
                     await page.click("#contributeOpen")
                     await page.wait_for_selector('#contributionHeading:text-is("安装 Git")')
                     page.once("dialog",lambda dialog:dialog.dismiss())
@@ -203,7 +333,7 @@ class Browser(SSHFixture):
             await browser.close()
 
     async def test_development_editor_return_and_windows_preflight(self):
-        from tests.catalog_fixture import catalog, project
+        from tests.catalog_fixture import release_list
         self.b.run = FakeTools()
         status = self.b.status
         hardware = dict(cpu="AMD64", vendor="Intel", build=26300, ram=32*1024**3, free=88*1024**3,
@@ -222,25 +352,10 @@ class Browser(SSHFixture):
                         return hardware
                     if params["op"] == "tools":
                         return tools
-                    if params["op"] == "catalog":
-                        tools["assets"].update(catalogId="f"*64, imageSource="pull", imageRef=catalog()["image"])
-                        return dict(assets=tools["assets"], sources=project())
-                    if params["op"] == "volumes":
-                        return dict(volumes=["bd-escreen-"+"a"*24])
+                    if params["op"] == "releaseList":
+                        return release_list()
                     if params["op"] == "editorNetwork":
                         return "ok"
-                    if params["op"] == "prepareAsset":
-                        self.assertTrue(params["confirm"])
-                        self.assertEqual(params["catalogId"], "f"*64)
-                        self.assertEqual(params["local"], params["asset"] == "image")
-                        tools["assets"]["job"] = dict(id="fixture-"+params["asset"],asset=params["asset"],
-                                                        phase="build" if params["asset"]=="image" else "import")
-                        return dict(job=tools["assets"]["job"])
-                    if params["op"] == "assetProgress":
-                        job=tools["assets"].pop("job")
-                        self.assertEqual(params["id"],job["id"])
-                        tools["assets"][job["asset"]] = True
-                        return dict(phase="done",result=tools["assets"])
                     if params["op"] == "startDocker":
                         return {}
                     return original(params)
@@ -249,6 +364,7 @@ class Browser(SSHFixture):
                     page.set_default_timeout(8000)
                     await self.open_workstation(page, service, onboarding=True)
                     await page.click("#devLocal")
+                    await page.click("#devNext:enabled")
                     await page.wait_for_selector('#devNext:enabled:has-text("下一步")')
                     self.assertIn("监控程序正在运行", await page.inner_text("#devHostList"))
                     self.assertNotIn("tools", calls)
@@ -283,211 +399,318 @@ class Browser(SSHFixture):
                     await page.wait_for_selector("#devNext:enabled")
                     self.assertEqual(await page.inner_text('#devSteps [aria-current="step"]'), "准备开发环境")
                     await page.click("#devNext")
-                    await page.wait_for_selector('#devDisk:has-text("C:")')
-                    await page.click("#devDiskHelp")
-                    self.assertIn("VM resources", await page.inner_text("#devHelp"))
-                    self.assertNotIn("prepareAsset",calls)
-                    tools["docker"]["storage"]["drive"]="D:"
-                    await page.click("#devOther")
-                    await page.wait_for_selector('#devDisk:has-text("D:")')
-                    self.assertEqual(calls.count("catalog"), 2)
-                    await page.click('#devBuildInstead:has-text("在本机制作镜像")')
-                    await page.wait_for_selector('#devStatus:has-text("在本机制作")')
-                    await page.reload()
-                    await page.click('#devNext:has-text("下一步")')
-                    self.assertEqual(calls.count("prepareAsset"),1)
-                    await page.wait_for_selector('#devNext:has-text("导入 SDK")')
-                    await page.reload()
-                    await page.click('#devNext:has-text("导入 SDK")')
-                    await page.click('#devNext:has-text("下一步")')
-                    self.assertEqual(calls.count("prepareAsset"),2)
-                    await page.wait_for_selector("#devProject")
-                    self.assertFalse(await page.is_visible("#devPick"))
-                    self.assertIn("Docker", await page.inner_text("#devDestination"))
-                    await page.click("#devExisting")
-                    await page.wait_for_selector("#devVolume")
-                    await page.select_option("#devVolume","bd-escreen-"+"a"*24)
-                    self.assertFalse(await page.is_visible("#devFolder"))
+                    await page.wait_for_selector('#devAssetList:has-text("EScreen 工程")')
+                    self.assertFalse(await page.is_visible("#devDetails"))
+                    self.assertFalse(await page.is_visible("#devStorage"))
+                    self.assertFalse(await page.is_visible("#devFirmwareOpen"))
+                    self.assertFalse(await page.is_visible("#devOverview"))
                     self.assertTrue(await page.is_enabled("#devNext"))
-                    await page.reload()
-                    await page.wait_for_selector("#devProject")
-                    await page.wait_for_function('() => $("devVolume").value.endsWith("aaaaaaaa")')
+                    self.assertFalse(await page.is_visible("#devOther"))
+                    self.assertNotIn("选择已有工程",await page.inner_text("#development"))
+                    self.assertEqual(await page.locator("#devExisting,#devCreate,#devVolume").count(),0)
+                    self.assertNotIn("volumes",calls)
+                    self.assertIn("最新发布",await page.inner_text('#devAssetList .versionCard[data-picked=true]'))
+                    await page.click("#devNext:enabled")
                     await page.click("#devBack")
-                    await page.wait_for_selector('#devPhases [aria-current=step]:has-text("SDK")')
-                    await page.click("#devBack")
-                    await page.click("#devBack")
-                    await page.wait_for_selector("#devToolList")
-                    await page.click("#devBack")
-                    await page.wait_for_selector("#devHostList")
-                    self.assertNotIn("installTool",calls)
-                    self.assertFalse(self.b.programs.grants or self.b.run.writes)
+                    await page.wait_for_selector("#devHeading:has-text('EScreen')")
+                    self.assertFalse(await page.is_visible("#devOther"))
+                    self.assertTrue(await page.is_enabled("#devNext"))
+                    self.assertNotIn("releaseApply",calls)
+            await browser.close()
+
+    async def release_interaction(self,case):
+        from tests.catalog_fixture import release_list
+        self.b.run=FakeTools()
+        status=self.b.status
+        full=case=="full"
+        options=release_list(full)
+        if case=="recommend":
+            # Different version numbers, a previous selection and a newer
+            # SDK which isn't paired with the latest project.
+            newest,older=options["pairs"]
+            options["selected"]={k:older[k] for k in options["kinds"]}
+            options["items"]["project"].reverse()
+            newest["sdk"],older["sdk"]=older["sdk"],newest["sdk"]
+            options["pairs"].append(dict(newest,sdk=older["sdk"],image=older["image"]))
+            options["items"]["sdk"][1]["date"]="2026-12-23T02:10:36Z"
+        calls=[]
+        profile=dict(id="selected",mode="local",root="/home/builder/rk3506/EScreen/BoardDuet-RK3506",
+                     current=dict(version="5"*12),checkout=dict(root="/work/escreen"),parent="/home/builder/rk3506")
+        async with async_playwright() as pw:
+            browser=await getattr(pw,os.getenv("RK_BROWSER","chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            with listener(self.b) as service, patch.object(self.b,"status",side_effect=lambda *a,**kw:dict(status(*a,**kw),system="win32")):
+                dev=service.development
+                original=dev.request
+                failures=[case=="offline"]
+                job=None
+                network_restored=False
+                def host(p):
+                    nonlocal job
+                    op=p["op"]
+                    calls.append(op)
+                    if op=="environment":
+                        return dict(cpu="AMD64",vendor="Intel",build=26300,ram=32*1024**3,free=88*1024**3,
+                                    capability=True,firmware=False,whp=1,vmp=1,home="C:/Users/test")
+                    if op=="tools":
+                        return dict(editor="Code.exe",containers=True,assets={},docker=dict(desktop=True,running=True,
+                            engine="ok",version="test",storage=dict(drive="D:",free=40000000000,backend="docker-vmm")))
+                    if op=="releaseList":
+                        if failures and failures.pop():
+                            raise Fault("SOURCES_NETWORK","无法联网查询")
+                        return options
+                    if op=="releaseRemove":
+                        self.assertTrue(p["confirm"])
+                        self.assertEqual(p["kind"],"project")
+                        options["items"]["project"][1]["installed"]=False
+                        return dict(job=dict(phase="done",asset=op,result=dict(kept=True)))
+                    if op=="releaseApply":
+                        self.assertTrue(p["confirm"])
+                        self.assertEqual(p["stamp"],"fixture")
+                        self.assertEqual(list(p["picks"]),options["kinds"])
+                        self.assertEqual(p["acceptWarning"],case=="mixed")
+                        self.assertEqual(p["mirrors"]["image"],"ghcr.io/example/ubuntu")
+                        profile["releases"]=p["picks"]
+                        job=dict(phase="pull",asset=op,id="test",downloaded=4*1048576,total=16*1048576,
+                                 speed=2*1048576,remaining=6,context=dict(scope=p["scope"],endpoint=dict(mode="local"),
+                                     components=["image","project","sdk"] if full else ["image","sdk","project"]))
+                        return dict(job=job)
+                    if op=="status":return dict(original(p),sdkTask=job)
+                    if op=="assetNetwork":
+                        self.assertIn(case,("stalled","gitFailure"))
+                        self.assertEqual(p["id"],"test")
+                        return dict(host=dict(status="ok",ms=203),
+                                    environment=dict(status="ok",ms=261) if network_restored else dict(status="timeout"))
+                    if op=="assetProgress":
+                        if case in ("stalled","gitFailure"):
+                            job=dict(job,phase="gitReceive",completed=["image","sdk"],source="lvgl",gitStarted=True,
+                                     downloaded=9892,total=98913,received=8*1048576,idleSeconds=14,speed=None,remaining=None)
+                            if case=="gitFailure" or calls.count("assetNetwork") and calls.count(op)>3:
+                                job.update(phase="failed",code="REPO_TIMEOUT",error="从 GitHub 下载工程超时。")
+                            return job
+                        if case=="transfers":
+                            if job["phase"]=="pull":
+                                job=dict(job,phase="download",completed=["image"],speed=1048576,remaining=12)
+                                return job
+                            if job["phase"]=="download":
+                                job=dict(job,phase="gitReceive",completed=["image","sdk"],source="lvgl",
+                                         downloaded=70,total=100,speed=10,byteRate=3*1048576,remaining=3)
+                                return job
+                            if job["phase"]=="gitReceive":
+                                job=dict(job,phase="gitCheckout",source="escreen",downloaded=20,total=100,
+                                         speed=20,byteRate=None,remaining=4)
+                                return job
+                        if case=="failure":
+                            job=None
+                            return dict(phase="failed",code="IMAGE_ACCESS",error="镜像拉取失败")
+                        if full:dev.save(full=dict(local=profile),fullMode="local",scope="full",onboarding="configured")
+                        job=None
+                        return dict(phase="done",result=dict(profile=profile,compatible=case!="mixed"))
+                    if op=="sdkOpen":
+                        self.assertTrue(p["confirm"])
+                        self.assertEqual(p["id"],profile["id"])
+                        return dict(editor=True)
+                    return original(p)
+                with patch.object(dev,"request",side_effect=host):
+                    page=await browser.new_page(viewport={"width":390,"height":760})
+                    page.set_default_timeout(8000)
+                    errors=[]
+                    page.on("pageerror",lambda e:errors.append(str(e)))
+                    await self.open_workstation(page,service,onboarding=True)
+                    self.assertTrue(await page.is_checked("#devAppsOnly"))
+                    self.assertTrue(await page.is_disabled("#devNext"))
+                    self.assertEqual(await page.locator("#devAdvanced button").count(),1)
+                    self.assertEqual(await page.locator("#devFirmwareOpen").count(),0)
+                    if full:
+                        await page.click("#devToolUpdates")
+                        await page.wait_for_selector("#devUpdateDialog #checkUpdate")
+                        await page.click("#devUpdateDialog [data-close]")
+                        await page.click("#devFull")
+                        self.assertFalse(await page.is_checked("#devAppsOnly"))
+                    await page.click("#devLocal")
+                    self.assertTrue(await page.is_visible("#devModes"))
+                    self.assertNotIn("environment",calls)
+                    for _ in range(3):
+                        await page.click("#devNext:enabled")
+                    if case=="offline":
+                        await page.wait_for_selector('#devError:has-text("无法联网查询")')
+                        await page.click('#devNext:has-text("重新查询")')
+                        await page.wait_for_selector(".versionCard")
+                        self.assertEqual(calls.count("releaseList"),2)
+                        self.assertNotIn("releaseApply",calls)
+                        await browser.close()
+                        return
+                    if case=="remove":
+                        options["items"]["project"][1]["installed"]=True
+                        await page.click('#devAssetList button:text-is("重新查询")')
+                        await page.click(".removeRelease")
+                        await page.wait_for_selector('#devConfirm[open]:has-text("保留源码")')
+                        await page.click("#devConfirm .icon")
+                        self.assertNotIn("releaseRemove",calls)
+                        await page.click(".removeRelease")
+                        await page.click('#devConfirmAccept:has-text("确认卸载")')
+                        await page.wait_for_selector(".removeRelease",state="detached")
+                        self.assertEqual(calls.count("releaseRemove"),1)
+                        await browser.close()
+                        return
+                    if case=="recommend":
+                        picked='#devAssetList > .versionCard[data-picked=true]'
+                        await page.wait_for_selector(picked)
+                        self.assertIn("EScreen 工程 0.9.2",await page.inner_text(picked))
+                        await page.click("#devNext:enabled")
+                        self.assertIn("应用 SDK 0.9.1",await page.inner_text(picked))
+                        self.assertIn("推荐",await page.inner_text(picked))
+                        await page.click("#devNext:enabled")
+                        self.assertIn("开发镜像 0.9.2",await page.inner_text(picked))
+                        await page.click("#devBack")
+                        await page.click(".releaseHistory summary")
+                        await page.click(".releaseHistory .versionSelect")
+                        await page.click("#devNext:enabled")
+                        self.assertIn("开发镜像 0.9.1",await page.inner_text(picked))
+                        self.assertIn("推荐",await page.inner_text(picked))
+                        await page.reload()
+                        await page.wait_for_selector(picked)
+                        self.assertIn("开发镜像 0.9.1",await page.inner_text(picked))
+                        await page.click("#devBack")
+                        self.assertIn("应用 SDK 0.9.2",await page.inner_text(picked))
+                        await page.click("#devBack")
+                        await page.click(".releaseHistory summary")
+                        await page.click(".releaseHistory .versionSelect")
+                        await page.click("#devNext:enabled")
+                        self.assertIn("应用 SDK 0.9.2",await page.inner_text(picked))
+                        self.assertIn("推荐",await page.inner_text(picked))
+                        await page.click("#devNext:enabled")
+                        self.assertIn("开发镜像 0.9.1",await page.inner_text(picked))
+                        self.assertNotIn("releaseApply",calls)
+                        self.assertFalse(errors,errors)
+                        await browser.close()
+                        return
+                    for kind in options["kinds"]:
+                        await page.wait_for_selector(".versionCard .versionSelect")
+                        self.assertIn("发布时间",await page.inner_text("#devAssetList"))
+                        if kind!="project":self.assertIn("兼容",await page.inner_text("#devAssetList"))
+                        if kind=="image":
+                            self.assertIn("D:",await page.inner_text("#devDisk"))
+                            await page.click("#devDiskHelp")
+                            self.assertIn("VM resources",await page.inner_text("#devHelp"))
+                            await page.click(".releaseMirror summary")
+                            await page.fill(".releaseMirror input","ghcr.io/example/ubuntu")
+                        picked='#devAssetList > .versionCard[data-picked=true]'
+                        if case=="mixed":
+                            if kind=="project":
+                                await page.click(".releaseHistory summary")
+                                await page.click(".releaseHistory .versionSelect")
+                            elif kind=="sdk":
+                                self.assertIn("0.9.1",await page.inner_text(picked))
+                                self.assertIn("推荐",await page.inner_text(picked))
+                                await page.click('#devAssetList > .versionCard[data-picked=false] .versionSelect')
+                            else:
+                                self.assertEqual(await page.locator(picked).count(),0)
+                                self.assertTrue(await page.is_disabled("#devNext"))
+                                self.assertIn("请手动选择",await page.inner_text("#devAssetList"))
+                                await page.click("#devAssetList > .versionCard .versionSelect")
+                        else:
+                            self.assertIn("0.9.2",await page.inner_text(picked))
+                            self.assertIn("最新发布" if kind=="project" else "推荐",await page.inner_text(picked))
+                        self.assertTrue(await page.locator("#development .body").evaluate("el=>el.scrollWidth<=el.clientWidth"))
+                        await page.click("#devNext:enabled")
+                    self.assertNotIn("releaseApply",calls)
+                    if case=="mixed":
+                        self.assertIn("没有官方兼容记录",await page.inner_text("#devHint"))
+                    selected=await page.inner_text(".releaseSummary")
+                    await page.click('#devNext:has-text("安装所选版本")')
+                    await page.wait_for_selector("#devConfirm[open]")
+                    self.assertIn("原工程",await page.inner_text("#devConfirmMessage"))
+                    self.assertEqual(await page.locator("#devConfirmItems dd").count(),3)
+                    self.assertIn("完整 SDK" if full else "应用 SDK",await page.inner_text("#devConfirmItems"))
+                    self.assertEqual(await page.is_visible("#devConfirmWarning"),case=="mixed")
+                    self.assertTrue(await page.locator("#devConfirm").evaluate("d=>d.scrollWidth<=d.clientWidth"))
+                    if case=="mixed":
+                        await page.keyboard.press("Escape")
+                    else:
+                        await page.click("#devConfirmCancel")
+                    await page.wait_for_selector("#devConfirm",state="hidden")
+                    self.assertEqual(await page.inner_text(".releaseSummary"),selected)
+                    self.assertNotIn("releaseApply",calls)
+                    await page.click("#devNext")
+                    await page.click('#devConfirmAccept:has-text("确认安装")')
+                    await page.wait_for_selector('#devStatus:has-text("2.0 MiB/s")')
+                    self.assertIn("预计剩余 6 秒",await page.inner_text("#devStatus"))
+                    self.assertIn("25%",await page.inner_text("#devStatus"))
+                    self.assertEqual(await page.locator("#devStatus progress").count(),3)
+                    if case=="transfers":
+                        for text,speed,remaining in [("下载应用 SDK","1.0 MiB/s",12),("下载 LVGL","3.0 MiB/s",3),
+                                                     ("写入文件","20 个文件/s",4)]:
+                            meter=page.locator('#devStatus [data-state="active"]')
+                            await page.wait_for_selector(f'#devStatus [data-state="active"]:has-text("{text}")')
+                            self.assertIn(speed,await meter.inner_text())
+                            self.assertIn(f"预计剩余 {remaining} 秒",await meter.inner_text())
+                            self.assertEqual(await meter.locator("progress[value]").count(),1)
+                            self.assertTrue(await page.locator("#development .body").evaluate("el=>el.scrollWidth<=el.clientWidth"))
+                    if case in ("stalled","gitFailure"):
+                        if case=="stalled":
+                            await page.wait_for_selector('#devStatus:has-text("14 秒没有新进度")')
+                            self.assertIn("已接收 8.0 MiB",await page.inner_text("#devStatus"))
+                        await page.wait_for_selector('#devGitResults [data-speed=error]:has-text("连接超时")')
+                        await page.wait_for_selector('#devError:has-text("GitHub 下载工程超时")')
+                        self.assertIn("开发容器",await page.inner_text("#devGitResults"))
+                        self.assertIn("Docker Desktop",await page.inner_text("#devGitResults"))
+                        self.assertIn("203 ms",await page.inner_text("#devGitResults"))
+                        self.assertNotIn("预计剩余",await page.inner_text("#devStatus"))
+                        network_restored=True
+                        await page.click("#devGitRetry:enabled")
+                        await page.wait_for_selector('#devGitResults [data-speed=good]:has-text("261 ms")')
+                        self.assertNotIn("连接超时",await page.inner_text("#devGitResults"))
+                        self.assertTrue(await page.locator("#development .body").evaluate("el=>el.scrollWidth<=el.clientWidth"))
+                        await page.click('#devNext:has-text("重新检查")')
+                        await page.wait_for_selector("#devGitNetwork",state="hidden")
+                    elif case=="failure":
+                        await page.wait_for_selector('#devError:has-text("镜像拉取失败")')
+                        self.assertFalse(await page.is_visible("#devBuildInstead"))
+                        self.assertNotIn("prepareAsset",calls)
+                    else:
+                        if case=="resume":
+                            await page.reload()
+                        await page.wait_for_selector('#devHint:has-text("已安装并核验")')
+                        if full:
+                            await page.click("#devNext")
+                            await page.wait_for_selector("#devFullReady")
+                            await page.click('#devNext:has-text("打开 VS Code")')
+                            await page.wait_for_selector("body:not(.locked) #board")
+                            self.assertEqual(calls.count("sdkOpen"),1)
+                        self.assertNotIn("firmwareWorkspace",calls)
+                    self.assertEqual(calls.count("releaseApply"),1)
+                    self.assertFalse(errors,errors)
             await browser.close()
 
     async def test_catalog_lookup_retries_and_never_installs_from_a_probe(self):
-        from tests.catalog_fixture import catalog, project
-        self.b.run = FakeTools()
-        status = self.b.status
-        calls = []
-        missing = dict(image=False, imageSource="missing", sdk=False, sdkSource="manifest", size=0, catalogId="")
-        async with async_playwright() as pw:
-            browser = await getattr(pw, os.getenv("RK_BROWSER", "chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
-            with listener(self.b) as service, patch.object(self.b, "status", side_effect=lambda *a, **kw:
-                    dict(status(*a, **kw), system="win32")):
-                dev = service.development
-                dev.save(progress=dict(mode="local", step=3, part="image", resume=True, paused=False))
-                original = dev.request
+        await self.release_interaction("offline")
 
-                def request(params):
-                    if params["op"] == "tools":
-                        return dict(editor="Code.exe", containers=True, docker=dict(home="C:/Work"), assets=missing)
-                    if params["op"] == "catalog":
-                        calls.append(params["refresh"])
-                        if len(calls) == 1:
-                            raise Fault("SOURCES_NETWORK", "无法查询官方开发资源，请重试")
-                        return dict(sources=project(), assets=dict(missing, imageSource="pull", imageRef=catalog()["image"],
-                                    catalogId="a"*64, catalogSource="online" if len(calls)==2 else "offline"))
-                    if params["op"] == "prepareAsset":
-                        calls.append("install")
-                        raise AssertionError("a query is not install consent")
-                    return original(params)
+    async def test_release_activity_per_component(self):
+        await self.release_interaction("transfers")
 
-                with patch.object(dev, "request", side_effect=request):
-                    page = await browser.new_page(viewport={"width":390, "height":720})
-                    page.set_default_timeout(8000)
-                    await self.open_workstation(page, service, onboarding=True)
-                    await page.wait_for_selector('#devError:has-text("无法查询")')
-                    self.assertFalse(await page.is_visible("#devBuildInstead"))
-                    await page.click('#devOther:has-text("重新查询")')
-                    await page.wait_for_selector('#devNext:enabled:has-text("获取开发镜像")')
-                    self.assertIn("4.5.6", await page.inner_text("#devAssetList"))
-                    await page.click('#devOther:has-text("重新查询")')
-                    await page.wait_for_selector('#devHint:has-text("上次核验")')
-                    self.assertEqual(calls, [False, True, True])
-            await browser.close()
+    async def test_stalled_git_probes_host_and_container_without_replay(self):
+        await self.release_interaction("stalled")
+
+    async def test_git_failure_checks_even_before_first_progress_poll(self):
+        await self.release_interaction("gitFailure")
 
     async def test_pinned_image_onboarding_and_resume(self):
-        from boardduet import dev_sources
-        from tests.catalog_fixture import catalog
-        self.b.run = FakeTools()
-        status = self.b.status
-        ref = dev_sources.image_reference(catalog()["image"])
-        version = ref.split("@")[0].rsplit(":", 1)[1]
-        async with async_playwright() as pw:
-            browser = await getattr(pw, os.getenv("RK_BROWSER", "chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
-            with listener(self.b) as service, patch.object(self.b, "status", side_effect=lambda *a, **kw:
-                    dict(status(*a, **kw), system="win32")):
-                dev = service.development
-                dev.save(progress=dict(mode="local", step=3, part="image", resume=True, paused=False))
-                original = dev.request
-                attempts = []
-                sdk = catalog()["sdk"]
-                assets = dict(image=False, imageRef=ref, imageSource="pull", sdk=False, sdkSource="download",
-                              sdkVersion=dev_sources.sdk_version(sdk), size=sdk["size"])
-
-                def request(params):
-                    if params["op"] == "tools":
-                        return dict(editor="Code.exe", containers=True, docker=dict(home="C:/Work"), assets=assets)
-                    if params["op"] == "catalog":
-                        self.assertTrue(params["refresh"])
-                        return dict(assets=dict(assets,updateId="checked",newVersion="2.3.5",newSize=sdk["size"]))
-                    if params["op"] == "sdkUpdate":
-                        self.assertTrue(params["confirm"] and params["updateId"]=="checked")
-                        attempts.append("update")
-                        assets.update(sdkVersion="2.3.5")
-                        return dict(job=dict(phase="done",result=assets))
-                    if params["op"] == "prepareAsset":
-                        attempts.append((params["asset"], params["confirm"], params["local"]))
-                        if params["asset"] == "image":
-                            assets.update(image=True)
-                        elif not assets.get("sdkPartial"):
-                            assets.update(sdkPartial=8*1048576)
-                            return dict(job=dict(phase="failed",code="SDK_INTERRUPTED",error="已保留下载进度。"))
-                        else:
-                            assets.update(sdk=True, sdkSource="cache", sdkPartial=0)
-                        return dict(job=dict(phase="done",result=assets))
-                    return original(params)
-
-                with patch.object(dev, "request", side_effect=request):
-                    page = await browser.new_page(viewport={"width":390, "height":720})
-                    page.set_default_timeout(8000)
-                    await self.open_workstation(page, service, onboarding=True)
-                    await page.wait_for_selector('#devHint:has-text("无需单独登录镜像仓库")')
-                    self.assertIn(version, await page.inner_text("#devAssetList"))
-                    self.assertFalse(attempts)
-                    await page.click('#devNext:has-text("获取开发镜像")')
-                    await page.wait_for_selector('#devAssetList:has-text("已准备")')
-                    self.assertFalse(await page.is_visible("#devBuildInstead"))
-                    await page.reload()
-                    await page.wait_for_selector('#devHint:has-text("无需重复下载")')
-                    await page.click('#devNext:has-text("下一步")')
-                    await page.wait_for_selector('#devHint:has-text("不用下载完整固件源码")')
-                    self.assertEqual(attempts, [("image", True, False)])
-                    self.assertIn("SDK "+assets["sdkVersion"], await page.inner_text("#devAssetList"))
-                    await page.click('#devNext:has-text("下载并校验 SDK")')
-                    await page.wait_for_selector('#devError:has-text("已保留下载进度")')
-                    await page.reload()
-                    size = sdk["size"]/1048576
-                    await page.wait_for_selector(f'#devHint:has-text("8.0 / {size:.1f} MiB")')
-                    await page.click('#devNext:has-text("继续下载 SDK")')
-                    await page.wait_for_selector('#devHint:has-text("无需重复下载")')
-                    await page.wait_for_selector('#devNext:enabled:has-text("下一步")')
-                    self.assertEqual(attempts, [("image", True, False), ("sdk", True, False), ("sdk", True, False)])
-                    await page.click('#devOther:has-text("检查 SDK 更新")')
-                    await page.wait_for_selector('#devSdkUpdate:has-text("2.3.5")')
-                    page.once("dialog",lambda d:d.dismiss())
-                    await page.click("#devSdkUpdate")
-                    self.assertNotIn("update", attempts)
-                    page.once("dialog",lambda d:d.accept())
-                    await page.click("#devSdkUpdate")
-                    await page.wait_for_selector('#devAssetList:has-text("2.3.5")')
-                    self.assertEqual(attempts.count("update"),1)
-                    self.assertFalse(await page.is_visible("#devSdkUpdate"))
-            await browser.close()
+        await self.release_interaction("resume")
 
     async def test_missing_distribution_does_not_fake_success_or_autofallback(self):
-        self.b.run = FakeTools()
-        status = self.b.status
-        async with async_playwright() as pw:
-            browser = await getattr(pw, os.getenv("RK_BROWSER", "chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
-            with listener(self.b) as service, patch.object(self.b, "status", side_effect=lambda *a, **kw:
-                    dict(status(*a, **kw), system="win32")):
-                dev = service.development
-                dev.save(progress=dict(mode="local", step=3, part="image", resume=True, paused=False))
-                original = dev.request
-                attempts = []
-                assets = dict(image=False, sdk=False, imageSource="pull", sdkSource="manifest", size=0, catalogId="a"*64)
-                def request(params):
-                    if params["op"] == "tools":
-                        return dict(editor="Code.exe",containers=True,docker=dict(home="C:/Work"),assets=assets)
-                    if params["op"] == "prepareAsset":
-                        attempts.append(params.get("local"))
-                        if not params.get("local"):
-                            if len(attempts) == 1:
-                                return dict(job=dict(phase="failed",code="IMAGE_ACCESS",error="镜像仓库拒绝了下载请求。"))
-                            raise Fault("IMAGE_MISSING", "仓库中未找到指定镜像。")
-                        assets.update(image=True,imageSource="build")
-                        return dict(job=dict(phase="done",result=assets))
-                    return original(params)
+        await self.release_interaction("failure")
 
-                with patch.object(dev, "request", side_effect=request):
-                    page = await browser.new_page(viewport={"width": 390, "height": 720})
-                    page.set_default_timeout(8000)
-                    await self.open_workstation(page, service, onboarding=True)
-                    await page.click('#devNext:has-text("获取开发镜像")')
-                    await page.wait_for_selector('#devError:has-text("镜像仓库拒绝")')
-                    self.assertEqual(attempts, [False])
-                    await page.click('#devNext:has-text("获取开发镜像")')
-                    await page.wait_for_selector('#devError:has-text("未找到指定镜像")')
-                    self.assertEqual(attempts, [False, False])
-                    await page.click('#devBuildInstead:has-text("在本机制作")')
-                    await page.click('#devNext:has-text("下一步")')
-                    await page.wait_for_selector('#devHint:has-text("校验清单")')
-                    self.assertTrue(await page.is_disabled("#devNext"))
-                    self.assertEqual(attempts, [False, False, True])
-                    await page.click('#devBuildInstead:has-text("改用 Linux")')
-                    await page.wait_for_selector("#devModes")
-                    self.assertNotIn("onboarding",dev.data)
-            await browser.close()
+    async def test_latest_project_and_matched_dependencies(self):
+        await self.release_interaction("recommend")
+
+    async def test_history_and_compatibility_warning(self):
+        await self.release_interaction("mixed")
+
+    async def test_release_uninstall_explicit_consent(self):
+        await self.release_interaction("remove")
+
+    async def test_full_sdk_and_independent_tool_updates(self):
+        await self.release_interaction("full")
 
     async def test_virtualization_help_and_resume(self):
         self.b.run = FakeTools()
@@ -512,6 +735,7 @@ class Browser(SSHFixture):
                     page.set_default_timeout(8000)
                     await self.open_workstation(page, service, onboarding=True)
                     await page.click("#devLocal")
+                    await page.click("#devNext:enabled")
                     await page.click('#devHostList [data-check=fail]:has-text("硬件虚拟化")')
                     text = await page.inner_text("#devHelp")
                     self.assertLess(text.index("SVM Mode"), text.index("Intel VT-x"))
@@ -532,34 +756,9 @@ class Browser(SSHFixture):
                     self.assertEqual(await page.inner_text('#devSteps [aria-current="step"]'), "检查虚拟化")
             await browser.close()
 
-    async def test_firmware_home_is_optional_and_does_not_select_a_mode(self):
-        self.b.run=FakeTools()
-        status=self.b.status
-        async with async_playwright() as pw:
-            browser=await getattr(pw,os.getenv("RK_BROWSER","chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
-            page=await browser.new_page(viewport={"width":390,"height":740})
-            page.set_default_timeout(7000)
-            with listener(self.b) as service, patch.object(self.b,"status",side_effect=lambda *a,**kw:
-                    dict(status(*a,**kw), system="win32")), patch.object(service.development,"container"), \
-                    patch("boardduet.dev_volume.open_firmware",side_effect=[Fault("DOCKER_FAILED","请启动 Docker Desktop"),dict(editor=False)]) as launch:
-                await self.open_workstation(page,service,onboarding=True)
-                await page.click("#devAdvanced summary")
-                launch.assert_not_called()
-                await page.click("#devFirmwareOpen")
-                await page.wait_for_selector('#devFirmwareHint:has-text("请启动 Docker Desktop")')
-                await page.click("#devFirmwareOpen")
-                await page.wait_for_selector('#devFirmwareHint:has-text("终端")')
-                self.assertEqual(launch.call_count,2)
-                self.assertTrue(await page.is_visible("#devModes"))
-                self.assertNotIn("active",service.development.data)
-                self.assertNotIn("onboarding",service.development.data)
-                await page.click("#devRemote")
-                await page.click("#devAdvanced summary")
-                self.assertFalse(await page.is_visible("#devFirmwareOpen"))
-            await browser.close()
-
     @unittest.skipUnless(sys.platform=="linux","Linux full SDK directory picker")
     async def test_full_sdk_native_folder_and_resume(self):
+        self.fixture_releases(True)
         from boardduet import dev_host, dev_sources
         from tests.catalog_fixture import catalog
         from tests.test_managed_sdk import release
@@ -579,108 +778,23 @@ class Browser(SSHFixture):
                 self.assertTrue(await page.locator("#development .body").evaluate("el=>el.scrollWidth<=el.clientWidth"))
                 await page.click("#devLocal")
                 await page.click("#devNext:enabled")
+                await page.click("#devNext:enabled")
                 await page.click('#devHostList [data-check=fail]:has-text("Python 2.7")')
                 self.assertTrue(await page.is_disabled("#devNext"))
                 environment["fullMissing"]=[]
                 await page.click("#devOther")
                 await page.click("#devNext:enabled")
-                await page.wait_for_selector('#devSdkFacts:has-text("完整 SDK")')
-                await page.click("#devPick")
+                await page.wait_for_selector("#devReleaseLocation")
+                await page.click("#devReleasePick")
                 await page.click('#folderList button:has-text("My SDK")')
                 await page.wait_for_selector('#folderTrail [aria-current]:has-text("My SDK")')
                 await page.click("#chooseFolder")
-                await page.wait_for_selector('#devDestination:has-text("My SDK/BoardDuet-RK3506")')
+                await page.wait_for_function('() => $("devReleaseFolder").value.endsWith("My SDK")')
                 await page.reload()
-                await page.wait_for_selector('#devDestination:has-text("My SDK/BoardDuet-RK3506")')
-                self.assertEqual(await page.input_value("#devFolder"),str(destination))
+                await page.wait_for_function('() => $("devReleaseFolder").value.endsWith("My SDK")')
+                self.assertEqual(await page.input_value("#devReleaseFolder"),str(destination))
                 self.assertFalse(any(destination.iterdir()))
                 self.assertFalse(service.development.assets.status())
-            await browser.close()
-
-    async def test_full_sdk_and_independent_tool_updates(self):
-        from tests.catalog_fixture import catalog
-        self.b.run = FakeTools()
-        status = self.b.status
-        hardware = dict(cpu="AMD64", vendor="Intel", build=26300, ram=32*1024**3, free=88*1024**3,
-                        capability=True, firmware=False, whp=1, vmp=1, home="C:/Users/test")
-        assets = dict(image=True, imageSource="pull", imageRef=catalog()["image"], sdk=False)
-        docker = dict(desktop=True, running=True, engine="ok", version="test", home=hardware["home"],
-                      storage=dict(backend="docker-vmm",drive="D:",free=40000000000))
-        calls = []
-        async with async_playwright() as pw:
-            browser = await getattr(pw, os.getenv("RK_BROWSER", "chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
-            with listener(self.b) as service, patch.object(self.b,"status",side_effect=lambda *a,**kw:
-                    dict(status(*a,**kw),system="win32")):
-                dev = service.development
-                original = dev.request
-                root = "/home/builder/rk3506/BoardDuet-RK3506"
-
-                def request(p):
-                    op = p["op"]
-                    calls.append(op)
-                    if op=="tools":
-                        return dict(editor="Code.exe", containers=True, assets=assets, docker=docker)
-                    if op=="environment":
-                        return hardware
-                    if op=="sdkPlan":
-                        self.assertTrue(p["confirm"] and p["scope"]=="full")
-                        saved = dev.data.get("full",{}).get("local")
-                        return dict(compatible=True,writable=True,missing=[],free=66*1024**3,root=root,
-                                    profile=saved,current=saved and saved["current"],version="a"*12 if not saved else "b"*12,
-                                    size=2136237081,projects=45,token="reviewed",source="online",same=False)
-                    if op=="sdkApply":
-                        self.assertTrue(p["confirm"] and p["token"]=="reviewed")
-                        return dict(job=dict(id="fixture",phase="syncSdk"))
-                    if op=="assetProgress":
-                        self.assertEqual(p["id"],"fixture")
-                        current = dict(version=("b" if dev.data.get("full") else "a")*12)
-                        profile = dict(current=current,parent="/home/builder/rk3506",root=root,mode="local",id="ready")
-                        dev.save(full=dict(local=profile),scope="full",fullMode="local",onboarding="configured")
-                        return dict(phase="done",result=dict(current=current,root=root,profile=profile))
-                    if op=="sdkOpen":
-                        self.assertEqual(p["id"],"ready")
-                        return dict(editor=True)
-                    return original(p)
-
-                with patch.object(dev,"request",side_effect=request):
-                    page = await browser.new_page(viewport={"width":1280,"height":800})
-                    page.set_default_timeout(8000)
-                    await self.open_workstation(page, service, onboarding=True)
-                    await page.click("#devToolUpdates")
-                    await page.wait_for_selector("#devUpdateDialog #checkUpdate")
-                    await page.click("#devUpdateDialog [data-close]")
-                    await page.wait_for_selector("#devUpdateDialog #updates",state="detached")
-                    await page.click("#devFull")
-                    self.assertNotIn("sdkPlan",calls)
-                    self.assertNotIn("tools",calls)
-                    await page.click("#devLocal")
-                    for section in ["#devHostList","#devToolList","#devAssetList"]:
-                        await page.wait_for_selector(section+" [data-check=pass]")
-                        await page.click("#devNext:enabled")
-                    await page.wait_for_selector('#devSdkFacts:has-text("45 个工程")')
-                    self.assertNotIn("sdkApply",calls)
-                    self.assertFalse(await page.is_visible("#devFolder"))
-                    self.assertFalse(await page.is_visible("#devCreate"))
-                    await page.reload()
-                    await page.click('#devNext:has-text("准备完整 SDK")')
-                    await page.wait_for_selector('#devStatus:has-text("同步源码")')
-                    self.assertTrue(await page.is_disabled("#devSwitch"))
-                    await page.click('#devNext:has-text("下一步")')
-                    await page.wait_for_selector("#devFullReady")
-                    await page.click('#devNext:has-text("打开 VS Code")')
-                    await page.wait_for_selector("body:not(.locked) #board")
-                    await page.click("#devSettings")
-                    await page.click("#devSdkManage")
-                    page.once("dialog",lambda dialog: dialog.dismiss())
-                    await page.click('#devNext:has-text("更新完整 SDK")')
-                    self.assertEqual(calls.count("sdkApply"),1)
-                    page.once("dialog",lambda dialog: dialog.accept())
-                    await page.click('#devNext:has-text("更新完整 SDK")')
-                    await page.wait_for_selector('#devSdkFacts:has-text("bbbbbbbbbbbb")')
-                    self.assertEqual(calls.count("sdkApply"),2)
-                    self.assertNotIn("prepareAsset",calls)
-                    self.assertNotIn("select",calls)
-                    self.assertEqual(calls.count("sdkOpen"),1)
             await browser.close()
 
     async def test_development_windows_first_launch_pause_and_switch(self):
@@ -697,6 +811,7 @@ class Browser(SSHFixture):
                 self.assertEqual(await page.locator("#devSteps li").count(), 5)
                 self.assertTrue(await page.locator("#development").evaluate("el=>el.scrollWidth<=el.clientWidth"))
                 await page.click("#devRemote")
+                await page.click("#devNext:enabled")
                 await page.wait_for_selector('#devToolList:has-text("下载 VS Code")')
                 self.assertTrue(await page.is_disabled("#devNext"))
                 self.assertFalse(await page.is_visible("main"))
@@ -725,6 +840,7 @@ class Browser(SSHFixture):
                 await page.click("#devSettings")
                 await page.click("#devSwitch")
                 await page.click("#devRemote")
+                await page.click("#devNext:enabled")
                 await page.wait_for_selector('#devToolList:has-text("Remote - SSH")')
                 self.assertFalse(await page.is_visible("#devSSH"))
                 await page.click("#devBack")
@@ -736,24 +852,40 @@ class Browser(SSHFixture):
 
     @unittest.skipUnless(os.getenv("ESCREEN_TEST_CLI"), "EScreen checkout")
     async def test_development_linux_without_device(self):
+        self.fixture_releases()
         root = Path(os.environ["ESCREEN_TEST_CLI"]).resolve(strict=True).parents[1]
         self.b.run = FakeTools()
         async with async_playwright() as pw:
             browser = await getattr(pw, os.getenv("RK_BROWSER", "chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
             with listener(self.b) as service, patch("boardduet.editor.launch") as launch, \
                     patch("boardduet.editor.discover", return_value=Path("/usr/bin/code")):
+                # Stand in for the downloaded checkout, exercising the real inspect/doctor/activate flow.
+                dev=service.development
+                dispatch=dev.request
+                def install(p):
+                    if p["op"]!="releaseApply":
+                        return dispatch(p)
+                    self.assertTrue(p["confirm"])
+                    self.assertEqual(set(p["picks"]),{"project","sdk"})
+                    selected=dispatch(dict(op="select",mode="local",folder=str(root),stage=True,trust=True))
+                    return dict(job=dict(phase="done",asset="releaseApply",result=dict(profile=selected["profile"],compatible=True)))
+                self.enterContext(patch.object(dev,"request",side_effect=install))
                 page = await browser.new_page(viewport={"width": 1280, "height": 800})
                 page.set_default_timeout(8500)
                 await self.open_workstation(page, service, onboarding=True)
                 await page.click("#devLocal")
+                await page.click("#devNext:enabled")
                 await page.wait_for_selector('#devToolList [data-check=pass]:has-text("VS Code")')
                 await page.click("#devNext")
                 await page.wait_for_selector('#devHostList [data-check=pass]:has-text("Python")')
                 await page.click("#devNext")
-                await page.click("#devExisting")
-                await page.locator("#devFolder").evaluate(
-                    "(el,path)=>{el.value=path;el.dispatchEvent(new Event('input'))}", str(root))
-                await page.click("#devNext")
+                await page.wait_for_selector("#devReleaseLocation")
+                self.assertFalse(await page.is_visible("#devOther"))
+                for _ in range(2):
+                    self.assertIn("最新发布",await page.inner_text('#devAssetList .versionCard[data-picked=true]'))
+                    await page.click("#devNext:enabled")
+                await page.click('#devNext:has-text("安装所选版本")')
+                await page.click('#devNext:has-text("下一步")')
                 await page.wait_for_selector('#devNext:has-text("验证模拟与打包")')
                 self.assertNotIn("先编辑工程", await page.inner_text("#development"))
                 await page.reload()
@@ -2782,6 +2914,92 @@ class Browser(SSHFixture):
                 await usb.click("#pgsHealth")
                 await usb.wait_for_selector("#pgsDialog[open]")
                 self.assertFalse(errors, errors)
+            await browser.close()
+
+    @unittest.skipUnless(sys.platform=="linux","Linux checkout")
+    async def test_github_first_login_automatically_authorizes_versions(self):
+        from boardduet.web_auth import WebAuth
+        from tests.test_github_queries import feeds,limit_error,reply,SECRET,OWNER
+        self.b.run=FakeTools()
+        requests=[]
+        def fetch(req,**kw):
+            requests.append(req.full_url)
+            self.assertEqual(req.get_header("Authorization"),"Bearer "+SECRET)
+            return reply(feeds()[req.full_url.split("/")[5]])
+        replies=[dict(device_code="private", user_code="DEMO-CODE", interval=1, expires_in=900),
+                 dict(access_token=SECRET), OWNER]
+        async with async_playwright() as pw:
+            browser=await getattr(pw,os.getenv("RK_BROWSER","chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            with listener(self.b) as service, patch("boardduet.github_login.github",side_effect=replies) as login, \
+                    patch("boardduet.github_api.build_opener") as opener:
+                opener.return_value.open.side_effect=fetch
+                dev=service.development
+                dev.save(progress=dict(step=4,mode="local",part="project",picks={},scope="app",parent=str(self.home),resume=True))
+                page=await browser.new_page(viewport={"width":390,"height":760})
+                page.set_default_timeout(7500)
+                errors=[]
+                page.on("pageerror",lambda e:errors.append(str(e)))
+                await page.goto(service.launch_url())
+                await page.check("#rememberDevice")
+                await page.click("#loginSubmit")
+                await page.wait_for_selector('#githubCode:has-text("DEMO-CODE")')
+                await page.wait_for_selector("#devAssetList > .versionCard")
+                self.assertEqual(len(requests),3)
+                self.assertEqual(login.call_count,3)
+                self.assertNotIn("使用 GitHub 账号查询",await page.inner_text("#development"))
+                for _ in range(2):
+                    self.assertIn("最新发布",await page.inner_text('#devAssetList .versionCard[data-picked=true]'))
+                    await page.click("#devNext:enabled")
+                await page.wait_for_selector('#devHint:has-text("所选版本符合官方兼容清单")')
+                picks=dev.data["progress"]["picks"]
+                self.assertEqual(set(picks),{"project","sdk"})
+                # Restart the auth service. No new device-code exchange or manual linking.
+                service.auth.expire_queries(closing=True)
+                service.auth=WebAuth(self.b.state)
+                await page.reload()
+                await page.wait_for_selector('#devHeading:has-text("检查版本兼容性")')
+                self.assertEqual(len(requests),3)
+                await page.click("#devOther:enabled")
+                await page.wait_for_function("() => !$('devNext').disabled && $('devHint').textContent.includes('符合官方')")
+                self.assertEqual(len(requests),6)
+                self.assertEqual(login.call_count,3)
+                self.assertFalse(await page.is_visible("#githubFlow"))
+                self.assertNotIn(SECRET,await page.evaluate("JSON.stringify([localStorage,sessionStorage,state])"))
+                self.assertEqual(dev.data["progress"]["picks"],picks)
+                self.assertIsNone(dev.assets.status())
+                self.assertFalse(errors,errors)
+            await browser.close()
+
+    @unittest.skipUnless(sys.platform=="linux","Linux checkout")
+    async def test_github_limit_keeps_cached_version_choices(self):
+        from boardduet import dev_releases
+        from tests.test_github_queries import feeds,limit_error
+        self.b.run=FakeTools()
+        async with async_playwright() as pw:
+            browser=await getattr(pw,os.getenv("RK_BROWSER","chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            with listener(self.b) as service,patch("boardduet.github_api.build_opener") as opener:
+                opener.return_value.open.side_effect=limit_error()
+                dev=service.development
+                with patch.object(dev_releases,"github",side_effect=lambda k:feeds()[k]):
+                    rows,_=dev_releases.discover(dev.asset_dir)
+                pins=dev_releases.coordinates(rows[0])
+                picks={k:pins[k] for k in ("project","sdk")}
+                dev.save(progress=dict(step=4,mode="local",part="compatibility",picks=picks,
+                                       scope="app",parent=str(self.home),resume=True))
+                page=await browser.new_page(viewport={"width":390,"height":760})
+                page.set_default_timeout(6500)
+                await self.open_workstation(page,service,onboarding=True)
+                await page.wait_for_selector("#devOther:enabled")
+                opener.return_value.open.assert_not_called()
+                for _ in range(2):
+                    await page.click("#devOther")
+                    await page.wait_for_selector('#devHint:has-text("匿名查询已限流")')
+                    self.assertNotIn("未能联网",await page.inner_text("#devHint"))
+                    self.assertIn("兼容清单",await page.inner_text("#devHint"))
+                    self.assertTrue(await page.is_enabled("#devNext"))
+                self.assertEqual(opener.return_value.open.call_count,1)
+                self.assertEqual(dev.data["progress"]["picks"],picks)
+                self.assertIsNone(dev.assets.status())
             await browser.close()
 
     async def test_github_device_login_and_app_author(self):

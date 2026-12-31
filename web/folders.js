@@ -100,7 +100,7 @@
   function openPicker(input=null){
     field=input;
     const sim=field===$("simFolder");
-    const dev=field===$("devFolder");
+    const dev=field===$("devFolder")||field===$("devReleaseFolder");
     const project=dev&&!!field.dataset.connection||field===$("projectFolder")||field===$("flowFolder")||sim&&!!$("simHost").value;
     projectConnection=project?directory.program_link.connection:"";
     const saved=directory?.saved;
@@ -111,7 +111,7 @@
     filter.value="";hidden.checked=false;drive.hidden=true;
     trail.replaceChildren();trail.title="";
     $("folderTitle").textContent=project||sim?"选择 EScreen 工程":field&&field.name!=="source"?"选择工具目录":"选择固件目录";
-    if(dev)$("folderTitle").textContent="选择工程目录";
+    if(dev)$("folderTitle").textContent=field===$("devReleaseFolder")?"选择工程存放位置":"选择完整 SDK 存放位置";
     if(field===$("devEditor"))$("folderTitle").textContent="选择 VS Code 安装目录";
     $("folderOrigin").title=$("folderOrigin").textContent=server?"编译服务器 · "+server[0]:station?"Linux 服务器":"本机目录";
     choose.textContent=field?"选择此目录":"选择并扫描";
@@ -119,8 +119,8 @@
     visit(field?field.value:server?firmwarePanel.source().folder:cfg.source||"");
   }
 
-  $("devPick").onclick=()=>{
-    const field=$("devFolder");
+  $("devPick").onclick=$("devReleasePick").onclick=event=>{
+    const field=$(event.currentTarget.id==="devPick"?"devFolder":"devReleaseFolder");
     if(field.dataset.connection&&field.dataset.connection!==directory?.program_link?.connection)return notify("请先重新连接开发机。");
     openPicker(field);
   };
@@ -150,7 +150,7 @@
       }
       field.value=path;
       if(field===$("flowFolder"))$("flowManual").open=false;
-      if(projectConnection||field===$("simFolder")||field===$("devEditor")||field===$("devFolder"))field.dispatchEvent(new Event("input"));
+      if(projectConnection||field===$("simFolder")||field===$("devEditor")||field===$("devFolder")||field===$("devReleaseFolder"))field.dispatchEvent(new Event("input"));
       picker.close();
       return;
     }

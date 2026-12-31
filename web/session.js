@@ -80,8 +80,6 @@ const webSession=(()=>{
     const started=performance.now();
     retry.disabled=true;advice.hidden=true;
     const targets={github:$("githubLatency"),docker:$("dockerLatency")};
-    const reasons={dns:"DNS 解析失败",timeout:"连接超时",certificate:"证书校验失败",tls:"加密连接失败",
-      closed:"连接已关闭",offline:"无法连接",limit:"请求受限",denied:"访问被拒绝",http:"响应异常"};
     for(const node of Object.values(targets)){
       delete node.dataset.speed;
       node.textContent="检测中…";
@@ -91,11 +89,7 @@ const webSession=(()=>{
     try{
       const results=await authenticate({github:"network"},controller.signal);
       for(const [key,node] of Object.entries(targets)){
-        const {status,ms}=results[key]||{};
-        const ok=status==="ok"&&Number.isFinite(ms)&&ms>0;
-        node.dataset.speed=!ok?"error":ms<250?"fast":ms<400?"good":"slow";
-        node.textContent=ok?ms+" ms":reasons[status]||"未能检测";
-        if(!ok){
+        if(!showLatency(node,results[key])){
           advice.textContent="请检查工作台电脑的网络或代理设置。仍可尝试登录。";
           advice.hidden=false;
         }

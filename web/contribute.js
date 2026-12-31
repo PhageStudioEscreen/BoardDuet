@@ -119,6 +119,7 @@
   function read(){return task("正在检查工程、GitHub 账号和个人仓库…",inspect);}
   refresh.onclick=read;
   $("contributeOpen").onclick=()=>{
+    $("repoPanel").close();
     if(!busy){
       next.hidden=true;heading.textContent="检查贡献条件";
       $("contributionSteps").replaceChildren();
