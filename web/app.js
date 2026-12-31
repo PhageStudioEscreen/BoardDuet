@@ -1,5 +1,14 @@
 "use strict";
 const $ = id => document.getElementById(id);
+function showLatency(node,sample){
+  const reasons={dns:"DNS 解析失败",timeout:"连接超时",certificate:"证书校验失败",tls:"加密连接失败",
+    closed:"连接已关闭",offline:"无法连接",limit:"请求受限",denied:"访问被拒绝",http:"响应异常"};
+  const {status,ms}=sample||{};
+  const ok=status==="ok"&&Number.isFinite(ms)&&ms>0;
+  node.dataset.speed=!ok?"error":ms<250?"fast":ms<400?"good":"slow";
+  node.textContent=ok?ms+" ms":reasons[status]||"未能检测";
+  return ok;
+}
 // Share the same five choices between account, Agent and browser approvals.
 for(const input of document.querySelectorAll('#programTerm input')){
   const label=input.parentElement.textContent.trim();

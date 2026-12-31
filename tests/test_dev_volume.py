@@ -9,8 +9,9 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from boardduet import dev_container, dev_sources, dev_volume, editor, windows_host
+from boardduet import contribute, dev_container, dev_sources, dev_tools, dev_volume, editor, windows_host
 from boardduet.core import Fault
+from tests.catalog_fixture import project, compose
 
 
 class VolumeTests(unittest.TestCase):
@@ -21,6 +22,27 @@ class VolumeTests(unittest.TestCase):
         self.container = Mock(data={"image":"sha256:"+"b"*64})
         self.container.status.return_value = {"image":True,"sdk":True}
         self.info = dict(Driver="local",Options=None,Name=self.volume,Labels={dev_volume.LABEL:self.volume})
+
+    def test_windows_background_workers_never_request_an_interactive_console(self):
+        flag=0x08000000
+        self.enterContext(patch.object(subprocess,"CREATE_NO_WINDOW",flag,create=True))
+        with patch.object(subprocess,"Popen",side_effect=OSError) as start:
+            self.container.cmd=["docker"]
+            self.container.args.return_value=["run"]
+            with self.assertRaises(OSError),dev_container.Container.simulation(self.container,self.checkout):
+                self.fail("unexpected simulation")
+            self.assertEqual(start.call_args.kwargs["creationflags"],flag)
+            with self.assertRaises(Fault):
+                editor.launch(["Code.exe"])
+            self.assertEqual(start.call_args.kwargs["creationflags"],flag)
+        with patch.object(subprocess,"run",return_value=subprocess.CompletedProcess([],0,b"git version 2.4")) as run:
+            with patch.object(dev_tools,"executable",return_value="git"):
+                self.assertEqual(dev_tools.version("git"),"2.4")
+            contribute.invoke(["git","status"],self.dir)
+            with patch("sys.platform","win32"),patch.object(dev_tools,"winget",return_value="winget"), \
+                    patch.object(dev_tools,"version",side_effect=["","2.4"]):
+                self.assertEqual(dev_tools.install("git",True),dict(version="2.4"))
+            self.assertEqual([c.kwargs.get("creationflags") for c in run.call_args_list],[flag]*3)
 
     def test_docker_disk_only_reports_verified_location(self):
         with patch.dict(os.environ,APPDATA=str(self.dir),LOCALAPPDATA=str(self.dir)):
@@ -65,8 +87,8 @@ class VolumeTests(unittest.TestCase):
             return subprocess.CompletedProcess(args,0,b"")
         self.container.execute.side_effect = execute
         with patch("boardduet.dev_volume.secrets.token_hex",return_value="a"*24):
-            for params in [dict(op="clone",sources=dev_sources.checkout()),dict(op="inspect",folder=self.volume),
-                           dict(op="modules",checkout=self.checkout,sources=dev_sources.checkout())]:
+            for params in [dict(op="clone",sources=project()),dict(op="inspect",folder=self.volume),
+                           dict(op="modules",checkout=self.checkout,sources=project())]:
                 self.assertEqual(dev_volume.run(self.container,params)["checkout"],self.checkout)
         self.assertNotIn("type=bind",str(calls))
         self.assertNotIn("docker.sock",str(calls))
@@ -77,7 +99,7 @@ class VolumeTests(unittest.TestCase):
                                               subprocess.CompletedProcess([],0,json.dumps(self.info).encode()),
                                               subprocess.CompletedProcess([],0,b'{"error":"REPO_NETWORK"}'),None]
         with patch("boardduet.dev_volume.secrets.token_hex",return_value="a"*24):
-            result=dev_volume.run(self.container,dict(op="clone",sources=dev_sources.checkout()))
+            result=dev_volume.run(self.container,dict(op="clone",sources=project()))
         self.assertEqual(result["error"],"REPO_NETWORK")
         self.container.execute.assert_called_with(["volume","rm",self.volume],check=False)
 
@@ -94,13 +116,18 @@ class VolumeTests(unittest.TestCase):
         project = dev_volume.FIRMWARE_PROJECT
         self.container.cmd = ["docker"]
         self.container.prepare.return_value = dict(imageId=self.container.data["image"])
-        row = dict(Name="/"+project+"-ubuntu-1", Image=self.container.data["image"], HostConfig=dict(Privileged=False),
+        self.container.resource.return_value = json.dumps(compose()).encode()
+        row = dict(State={"Running":True}, Name="/"+project+"-ubuntu-1", Image=self.container.data["image"], HostConfig=dict(Privileged=False),
                    Config=dict(User="builder",Labels={"com.docker.compose.project":project,
                                                       "com.docker.compose.service":"ubuntu"}),
                    Mounts=[dict(Type="volume",Name=project+"_home",RW=True,Destination="/home/builder")])
         def execute(args,**kw):
             out = b""
-            if args[0]=="compose":
+            if args[0]=="ps":
+                self.assertIn("--no-trunc", args)
+            elif args[0]=="compose":
+                self.assertEqual(args[args.index("--file")+1], "-")
+                self.assertEqual(json.loads(kw["input"]), compose())
                 self.assertEqual(kw["env"]["BOARDDUET_IMAGE"],self.container.data["image"])
                 if "up" in args:
                     self.assertIn("--no-recreate",args)

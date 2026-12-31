@@ -33,11 +33,11 @@ tools/pgs_pkg/local.py
 tools/pgs_pkg/official.pub
 tools/pgs_pkg/sources.py
 """.split()
-# Compare whole sets, never per-file alternatives. Current public master and
-# the release-backup branch coexist during rollout. No project-provided pins.
+# Compare whole sets, never per-file alternatives. No project-provided pins.
 TOOLSETS = {
     "2d0fcbc": "a7e932fa9303a7eb0cecb644e804366246565c486ecb89acb9f01febf2d496f9",
     "81b98eb": "db67ba278d541b07c1851fe6642d2b959706dca1ae8b89c20e268a304b8026d6",
+    "2e69f80": "edf3e439cda586680bee58973884c91fc93d65ff5f32332b40428827581bb837",
 }
 PUBLISH_TOOL = "tools/pgs_publish.py"
 PUBLISH_SHA = "e913f5f15b6a45dfb40c65dbcb4dfb20f4b2c204d79a435d61341b4c0dde3a7d"

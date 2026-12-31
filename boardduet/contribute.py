@@ -23,7 +23,8 @@ def invoke(argv, cwd, body=None, missing=False):
         env.pop(key, None)
     if "push" in argv and (gh := program("gh")):
         env["PATH"] = str(Path(gh).parent)+os.pathsep+env.get("PATH","")
-    result = subprocess.run(argv, cwd=cwd, env=env, input=body or b"", capture_output=True, timeout=100)
+    result = subprocess.run(argv, cwd=cwd, env=env, input=body or b"", capture_output=True, timeout=100,
+                            creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
     if result.returncode:
         if missing and b"HTTP 404" in result.stderr:
             return None

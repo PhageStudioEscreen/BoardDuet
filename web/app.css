@@ -698,9 +698,9 @@ input[type=file]{padding:5px;font-size:12px}
 #githubHelp #networkRetry{font-size:13px;height:auto}
 #networkHint{display:grid;gap:6px}
 #networkHint>div{display:flex;justify-content:space-between;gap:8px}
-#networkHint strong{display:inline-flex;align-items:center;gap:6px;color:var(--dim);font-variant-numeric:tabular-nums;text-align:right}
-#networkHint strong::before{content:"";width:8px;height:8px;flex:none;border-radius:50%;background:currentColor}
-#networkHint [data-speed=fast]{color:var(--green)}
-#networkHint [data-speed=good]{color:#1565c0}
-#networkHint [data-speed=slow],#networkAdvice{color:#ad5600}
-#networkHint [data-speed=error]{color:#b43627}
+:is(#networkHint,#devGitNetwork) strong{display:inline-flex;align-items:center;gap:6px;color:var(--dim);font-variant-numeric:tabular-nums;text-align:right}
+:is(#networkHint,#devGitNetwork) strong::before{content:"";width:8px;height:8px;flex:none;border-radius:50%;background:currentColor}
+:is(#networkHint,#devGitNetwork) [data-speed=fast]{color:var(--green)}
+:is(#networkHint,#devGitNetwork) [data-speed=good]{color:#1565c0}
+:is(#networkHint,#devGitNetwork) [data-speed=slow],#networkAdvice{color:#ad5600}
+:is(#networkHint,#devGitNetwork) [data-speed=error]{color:#b43627}

@@ -1,69 +1,137 @@
 "use strict";
 
-// Substeps belong to Windows local development only. Never run installs from a probe.
 const devPreparation=(()=>{
-  const stages=["tools","image","sdk","source"];
-  function progress(part){
-    $("devPhases").hidden=!part;
-    [...$("devPhases").children].forEach((item,i)=>{
-      item.setAttribute("aria-current",stages[i]===part?"step":"false");
+  const labels={tools:"必备工具",project:"工程版本",sdk:"应用 SDK",full:"完整 SDK",image:"开发镜像",compatibility:"兼容检查"};
+  function progress(part,full=false,windows=true){
+    const stages=["tools","project",full?"full":"sdk",...(windows?["image"]:[]),"compatibility"];
+    const list=$("devPhases");
+    list.hidden=!stages.includes(part);
+    if(list.hidden)return;
+    list.replaceChildren(...stages.map((key,i)=>{
+      const item=el("li",labels[key]);
+      item.setAttribute("aria-current",key===part?"step":"false");
       item.classList.toggle("done",i<stages.indexOf(part));
-    });
+      return item;
+    }));
   }
-  async function track(job,call,live){
-    const phases={checking:"核对缓存",pull:"拉取开发镜像",build:"在本机制作开发镜像",testImage:"验证镜像工具",
-      download:"下载应用 SDK",verify:"校验 SDK 内容",import:"导入 SDK 并检查编译器"};
+  function size(n){
+    return n>=1073741824?(n/1073741824).toFixed(2)+" GiB":n>=1048576?(n/1048576).toFixed(1)+" MiB":Math.round(n/1024)+" KiB";
+  }
+  const phases={
+    checking:"核对安装记录",catalog:"查询官方开发资源",checkImage:"核对本机镜像",pull:"下载开发镜像",
+    extract:"解压镜像层",extractLayers:"展开镜像",testImage:"验证镜像工具",
+    checkSdk:"核对应用 SDK",download:"下载应用 SDK",verify:"校验 SDK 文件",import:"解压并安装 SDK",
+    testSdk:"检查编译器和运行库",fetchSdk:"获取锁定版本的 SDK",syncSdk:"同步系统源码和链接",verifySdk:"验证并启用 SDK",
+    project:"核对或获取 EScreen 工程",modules:"核对工程子模块",
+    gitConnect:"正在连接 GitHub ·",gitReceive:"下载",gitResolve:"整理变更",gitCheckout:"写入文件"
+  };
+  const units={gitReceive:"个对象",gitResolve:"个差异",gitCheckout:"个文件",extractLayers:"层"};
+  const names={escreen:"EScreen",lvgl:"LVGL",cherryrb:"CherryRB"};
+  function assetFor(phase){
+    if(["checkImage","pull","extract","extractLayers","testImage"].includes(phase))return "image";
+    if(["project","modules","gitConnect","gitReceive","gitResolve","gitCheckout"].includes(phase))return "project";
+    if(["checkSdk","download","verify","import","testSdk","fetchSdk","syncSdk","verifySdk"].includes(phase))return "sdk";
+    return "";
+  }
+  function metrics(job){
+    const unit=units[job.phase], n=job.downloaded||0, total=job.total;
+    const received=job.received?"已接收 "+size(job.received):"";
+    if(job.idleSeconds>=10)return [received,job.idleSeconds+" 秒没有新进度，等待响应"].filter(Boolean).join(" · ");
+    if(job.phase==="gitConnect")return "正在请求工程数据…";
+    const quantity=value=>unit?Math.round(value)+" "+unit:size(value);
+    const speed=job.byteRate?size(job.byteRate):job.speed?unit?Number(job.speed.toFixed(1))+" "+unit:size(job.speed):"";
+    const eta=job.remaining;
+    const time=eta>=60?Math.floor(eta/60)+" 分 "+eta%60+" 秒":Math.max(1,eta)+" 秒";
+    return [(total?quantity(n)+" / "+quantity(total):n?"已处理 "+quantity(n):""),received,
+      speed?"速度 "+speed+"/s":"速度 —",
+      Number.isFinite(eta)&&speed?"预计剩余 "+time:total&&n<total?"剩余时间估算中":"剩余时间 —"
+    ].filter(Boolean).join(" · ");
+  }
+  function meter(job,title,active,done){
+    const row=el("span","","installMeter");
+    row.dataset.state=done?"done":active?"active":"waiting";
+    const line=el("span","","installLine"), bar=el("progress");
+    const known=active&&job.total>0;
+    const percent=known?Math.min(100,Math.floor(job.downloaded/job.total*100)):0;
+    const step=[phases[job.phase]||"准备中",names[job.source]].filter(Boolean).join(" ");
+    line.append(el("strong",title),el("span",done?"已完成":!active?"等待中":step+(known?" · "+percent+"%":"")));
+    bar.setAttribute("aria-label",title+"进度");
+    if(done||!active||known){
+      bar.max=known?job.total:1;
+      bar.value=done?1:known?job.downloaded:0;
+    }
+    row.append(line,bar);
+    if(active&&!done)row.append(el("small",metrics(job)));
+    return row;
+  }
+  function render(job,status){
+    const context=job.context||{},current=assetFor(job.phase);
+    const parts=context.components||[current||"task"];
+    const cards=parts.map(k=>meter(job,k==="project"?"EScreen 工程":labels[k==="sdk"&&context.scope==="full"?"full":k]||"环境准备",
+      k===current||k==="task",job.completed?.includes(k)));
+    const caption=job.phase==="checking"?"核对安装记录 · ":"";
+    status.replaceChildren(...cards,el("span",caption+"已用 "+(job.seconds||0)+" 秒 · 剩余时间按当前阶段估算","installTime"));
+  }
+  // Run beside progress polling. A probe must never hold up or replay an install.
+  function githubCheck(call,live,route){
+    const panel=$("devGitNetwork"),retry=$("devGitRetry"),results=$("devGitResults");
+    const environment=route.windows?"开发容器":route.params.mode==="remote"?"Linux 开发机":"";
+    let key="",trigger="",serial=0;
+    function reset(){
+      ++serial;
+      results.replaceChildren();
+      retry.disabled=false;retry.textContent="检测网络";
+    }
+    async function check(id){
+      if(!live()||retry.disabled)return;
+      const turn=++serial,started=performance.now();
+      retry.disabled=true;retry.textContent="检测中…";results.replaceChildren();
+      let samples;
+      try{samples=await call("assetNetwork",{id});}catch{samples={};}
+      if(!live()||turn!==serial)return;
+      function item(label,sample){
+        const row=el("span",label),value=el("strong");
+        row.append(value);results.append(row);
+        return showLatency(value,sample);
+      }
+      const host=item("本机",samples.host);
+      const target=environment?item(environment,samples.environment):host;
+      let advice="";
+      if(!samples.host||samples.environment?.status==="unavailable")advice="未能完成检测，请检查工作台和开发环境后重测。";
+      else if(!host&&!target)advice="请检查网络或更换代理节点，然后重新检测。";
+      else if(!target)advice=route.windows?"本机可达，请检查 Docker Desktop 的网络或代理。":"请检查 Linux 开发机的网络或代理。";
+      else if(!host)advice="开发环境可达，请检查本机网络或代理。";
+      else if(trigger)advice="GitHub 当前可达，延迟不代表下载速度或稳定性。";
+      if(advice)results.append(el("small",advice));
+      retry.textContent="重新检测网络";
+      setTimeout(()=>{if(live()&&turn===serial)retry.disabled=false;},Math.max(0,2000-(performance.now()-started)));
+    }
+    return job=>{
+      const failed=job.phase==="failed"&&job.gitStarted&&/^(REPO_(NETWORK|TIMEOUT|CERT|ACCESS)|CLONE_FAILED|LVGL_FAILED|CHERRY_FAILED|MODULE_FAILED)$/.test(job.code);
+      const active=job.phase==="gitConnect"||job.phase==="gitReceive";
+      panel.hidden=!active&&!failed;
+      const next=job.id+":"+job.source;
+      const reason=failed?"failed":job.idleSeconds>=10?"waiting":"";
+      if(key!==next||panel.hidden||trigger&&!reason){
+        reset();key=next;trigger="";
+      }
+      if(panel.hidden)return;
+      retry.onclick=()=>check(job.id);
+      if(reason&&reason!==trigger){
+        trigger=reason;
+        if(!retry.disabled)check(job.id);
+      }
+    };
+  }
+  async function track(job,call,live,status=$("devStatus"),observe=null){
     while(live()){
+      observe?.(job);
       if(job.phase==="done")return job.result;
-      if(job.phase==="failed")throw Object.assign(new Error(job.error),{code:job.code});
-      const bytes=job.phase==="download"&&job.total?
-        " · "+(job.downloaded/1048576).toFixed(1)+" / "+(job.total/1048576).toFixed(1)+" MiB":"";
-      $("devStatus").textContent=(phases[job.phase]||"准备中")+bytes+" · 已用 "+(job.seconds||0)+" 秒";
-      await new Promise(resolve=>setTimeout(resolve,1000));
+      if(job.phase==="failed")throw Object.assign(new Error(job.error),{code:job.code,component:names[job.source]});
+      render(job,status);
+      await new Promise(resolve=>setTimeout(resolve,500));
       if(live())job=await call("assetProgress",{id:job.id});
     }
   }
-  function asset(part,assets,{call,run,primary,secondary,nextStep,refresh,advance}){
-    const image=part==="image", ready=!!assets[part], pull=assets.imageSource==="pull";
-    const version=pull&&assets.imageRef?.match(/:(\d+\.\d+\.\d+)@sha256:/)?.[1];
-    const size=assets.size?(assets.size/1048576).toFixed(1)+" MiB":"";
-    const resume=!image&&assets.sdkSource==="download"&&assets.sdkPartial>0;
-    const name=image?"Ubuntu 22.04 开发镜像":"RK3506 应用 SDK"+(assets.sdkVersion?" "+assets.sdkVersion:"");
-    const source=image?(pull?"优先复用本机已有版本。首次从 GitHub 下载，无需单独登录镜像仓库。镜像只包含开发工具，不含 SDK 或工程。":
-      "使用 Docker Hub 的 Ubuntu 22.04 基础镜像，在这台电脑制作开发镜像。首次制作需要下载编译和模拟工具，不会上传你的工程。"):
-      assets.offline?"已找到 "+size+" 离线包，校验后导入独立的 Linux 卷。":
-      assets.sdkSource==="size"?"离线包大小与校验清单不符。请更换匹配的离线包后重新检测。":
-      assets.sdkSource==="missing"?"请放入与清单匹配的 SDK 离线包后重新检测。":
-      resume?"已下载 "+(assets.sdkPartial/1048576).toFixed(1)+" / "+size+"，点击继续下载。完成后会校验文件和编译工具。":
-      size?"只下载应用开发所需的工具包（"+size+"），不用下载完整固件源码。中断后可以继续下载。":
-      "缺少 SDK 校验清单。请使用带应用 SDK 的开发包，或选择已有 SDK 的 Linux 开发机。";
-    const origin=image?(pull?(version?"固定版本 "+version:"固定版本镜像"):"本机制作"):assets.offline?"离线包":"HTTPS 下载";
-    $("devHint").textContent=ready?"本机已准备好"+(image?"开发镜像":"应用 SDK")+"，无需重复下载。点击下一步继续。":source;
-    const label=image?(pull?"获取开发镜像":"在本机制作镜像"):assets.offline?"导入 SDK":resume?"继续下载 SDK":"下载并校验 SDK";
-    function prepare(local=false,job=null){
-      return run("正在核对准备任务…",async live=>{
-        const state=job?{job}:await call("prepareAsset",{asset:part,confirm:true,local});
-        const result=state.job?await track(state.job,call,live):state;
-        if(live())refresh(result);
-      });
-    }
-    const canPrepare=image||!!assets.size&&assets.image&&!["missing","size","manifest"].includes(assets.sdkSource);
-    const explain=()=>devChecks.help(name,ready?
-      [image?"已验证镜像的系统版本与开发工具。":"SDK 已导入专用卷，编译时只读使用。",image&&assets.imageId?"镜像 ID："+assets.imageId:""].filter(Boolean):
-      [source],image&&pull?"改为在本机制作":null,image&&pull?()=>prepare(true):null);
-    devChecks.render("devAssetList",[[name,ready?(image?"已准备 · "+origin:"已准备"):canPrepare?origin:"缺少来源",ready?true:canPrepare?null:false,
-      ready?"查看说明":canPrepare?label:"查看原因",ready||!canPrepare?explain:()=>prepare()]]);
-    secondary("重新检测",()=>refresh());
-    if(!ready&&canPrepare)primary(label,()=>prepare());
-    else nextStep(ready,advance);
-    const alternative=$("devBuildInstead");
-    alternative.hidden=ready||!(image?pull:!canPrepare);
-    alternative.textContent=image?"改为在本机制作镜像":"改用 Linux 开发机";
-    alternative.onclick=image?()=>prepare(true):()=>$("devSwitch").click();
-    if(assets.job?.asset===part)setTimeout(()=>{
-      if($("development").open&&!$("devAssets").hidden&&$("devPhases").querySelector('[aria-current="step"]')===
-          $("devPhases").children[stages.indexOf(part)])prepare(false,assets.job);
-    },0);
-  }
-  return {progress,asset};
+  return {progress,track,size,githubCheck};
 })();

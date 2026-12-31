@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from boardduet import dev_host, dev_sources, editor, simulator
 from boardduet.core import Fault
+from tests.catalog_fixture import catalog
 from boardduet.development import Development
 from tests.fixtures import SSHFixture, enroll, listener
 
@@ -15,8 +16,9 @@ class DevelopmentTests(SSHFixture):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.service = self.enterContext(listener(self.b))
-        await asyncio.to_thread(enroll, self.service)
+        self.token = await asyncio.to_thread(enroll, self.service)
         self.dev = self.service.development
+        self.enterContext(patch.object(dev_sources, "fetch", return_value=json.dumps(catalog()).encode()))
         self.root = self.home/"escreen"
         (self.root/"tools").mkdir(parents=True)
         (self.root/"tools/escreen").touch()
@@ -63,6 +65,26 @@ class DevelopmentTests(SSHFixture):
             launch.assert_called_once_with(container.return_value,None)
             self.assertEqual(self.dev.data,before)
 
+    async def test_catalog_and_install_requests_are_separate_and_bound_to_the_selection(self):
+        with patch.object(self.dev, "container") as make, patch.object(self.dev.assets, "start") as start:
+            c = make.return_value
+            c.catalog = catalog()
+            c.selection = "c"*64
+            c.query_catalog.return_value = dict(catalogId=c.selection)
+            with self.assertRaises(Fault):
+                self.dev.request(dict(op="catalog", url="https://example.invalid"))
+            response = self.dev.request(dict(op="catalog", refresh=True))
+            selected = response["assets"]["catalogId"]
+            c.query_catalog.assert_called_once_with(True)
+            start.assert_not_called()
+            params = dict(op="prepareAsset", asset="image", confirm=True)
+            for fields in ({}, dict(catalogId="stale"), dict(catalogId=selected, url="untrusted")):
+                with self.assertRaises(Fault):
+                    self.dev.request(dict(params, **fields))
+            start.assert_not_called()
+            self.dev.request(dict(params, catalogId=selected))
+            start.assert_called_once_with(c, "image", False)
+
     async def test_windows_checks_and_gets_project_without_host_git(self):
         from boardduet import dev_volume, dev_tools, windows_host
         volume = "bd-escreen-"+"a"*24
@@ -72,7 +94,7 @@ class DevelopmentTests(SSHFixture):
             if data["op"]=="inspect":
                 self.assertEqual(data["folder"],volume)
             else:
-                self.assertEqual(data["sources"], dev_sources.checkout())
+                self.assertEqual(data["sources"], dev_sources.checkout(self.dev.asset_dir))
             return dict(checkout=checkout, writable=True, modules=True, free=123456)
         with patch("boardduet.development.sys.platform","win32"), \
                 patch.object(editor,"discover",return_value=Path("Code.exe")), \
@@ -82,6 +104,7 @@ class DevelopmentTests(SSHFixture):
                 patch.object(dev_tools,"winget",side_effect=AssertionError("WinGet probe")), \
                 patch.object(dev_host,"executable",side_effect=AssertionError("host Git")):
             image = make.return_value
+            image.catalog = {}
             image.status.return_value = dict(image=True,sdk=False)
             tools = self.dev.request(dict(op="tools",mode="local"))
             self.assertEqual(set(tools),{"editor","containers","docker","assets"})
@@ -126,6 +149,11 @@ class DevelopmentTests(SSHFixture):
         tag = params["connection"] = self.link.direct.tag
         row = (await asyncio.to_thread(self.select, **params))["profile"]
         self.assertEqual(row["user"], self.ssh.login)
+        request = dict(op="repository",scope="app",id=row["id"],**params)
+        state = await asyncio.to_thread(self.dev.request,request)
+        self.assertEqual(state["problem"],"NOT_GIT")
+        with self.assertRaises(Fault):
+            await asyncio.to_thread(self.dev.request,dict(request,connection="stale"))
         items = await asyncio.to_thread(simulator.list_apps, self.service,
                                         dict(connection=tag, development=row["id"], board=self.b.cfg["board"]))
         self.assertIn("demo", items["apps"])
@@ -145,6 +173,39 @@ class DevelopmentTests(SSHFixture):
         self.assertTrue(url.endswith("/a%20b/%23demo"))
         self.assertEqual(json.loads(bytes.fromhex(url.split("+")[1].split("/")[0])),
                          dict(hostName="lab", port=2222, user="dev"))
+
+    @unittest.skipUnless(sys.platform == "linux", "Isolated Linux test SSH server")
+    async def test_registration_uses_same_ssh_account_and_key(self):
+        from boardduet import developer_identity as di, registration
+        self.enable_direct()
+        self.link = self.service.stations
+        self.link.dispatch("station.connect",dict(self.cfg,direct=True))
+        await self.wait("online")
+        try:
+            tag=self.link.direct.tag
+            profile=(await asyncio.to_thread(self.select,mode="remote",connection=tag))["profile"]
+            directory=self.home/".config/escreen/development"
+            directory.mkdir(mode=0o700,parents=True)
+            key=di.Ed25519PrivateKey.generate()
+            di.write_new(directory/"developer-v1.key",di.private_bytes(key))
+            async def call(op,**fields):
+                values=dict(op=op,id=profile["id"],connection=tag)
+                return await asyncio.to_thread(self.service.developer_identity.request,dict(values,**fields),self.token,"test")
+            info=await call("compilerInfo")
+            self.assertEqual(info["fingerprint"],di.fingerprint(key))
+            self.assertNotIn("signature",info)
+            with self.assertRaises(Fault):
+                await call("compilerApply",fingerprint=info["fingerprint"])
+            with self.assertRaises(Fault):
+                await call("compilerApply",fingerprint="0"*64,confirm=True)
+            proof=await call("compilerApply",fingerprint=info["fingerprint"],confirm=True)
+            self.assertEqual(proof,registration.local(self.service.auth.account,key))
+            self.assertFalse(self.b.programs.grants)
+            with self.assertRaises(Fault):
+                await call("compilerInfo",connection="stale")
+        finally:
+            self.link.dispatch("station.disconnect",{})
+            await self.wait("idle")
 
     async def test_tools_manual_and_local_no_ssh(self):
         with self.assertRaises(Fault):
@@ -185,7 +246,7 @@ class DevelopmentTests(SSHFixture):
         git("commit", "-qm", "incomplete", "--allow-empty")
         dest = self.home/"work"
         dest.mkdir()
-        config = dict(dev_sources.checkout(), repository=str(source))
+        config = dict(dev_sources.checkout(self.dev.asset_dir), repository=str(source))
         with patch.object(dev_sources, "checkout", return_value=config):
             with self.assertRaises(Fault) as partial:
                 self.select(folder=str(dest), create=True)

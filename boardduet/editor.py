@@ -105,7 +105,8 @@ def launch(args, *, terminal=False):
         if terminal:
             proc = subprocess.Popen(args, creationflags=subprocess.CREATE_NEW_CONSOLE)
         else:
-            proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
         try:
             require(proc.wait(timeout=.7) == 0, "OPEN_FAILED", "程序启动失败，请手动打开。")
         except subprocess.TimeoutExpired:

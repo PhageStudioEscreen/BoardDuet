@@ -3,7 +3,7 @@
 const developmentWindows=(()=>{
   const {render,help}=devChecks;
   const size=n=>Number.isFinite(n)?(n/1073741824).toFixed(1)+" GB":"未能确认";
-  function virtualization(r,{call,run,details}){
+  function virtualization(r,{call,run}){
     const running=r.capability===true||r.hypervisor===true;
     const enabled=running||r.firmware;
     const x64=["amd64","x86_64"].includes(r.cpu.toLowerCase());
@@ -43,7 +43,6 @@ const developmentWindows=(()=>{
     if(r.reboot)rows.push(["系统重启","Windows 有待完成的更改",false,"查看说明",
       info("完成系统更改","保存工作并重启 Windows，再打开 BoardDuet 复检。不会自动重启。")]);
     render("devHostList",rows);
-    details("WHvGetCapability: "+(r.capability??"未知")+" · CPU 固件标志: "+(r.firmware??"未知"));
     const ready=x64&&r.build>=19045&&r.free!==0&&(compatible||enabled===true&&r.whp===1&&r.vmp===1&&!r.reboot);
     $("devHint").textContent=compatible?"现有 Linux 引擎可用，保留当前后端。无需为推荐配置更改系统。":
       ready?"虚拟化条件已满足。点击「下一步」检查 VS Code 和 Docker Desktop。":
@@ -93,7 +92,7 @@ const developmentWindows=(()=>{
       ...(disk?.folder?["当前目录："+disk.folder]:[]),
       disk?.backend==="docker-vmm"?"打开 Docker Desktop → Settings → VM resources → Disk image location。":
         "打开 Docker Desktop → Settings，在 VM resources 或 Resources → Advanced 中找到 Disk image location。",
-      "选择其他盘上的空文件夹，应用更改，等待 Docker 恢复运行后点「重新检测」。这会影响此电脑上的所有 Docker 环境，不会只移动一个镜像。",
+      "选择其他盘上的空文件夹，完整路径不能包含中文。应用更改，等待 Docker 恢复运行后点「重新检测」。这会影响此电脑上的所有 Docker 环境，不会只移动一个镜像。",
       "请先保存工作并备份重要工程。不要覆盖已有数据盘。BoardDuet 不会自动移动或删除数据。"
     ],r?.canStart?"打开 Docker Desktop":null,r?.canStart?()=>run("正在打开 Docker Desktop…",async()=>{await call("startDocker");}):null);
   }

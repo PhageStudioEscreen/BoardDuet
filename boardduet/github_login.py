@@ -1,4 +1,4 @@
-"""GitHub OAuth device flow for the workstation owner. No repo scopes or saved tokens."""
+"""GitHub OAuth device flow for the workstation owner. No repository scopes."""
 import json
 import math
 import re
@@ -46,6 +46,21 @@ def github(path, params=None, token=None):
 def valid_user(user):
     return (isinstance(user, dict) and type(user.get("id")) is int and user["id"] > 0
             and isinstance(user.get("login"), str) and LOGIN.fullmatch(user["login"]))
+
+
+class Identity(dict):
+    """Only the public profile participates in JSON, repr or account persistence."""
+    __slots__=("_access","_ttl")
+
+    def __init__(self, user, access, ttl):
+        super().__init__(id=user["id"],login=user["login"])
+        self._access=access
+        self._ttl=ttl
+
+    def queries(self):
+        from boardduet.github_api import Client
+        expiry=time.time()+self._ttl if type(self._ttl) is int else None
+        return Client(self._access,expiry)
 
 
 class DeviceFlow:
@@ -108,8 +123,9 @@ class DeviceFlow:
         if error == "access_denied":
             raise Fault("GITHUB_DENIED", "已取消 GitHub 授权。")
         token = reply.get("access_token")
-        require(not error and isinstance(token, str) and token, "GITHUB_EXPIRED", EXPIRED)
+        require(not error and isinstance(token,str) and token and token.isascii() and token.isprintable()
+                and len(token)<=4096, "GITHUB_EXPIRED", EXPIRED)
         user = github("/user", token=token)
         require(valid_user(user), "GITHUB_USER", "无法确认 GitHub 账号，请重试。")
         require(time.monotonic() < row["end"], "GITHUB_EXPIRED", EXPIRED)
-        return {"id": user["id"], "login": user["login"]}
+        return Identity(user,token,reply.get("expires_in"))

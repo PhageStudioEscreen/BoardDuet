@@ -15,6 +15,7 @@ from unittest.mock import patch
 from boardduet import dev_container, dev_download, dev_host, dev_sources
 from boardduet.core import Fault
 from boardduet.dev_tasks import AssetTask
+from tests.catalog_fixture import catalog
 
 
 class Archive(io.BytesIO):
@@ -71,37 +72,36 @@ class DistributionSources(unittest.TestCase):
         url = "https://release-assets.githubusercontent.com/file?signature=temporary"
         self.assertEqual(redirect.redirect_request(req,None,302,"",{},url).full_url,url)
 
-    def test_image_upgrade_preserves_sdk_but_rechecks_image(self):
-        sdk = dict(sdk="0"*64,volume="bd-rk3506-"+"a"*24)
-        data = dict(sdk, tag="old",image="sha256:"+"1"*64,source="pull",reference="before")
-        self.assertEqual(dev_container.installed_assets(data,"new","before"),sdk)
-        self.assertEqual(dev_container.installed_assets(data,"old","after"),sdk)
-        self.assertEqual(dev_container.installed_assets(data,"old","before"),data)
-        self.assertEqual(dev_container.installed_assets(None,"new",None),{})
-
-    def test_bundled_release_is_pinned_and_keeps_an_existing_local_build(self):
-        ref = dev_sources.image_reference(dev_sources.load()["image"])
-        self.assertRegex(ref, r"^ghcr\.io/phagestudioescreen/escreen-ubuntu:[0-9]+\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}$")
-        built = dict(tag="same-recipe", source="build", image="sha256:"+"a"*64,
-                     sdk="b"*64, volume="bd-rk3506-"+"c"*24)
-        self.assertEqual(dev_container.installed_assets(built, "same-recipe", ref), built)
+    def test_existing_verified_image_does_not_follow_a_new_release(self):
+        data = dict(sdk="0"*64, volume="bd-rk3506-"+"a"*24, image="sha256:"+"1"*64,
+                    source="pull", reference=catalog()["image"])
+        self.assertEqual(dev_container.installed_assets(data), data)
+        self.assertEqual(dev_container.installed_assets(dict(data, reference="custom:latest")), {})
+        self.assertEqual(dev_container.installed_assets(None), {})
+        built = dict(data, tag="boardduet/escreen-ubuntu:jammy-"+"b"*16, source="build")
+        self.assertEqual(dev_container.installed_assets(built), built)
 
     def test_default_build_and_immutable_pull(self):
         self.assertIsNone(dev_sources.image_reference("example.invalid/dev:latest"))
-        ref = "ghcr.io/example/dev:v1@sha256:"+"a"*64
+        ref = catalog()["image"]
         self.assertEqual(dev_sources.image_reference(ref),ref)
         instance = object.__new__(dev_container.Container)
-        instance.tag, instance.recipe, instance.data = "local:test", b"recipe", {}
+        instance.tag, instance.resource, instance.data = "local:test", lambda key: b"recipe", {}
         image_id = "sha256:"+"b"*64
         def execute(args,**kw):
             calls.append(args)
             missing = args[:2] == ["image", "inspect"] and len(calls) == 1
             return subprocess.CompletedProcess(args, int(missing), stdout=image_id.encode())
         instance.execute = execute
-        for instance.reference, local, expected in [(None,False,"build"), (ref,False,"pull"), (ref,True,"build")]:
+        instance.reference = None
+        with self.assertRaises(Fault):
+            instance._image(False, lambda _: None)
+        for instance.reference, local, expected in [(ref,False,"pull"), (ref,True,"build")]:
             calls = []
             result = instance._image(local, lambda _:None)
-            setup = calls[1] if expected=="pull" else calls[0]
+            if expected=="pull":
+                self.assertEqual(calls[1][0],"version")
+            setup = calls[2] if expected=="pull" else calls[0]
             self.assertEqual(setup[0],expected)
             self.assertEqual(setup[-1],ref if expected=="pull" else "-")
             self.assertIn("--network=none",calls[-1])
@@ -144,7 +144,7 @@ class DistributionSources(unittest.TestCase):
                 instance._image(False, lambda _:None)
             self.assertEqual(error.exception.code, code)
             self.assertNotIn("private-details", str(error.exception))
-            self.assertEqual(calls, ["image","pull"])
+            self.assertEqual(calls, ["image","version","pull"])
             self.assertEqual(instance.data, {"volume":"keep"})
 
     def test_task_survives_refresh_and_failure_keeps_state(self):
@@ -171,19 +171,9 @@ class DistributionSources(unittest.TestCase):
             with self.assertRaises(Fault):
                 task.status("other")
 
-    def test_incomplete_sources_do_not_disable_the_local_recipe(self):
-        config = self.folder/"sources.json"
-        config.write_text('{"version":1,"image":"ubuntu:latest"}')
-        with patch.object(dev_sources, "MANIFEST", config):
-            self.assertIsNone(dev_sources.image_reference(dev_sources.load()["image"]))
-            with self.assertRaises(Fault):
-                dev_sources.checkout()
-            config.write_text("invalid")
-            self.assertEqual(dev_sources.load(),{})
-
     @unittest.skipUnless(os.getenv("BOARDDUET_SOURCE_QA"), "explicit public Git download")
     def test_public_checkout_and_pinned_modules(self):
-        sources = dev_sources.checkout()
+        sources = dev_sources.checkout(self.folder/"dev-assets")
         result = dev_host.clone(self.folder,sources)
         self.assertIn("revision",result, result)
         root = self.folder/"escreen"

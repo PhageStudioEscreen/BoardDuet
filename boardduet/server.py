@@ -119,10 +119,13 @@ class Listener(ThreadingHTTPServer):
         if self.private_ui:
             self.backend.prune_console()
             self.backend.prune_plans()
+            self.auth.expire_queries()
         if self.station_rpc:
             self.station_rpc.prune()
 
     def server_close(self):
+        if self.auth:
+            self.auth.expire_queries(closing=True)
         if self.guest:
             self.backend.close_console("Agent/")
         # Wake log readers before the owner disposes the SQLite connection.
@@ -504,7 +507,12 @@ class Handler(BaseHTTPRequestHandler):
             elif action == "ui.development":
                 require(manager and not station and not self.lan and not self.server.auth.setup,
                         "DENIED", "只能在本机登录后设置开发环境")
-                result = self.server.development.request(p)
+                if p.get("op") in ("releaseList","versions","repository","sdkPlan","catalog"):
+                    with self.server.auth.query_scope(self.web_token()) as query:
+                        result = self.server.development.request(p)
+                        result = dict(result,github=query.info())
+                else:
+                    result = self.server.development.request(p)
             elif action in official_apps.ACTIONS or action in ("ui.device.apps", "ui.device.review", "ui.device.uninstall",
                             "ui.device.restore.review", "ui.device.restore"):
                 require(manager and not station and not self.lan and self.server.device_apps and not self.server.auth.setup,
@@ -553,12 +561,16 @@ class Handler(BaseHTTPRequestHandler):
                     headers["Set-Cookie"] = self.device_cookie()
                 result = {}
             elif manager and action == "ui.update" and not station:
-                result = check_update()
+                with self.server.auth.query_scope(self.web_token() if not self.lan else None):
+                    result = check_update()
                 if self.lan:
                     result["installer"] = None
             elif action == "ui.upgrade":
                 require(manager and not self.lan and not station, "DENIED", "只能在本机管理网页升级")
-                result = updater.begin(self.server, p, self.authorized)
+                require(not self.server.development or not self.server.development.assets.status(),
+                        "BUSY", "请等待开发环境任务完成，再更新 BoardDuet。")
+                with self.server.auth.query_scope(self.web_token(),revalidate=True):
+                    result = updater.begin(self.server, p, self.authorized)
                 stop_after_reply = True
             elif manager and action == "ui.usb" and not station:
                 name = p.get("name")
@@ -666,7 +678,7 @@ class Handler(BaseHTTPRequestHandler):
 # Configuration only. Never recurse through RKCTL_HOME, user-selected paths,
 # the artifact cache, or the job history used to reconcile previous writes.
 RESET_FILES = ("development.json", "station.json", "connection.json", "sftp.json", "paired.json", "program-approvals.json",
-               "board.json", "web-devices.json", "key.pem", "server.pem", "web-password.hash", "web-github.json",
+               "board.json", "web-devices.json", "key.pem", "server.pem", "web-password.hash", "web-github.json", "web-github-queries.json",
                "web-port.json")
 
 

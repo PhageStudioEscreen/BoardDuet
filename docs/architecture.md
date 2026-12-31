@@ -6,15 +6,17 @@
 
 ![已有 Linux 路径：日常电脑连接键盘，远端通过 SSH 请求接板端操作设备；Ubuntu 也可同机开发。](images/architecture.png)
 
-## 先区分两个位置
+## 开发内容与开发位置分开选择
 
-Windows x64 和 Ubuntu 提供「单机开发」与「双机开发」。macOS 直接进入「连接 Linux 开发机」，没有服务器时提供「使用 UTM 搭建 Ubuntu」指引。开发方式只决定工程在哪里、由谁编译和模拟，**键盘始终连接日常电脑**。各平台都不让新手先选虚拟化后端。
+BoardDuet 是入口和环境管理器，不是 SDK 的发布源。先选「仅应用开发」或「完整 SDK 开发」，再选本机或另一台电脑。同一用户可以保留两类环境。工作台安装包、应用工具链、完整 SDK 源码基线、用户工程、设备固件有独立生命周期。工作台[自身更新](../boardduet/updates.py)可从向导或设置单独进入；准备环境时拒绝因工具更新重启服务。
+
+Windows x64 和 Ubuntu 提供「单机开发」与「双机开发」。macOS 仅显示双机方式，没有服务器时提供「使用 UTM 搭建 Ubuntu」指引。开发方式只决定工程在哪里、由谁编译和模拟，**键盘始终连接日常电脑**。各平台都不让新手先选虚拟化后端。
 
 | 路线 | 工程和编辑器 | 开发环境 |
 | --- | --- | --- |
 | Windows x64 单机 | VS Code 通过 [Dev Containers](https://code.visualstudio.com/docs/devcontainers/attach-container) 进入本机编辑容器 | Docker Desktop 运行 Ubuntu 22.04 开发镜像。新装优先 Docker VMM，兼容 Hyper-V。不要求安装 WSL 2、Ubuntu 发行版、WSL 扩展或 SSH 服务。 |
-| Ubuntu 单机 | VS Code 直接打开本机工程 | 已有原生 SDK 通过检查就沿用；否则用 Docker Engine 运行同一开发镜像。无需 SSH。 |
-| 所有平台连接 Linux | [Remote - SSH](https://code.visualstudio.com/docs/remote/ssh) 打开开发机上的同一目录 | 在开发机检查原生 SDK 或准备 Docker Engine。接板电脑无需 Docker，开发机无需 BoardDuet。 |
+| Ubuntu 单机 | VS Code 直接打开本机工程 | 应用开发复用已有工具链或准备独立应用 SDK；完整 SDK 使用本机原生目录。无需 SSH。 |
+| 所有平台连接 Linux | [Remote - SSH](https://code.visualstudio.com/docs/remote/ssh) 打开开发机上的同一目录 | 在开发机准备或检查 Linux 原生 SDK。接板电脑无需 Docker，开发机无需 BoardDuet。 |
 | Mac + UTM | Mac 保留 USB、BoardDuet 和 VS Code；工程放在 Ubuntu 22.04 虚拟机中 | 按双机流程通过 SSH 连接虚拟机。只在虚拟机内准备 Linux 工具链，不把 USB 转交虚拟机。 |
 
 ### Mac 的 Ubuntu 虚拟机指引
@@ -30,13 +32,8 @@ Windows x64 和 Ubuntu 提供「单机开发」与「双机开发」。macOS 直
 ### Windows 启动与方式选择
 
 1. **未登录**：显示「使用 GitHub 登录」、[注册 GitHub](https://github.com/signup)、[网络状态与重新检测](#登录前的网络提示)。沿用[设备授权流程](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps#device-flow)。已有有效登录直接恢复。工作台登录不代表 Copilot 已登录。
-2. **首次登录且未配置**：工作台上自动打开「你想在哪里开发应用？」。标题下提示「两种方式都能用 AI 开发应用。键盘只需连接这台 Windows 电脑。」展示下列两张可点选的卡片，单机在前，标「推荐」并突出入口，双机同屏可见。
-3. **用户自己选择**：不预选，不根据是否装过 Docker、有无 SSH 记录或是否连接键盘替用户决定。整张卡片就是按钮，点一次进入检查，不再点一次「下一步」。此时只读检测，不安装、不下载、不改系统。向导使用纯色背景，显示期间不展示主页。不提供关闭按钮，Esc 或点击背景不退出。
-
-| 第 1 步 · 选择方式 | 卡片说明 | 点击结果 |
-| --- | --- | --- |
-| **单机开发 · 推荐** | 只有这台 Windows 电脑就够了。工程保存在本机 Docker 数据盘，下载前可调整存储位置。我们会引导你安装所需工具。 | 「使用单机开发」→ 先检查虚拟化，不显示 SSH 表单 |
-| **双机开发** | 你需要另一台 Linux 电脑，或一台已能通过 SSH 连接的 Linux 虚拟机。工程保存在 Linux 上，Windows 负责编辑和连接键盘。 | 「使用双机开发」→ 检查远程开发工具，不要求 Windows 安装 Docker |
+2. **首次登录且未配置**：开发目标与开发电脑各为一组原生单选。仅应用开发标为推荐且默认选中，完整 SDK 标为专业。Windows 和 Ubuntu 首次不替用户选开发电脑，Mac 仅双机。
+3. **下一步**：单击卡片只更新选择，右下角确认后才检测。高级选项只保留退出向导手动配置。硬件虚拟化在后台结合 WHvGetCapability 判断，界面只显示检查结论和操作建议。
 
 ### Windows 五步向导
 
@@ -45,9 +42,11 @@ Windows x64 和 Ubuntu 提供「单机开发」与「双机开发」。macOS 直
 | 步骤 | 单机开发 | 双机开发 |
 | --- | --- | --- |
 | **2** | **检查虚拟化**：版本、架构、硬件虚拟化、两项平台功能、内存、主目录可用空间与待重启状态。 | **检查工具**：VS Code、本地 SSH 客户端、Remote - SSH。 |
-| **3** | **准备开发环境**：必备工具（VS Code、Dev Containers、Docker Desktop）→ 确认数据盘、准备开发镜像 → 应用 SDK → 获取 EScreen 工程。 | **准备环境**：检查 Linux 开发机、账户、架构、权限与各项基础工具。 |
+| **3** | **准备开发环境**：必备工具 → 工程版本 → SDK → 官方镜像 → 兼容检查 → 确认安装。 | 检查 Linux 账户、架构、权限与基础工具。 |
 | **4 · 准备工程** | **验证工程**：在实际容器里核对工程卷、SDK、模拟首帧、ARM 模板、签名与产物写回。 | 标明「保存在 Linux · 账户@主机」。在该主机上逐层选文件夹，绝不在 Windows 再克隆一份。 |
 | **5 · 开始开发** | 「打开 VS Code」连接编辑容器，打开已验证的工程卷。 | 「打开 VS Code」用 Remote - SSH 打开同一主机、同一账户、同一工程。 |
+
+完整 SDK 路径同样先选工程版本，选择系统源码 SDK 而非独立应用工具链。Linux 本机和双机在准备工程时选择版本和目录，不下载 Windows 镜像。
 
 **检查工具**由本机服务检查系统安装记录、常用位置和可执行文件，不能只看 PATH。打开下载页不算安装成功。窗口重新获得焦点时复检，也可点「重新检测」。未安装时允许继续了解其他步骤，不把下载页当作登录或信任凭据。
 
@@ -65,8 +64,9 @@ Windows x64 和 Ubuntu 提供「单机开发」与「双机开发」。macOS 直
 
 #### 获取和验证工程（Windows 单机第 3–4 步，其他路线第 4 步）
 
-- **新用户**默认「自动创建 EScreen 工程」。Windows 单机创建独立的 Docker 工程卷，其他路线可更改 Linux 父目录。显示实际保存位置和下载内容，点「创建并准备工程」。这是获取整个开发工程，**不是新建一个应用**。目标目录非空不覆盖，提供选用已有工程或更换位置。
-- **已有工程**点「选择已有工程」，在 Windows 单机的托管卷列表选择，或在 Linux 逐层浏览，确认目标后「信任并检查工程」。仅当前身份和目录匹配且信任有效时才省略确认。保留未提交修改，不重拉工程、不要求在模拟器里再选一次。
+- 新工程由发布清单选择固定提交，Windows 使用独立工程卷，Linux 使用版本目录；不覆盖同名目录或本地修改。
+- [版本预选](../web/release-picker.js)按发布时间选择最新有效工程，再用前面已选组件的提交或摘要过滤官方组合，优先推荐满足组合的最新 SDK 与镜像。撤回版本不参与推荐。手动修改上游选项时重新计算下游，不因相同版本字符串推断兼容。无匹配时留空，等待手动选择；预选不触发下载或改变已启用的版本。
+- **已安装版本**直接从版本列表复用。首次配置不要求选择已有工程或指定 Docker 卷；验证中更换版本返回同一列表。恢复已保存工程时核对账户和目录身份，不覆盖未提交修改。
 - **按缺项准备**：原生 Linux SDK 可用就跳过 Docker。否则在实际开发端引导安装或启动 Docker，核对镜像来源、下载量和空间后准备 Ubuntu 22.04 环境。按顺序显示源码及子模块、开发环境、模拟器首帧、模板试编译与打包。仅重试失败项；试编译不安装到键盘、不自动写入设备信任。
 - **按能力报告**：「可模拟」「可编译」「可安装到键盘」分别验证。只缺实机时提示「可以先用模拟器，连接键盘后再安装」。若只有编译失败，提供「修复编译环境」，已通过的模拟仍可用。不能用登录、SSH 连通、镜像下载成功或 VS Code 启动代替验收。
 
@@ -147,6 +147,8 @@ VS Code、Copilot 和构建任务都针对同一 Linux 目录。Remote - SSH 和
 
 **本机开发者身份。** [本机管理页](../web/identity.js)从[本机服务](../boardduet/developer_identity.py)获取 GitHub 数字 ID 关联状态及 SHA-256 公钥指纹。使用 Windows 本机开发密钥或本机 Linux 的 PGS 账户密钥；已有未关联的密钥须明确认领。工作台不通过账号同步密钥，不从用户名派生密钥。未加密备份只经本机系统文件选择器读写。导入必须通过账号、密钥类型、完整指纹和二次确认；不会因缺失原密钥而自动换钥。身份变更和信任确认都不代替设备操作授权。
 
+**公开开发者认证。** [申请模块](../boardduet/registration.py)只为固定的 `escreen.developer-application.v1` 规范 JSON 签名。账号来自当前 GitHub 会话，公钥由本机已关联的 Ed25519 私钥导出。双机使用已选工程的原 SSH 连接，在 Linux 端从当前账户密钥生成证明，工作台重建声明并独立验签；不执行工程脚本，不传私钥。发起申请只准备公开的 Issue 草稿，提交由用户在 GitHub 完成，不增加 OAuth 写权限。维护者在 EScreen 仓库核对 Issue 作者的数字 ID、用户名、完整公钥、持有证明及贡献记录，经审核才入库。开发者级别不授予发布权或安装权。
+
 **本机信任入口。** 无需项目、SSH 或 Loader。服务为当前签名生成挑战证明，经已有的 `pgs-pkg source developer` 协议读取设备版本与信任范围。对设备绑定、账号、会话、页面、指纹和来源修订号进行一次性复核；只在确认后添加新应用及同源更新权限，不修改其他来源、系统应用列表或官方公钥。双机路径仍通过当前编译账户核对，绝不把远程账户私钥取回到接板电脑。已受信任的编译签名可单独关联：服务重新验证公钥证明及设备信任，当前指纹和用户确认一致才保存关联；不同于批准设备操作或导入私钥。
 
 **Windows 单容器打包。** [固定 PGS 工具清单](../boardduet/identity_files.py)核对从只读工程卷中提取的文件名与内容摘要，核对失败不交付私钥。一次打包只创建一个临时、断网的任务容器，不复用常驻编辑容器。工具核验、编译、检查暂存树和签名分别用同一容器 ID 调用。编译用户（UID 10001）不能访问签名用户（UID 10002）独占的内存目录。编译失败、残留进程或异常暂存树都会阻止私钥交付。通过后才把已核验的工具快照和临时开发密钥送入签名进程的标准输入，PGS CLI 从暂存树打包，工作台核对回执指纹。不同用户和进程不等于两个容器的隔离边界。镜像内不预置密钥、SDK 或 EScreen。工具版本升级须复核发布提交并更新摘要与集成测试，不能运行时从待签工程自行接受新摘要。原生 Linux 和 SSH 仍使用可信 Linux 账户，需要单独的账户隔离。
@@ -179,37 +181,31 @@ VS Code、Copilot 和构建任务都针对同一 Linux 目录。Remote - SSH 和
 
 ### 开发资源来源与发布前核对
 
-**统一镜像。** 应用开发和固件工作区使用同一份 [Ubuntu 22.04 配方](https://github.com/PhageStudioEscreen/docker/blob/main/Dockerfile)。[自动构建](https://github.com/PhageStudioEscreen/docker/actions/workflows/image.yml) 在 main、PR 和手动触发时只构建和验证；推送新的 `vX.Y.Z` 标签时，验证通过才向 `ghcr.io/phagestudioescreen/escreen-ubuntu` 推送版本标签和 `22.04` 别名。二者指向相同内容。无 SDK、工程或密钥参与镜像构建。发布时核对版本标签对应的 Dockerfile 与 [本机备用配方](../environment/Dockerfile) 一致，核对 GHCR 匿名拉取与清单摘要后再启用下载。GHCR 包的可见性与 GitHub 仓库的可见性分别管理。
+BoardDuet 通过 [GitHub Releases 查询器](../boardduet/dev_releases.py)读取 [SDK 开发发布](https://github.com/PhageStudioEscreen/sdk/releases) 的兼容组合，每个组合记录固定的 EScreen 提交、SDK 和镜像摘要。向导的版本来自 Development、工具链和 Docker 发布记录，不依赖 BoardDuet 打包静态清单。GitHub 发布日期由 API 提供，未匹配发布元数据的组合不提供安装。
 
-**维护者验收新版本。** 在 BoardDuet 根目录运行 [镜像验收脚本](../scripts/verify_dev_image.py)，版本和摘要取自相应标签的发布任务，不从浮动别名推导。例如：
+- [查询器](../boardduet/dev_sources.py)只访问固定官方地址，不接受网页指定任意 URL。[GitHub 查询客户端](../boardduet/github_api.py)只在已验证所有者的本机请求期间，为四个官方仓库的公开发布列表及 EScreen 官方分支引用附加登录授权。仅 GET、不跟随重定向。原始文件、下载、镜像、Git 和开发端任务不使用此授权。限制响应大小、协议版本、字段、Git 地址、GHCR 仓库及摘要。首次查询失败不编造可用版本，也不自行构建。通过校验才原子写入工作台数据目录的 dev-assets/catalog.json；离线或新响应无效时保留可验证缓存。
+- 自动进入或恢复版本页时，5 分钟内复用已核验的发布记录。手动刷新绕过该磁盘缓存；同一查询客户端在 10 秒内合并重复读取，此后按 ETag 重验。安装工作台前强制重验。按 GitHub 返回的配额重置时间或 Retry-After 暂停同一客户端的后续请求；区分匿名限流、账号限流、访问受限、网络异常和版本校验失败。401 仅丢弃查询授权，公开信息可回退匿名读取，不注销工作台。
+- 工程地址与分支来自清单，子模块地址由上游从 EScreen 的 .gitmodules 生成。实际版本仍由检出的 Git 记录确定。[工程操作](../boardduet/dev_host.py)只补齐缺项，不覆盖已有源码。现有目录恢复、首页与设备功能不依赖网络查询。
+- 首次获取缺失子模块时直接按工程 gitlink 提交浅取一层，不先拉取默认分支、标签或完整历史。在同文件系统的临时目录检出，复核来源、提交和必需文件后再放入空目录并交由 Git 管理。保留主工程历史和已有子模块对象库。Git 连接与接收阶段单独追踪对象数和已接收字节；两者均无进展 10 秒或传输失败时，向导独立进行[GitHub HTTPS 检测](../boardduet/connectivity.py)。复用登录页的同连接两次 HEAD、第二次延迟与颜色等级；Windows 应用开发使用本次已核验镜像和相同网络的无挂载临时容器，完整开发与双机用本次开发环境。测量不接受网页指定的地址、代理、镜像或命令，不改变安装结果或自动重试。
+- [版本管理](../boardduet/dev_library.py)按实际开发端身份保存安装记录，按提交或摘要复用；版本选择、兼容核对、明确确认、实际下载和校验分开。镜像源只接受限定的 GitHub 仓库和 GHCR 路径，不能改变官方内容标识。新工程检出固定提交并核对子模块。选择顺序是工程、SDK、镜像，Windows 实际执行时先准备镜像，避免要求宿主机 Git。
+- [Docker 下载](../boardduet/dev_pull.py)走现有 Docker CLI 的本机标准流读取镜像分层事件。[安装进度](../boardduet/dev_tasks.py)按阶段和子模块分开采样，镜像和应用 SDK 使用真实字节数；Git 使用对象、差异或文件数，网络速度可取 Git 报告值。通过[受限进度流](../boardduet/dev_stream.py)传递本机、Docker 和 SSH 任务的数字与固定阶段名，不把原始日志、地址和凭据发到浏览器。连接等待不计入下载速度；停滞时清除旧估算。版本核对只统计当前 Docker 引擎上实际存在的镜像和数据卷；旧记录与下载缓存不代表已安装。卸载校验归属、使用状态和容器引用；源码、完整系统工作区和外部镜像保留，重新登记可复用。
+- 首次创建固件容器时按指定提交与摘要读取 Compose，解析并限制服务、命令、权限和卷，不接受主机绑定、特权或额外服务。已有容器按项目及服务标签查找，核对镜像、用户和唯一家目录卷，再启动或复用，无需重新下载 Compose。
 
-```sh
-python3 scripts/verify_dev_image.py 1.0.0 sha256:8f82ceb95daefdd40c17efb381132fd6c06182ea58d340fb3b2c46afb7cd4afd
-```
-
-默认从同级 `docker` 仓库的发布标签读取配方和检查脚本，可用 `--docker-repo` 指定另一个本地克隆。先比对配方和匿名读取的版本、`22.04` 两份清单的实际摘要，再用临时 Docker 客户端配置从本机引擎拉取固定版本，核对架构、来源和提交，断网运行工具与空目录检查。完成后输出可写入清单的引用，不自动改动安装包。没有本机引擎可加 `--manifests-only` 检查前半段，不代表镜像已通过下载验收。匿名请求被拒时检查 [GHCR 镜像包](https://github.com/PhageStudioEscreen/docker/pkgs/container/escreen-ubuntu)的可见性，不要让用户登录镜像仓库或把凭据打包。已下载的完整摘要可离线复用，启用前仍检查工具。
-
-[随安装包提供的清单](../environment/sources.json)分别指定主仓库、分支、两个子模块地址以及可选的镜像和 SDK。网页只选择操作，不传入 URL、任意分支或命令。[系统 SDK 仓库内的清单](https://github.com/PhageStudioEscreen/sdk/blob/main/default.xml) 描述完整固件源码，不是普通用户的应用 SDK 下载地址。
-
-- `repository` 固定为官方 escreen 的 Git HTTPS 地址，`branch` 为 master。先在同盘临时目录克隆，检查开发工具、模板、模拟入口、子模块源和 Git 记录后再交付目录。在 Linux 开发端或 Windows 单机的隔离容器内执行同一段 [Git 操作](../boardduet/dev_host.py)。只初始化缺失的子模块，并核对其提交与主仓库索引一致。维护者可在仓库根目录执行 `BOARDDUET_SOURCE_QA=1 python3 -m unittest tests.test_dev_sources.DistributionSources.test_public_checkout_and_pinned_modules` 做一次隔离的真实下载验收，不会推送。
-- `image` 当前固定为 [1.0.0](https://github.com/PhageStudioEscreen/docker/releases/tag/v1.0.0) 的完整 GHCR 引用（版本和 `@sha256:` 摘要），不跟随浮动标签。首次准备时可以匿名拉取；既有同配方本机制作的镜像仍可使用，不为切换来源重建工作区。若发行清单指定 `image: null` 则只使用本机配方。若拉取失败，只在用户明确选择后改为本机制作。拉取或制作后运行容器检查 Ubuntu 版本、架构、工作目录、非 root 用户及必要工具，再原子保存镜像记录。
-- `sdk` 固定应用工具包的目标、格式版本、大小和 SHA-256。当前固定到 [toolchain-v1.0.0](https://github.com/PhageStudioEscreen/sdk/releases/tag/toolchain-v1.0.0) 的 92,971,739 字节工具链，不跟随固件 Latest。清单的 `version: 1` 是数据格式版本，界面上的 1.0.0 是工具链版本。本机 `dev-assets/rk3506-sdk.json` 优先。HTTPS 下载按摘要隔离缓存，续传时核对响应范围，服务器不支持续传时从头下载。只允许同主机 HTTPS 跳转或 GitHub 官方发布资产存储。下载完成仍需校验并导入。
 - [准备任务](../boardduet/dev_tasks.py)在服务中单独运行。页面重新加载后只查询当前任务，不重复提交。界面报告实际阶段、已用时间和可核对的 SDK 字节数，不以等待时间估算完成百分比。
 
 ### 完整 RK3506 源码 SDK 的混合分发
 
-这是独立于上方应用 SDK 的固件开发路径。维护者在 Linux 的 BoardDuet 根目录运行 `python3 scripts/repo_sdk/pack.py /path/to/sdk /new/output`。输入必须是已经同步、manifest 与其 Git 提交一致的 Repo 工程。只打包锁定提交和文件树，不复制现有工作区、原机 Git 配置、凭据目录、日志或编译输出。
-
-- `repository/` 是轻量引导仓库的内容；`assets/` 是 Release 附件和 SHA256SUMS，不放进 Git 历史。底包 Release 标签从生成的 `sdk.lock.json` 读取；代码版本可以复用不同标签的底包。先确认原厂第三方源码、二进制及随附密钥的分发范围，再上传附件。不要将完整源码包作为应用 SDK 的归档配置。
-- [SDK 仓库](https://github.com/PhageStudioEscreen/sdk) 在同一个提交发布 `default.xml`、`prepare.py` 和 `sdk.lock.json`。前者是完整清单，锁文件只描述底包及其内部基线，不再重复记录四个在线提交。更新这四项只改清单中的 revision，验证后发布新版本；不改底包或其标签。固定项目、链接、路径或工具变化需要新底包。
-- 底包包含锁定的 Repo 工具和本地清单快照，无需另行发布清单仓库。初始清单只含固定项目。可完全断网用原版 `.repo/repo/repo sync -l` 还原固定项目。引导脚本只按明确映射取回 u-boot、buildroot、device-rockchip 和 kernel 指定提交，全部校验后才将仓库清单快照原子切换为当前清单。可先准备对象再断网检出。已有工程的活动清单与新版本不同则停止，不跟随引导仓库的 git pull 改动源码。
-- 在全新目录测试，不在已修改工程上执行清单切换。参见[初始化和验证方法](../scripts/repo_sdk/README.md)及[打包脚本](../scripts/repo_sdk/pack.py)。完整源码同步不代表 Buildroot 已构建或可离线完成首次编译。
+完整固件的 [Repo 清单、离线底包锁和初始化工具](https://github.com/PhageStudioEscreen/sdk) 由 SDK 仓库维护；[底包制作](https://github.com/PhageStudioEscreen/sdk/blob/main/scripts/repo_sdk/pack.py)只在维护端执行。固定项目从底包检出，在线工程按清单的提交获取。BoardDuet 不维护或打包底包制作工具，也不会为应用开发下载完整固件源码。
 
 ### 完整固件工作区
 
-[固件环境](../environment/firmware/compose.yaml)是可选的常驻 Ubuntu 开发机，不经过应用向导的临时打包任务。一个容器、一个持久化家目录 `/home/builder`，编译账户 UID 10001。使用固定的 `~/rk3506/sdk`、`~/rk3506/escreen` 相邻布局。SDK 源码树可写，Buildroot 的 dl、output、工具链、sysroot、各包的 stamp、内核和 U-Boot 构建结果直接留在原路径，无需另建缓存映射或搬动绝对软链接。家目录之外的容器可写层不是持久存储。镜像只含工具，不内置 SDK、工程、密钥。不开 SSH，不共享 Windows 目录、USB 或 Docker 套接字。
+[固件环境](https://github.com/PhageStudioEscreen/docker/blob/main/firmware/compose.yaml)在 Windows 是一个常驻 Ubuntu 容器和一个持久化家目录 `/home/builder`，编译账户 UID 10001。不开放 SSH，不挂 Windows 目录、USB、私钥或 Docker 套接字。镜像只含工具。[打开入口](../boardduet/dev_volume.py)校验镜像、卷和账户；手动入口只打开环境。Linux 本机和远程账户可以原生工作。
 
-[打开入口](../boardduet/dev_volume.py)仅在用户明确操作时复用应用开发的镜像准备流程，把已核对的本机镜像 ID 交给 Compose；禁用额外构建或拉取，不自动清理、拉源码、重选配置或重编。停止后复用原容器；容器缺失可复用原卷。普通应用开发、Ubuntu 原生和双机 SSH 路线保持独立，不自动迁移既有工作区。首次获取与构建命令见[使用手册](user-guide.md#完整固件开发像使用-ubuntu-主机一样工作)。
+[向导](../web/sdk-manager.js)通过[环境管理器](../boardduet/dev_sdk.py)发起 `sdkPlan → sdkApply → sdkOpen`。检查返回目标版本和位置；确认票据一次有效、30 分钟到期，绑定资源快照、开发方式、具体主机与账户、原安装状态和目标父目录。Windows 会在进入完整工作区时复用或启动已检查的 Ubuntu 环境；源码安装和切换仍需单独确认。刷新页面轮询原任务，断线后重新核对，不自动重发确认。
+
+- [Linux 操作](../boardduet/sdk_host.py)通过本机进程、已有 SSH 或 Docker 标准输入执行。完整 SDK 在所选父目录下的 `BoardDuet-RK3506` 中准备（Windows 父目录为 `~/rk3506`），应用 SDK 放在可信工程旁。只管理有归属标记的版本目录，不覆盖外部的 `sdk`。在锁内复核原指向和目录身份，验证完成后原子切换 `sdk` 链接。未切换时旧版本可继续使用。
+- 完整 SDK 固定 Git 提交，并按清单核对初始化脚本、Repo 清单与底包锁的组合摘要、项目数及下载大小。调用 SDK 自身的 `prepare.py --sync` 和 `--verify`，不重写 Repo 逻辑。复用匹配的底包，沿用同级 EScreen 和现有子模块，不自动拉取或合并用户分支。每版源码、Buildroot 输出和手动修改分别保留；不承诺跨版本复用编译产物。准备完成不代表固件已编译。
+- Linux 应用 SDK 下载后核对长度、摘要及真实 GCC、sysroot、CMake。Windows 应用 SDK 用独立的 `sdkUpdate` 确认快照，仅允许与当前镜像兼容的官方版本，校验新卷后再切换安装记录。保留旧卷、工程卷和编辑器家目录，不改私有清单。更换应用工具链后重新试编译。
 
 ### Windows 单机的镜像和 SDK
 
@@ -217,11 +213,11 @@ python3 scripts/verify_dev_image.py 1.0.0 sha256:8f82ceb95daefdd40c17efb381132fd
 
 [工程管理](../boardduet/dev_volume.py)使用带所有权标签的本机 Docker 命名卷。首次获取由镜像内 Git 通过 HTTPS 完成，失败不占用已有工程；只对已批准的工程补缺失子模块。编辑容器使用独立的用户目录卷和可写工程卷，SDK 独立只读。镜像不包含源码、SDK、账户或凭据。工程卷与容器生命周期独立；删除工程卷或重置 Docker 会丢失未备份工作。Windows 不用安装 Git、SSH、GitHub CLI 或配置共享文件夹。双机继续使用 SSH、SFTP 和 Remote - SSH。
 
-[准备流程](../web/dev-preparation.js)只允许用户主动触发固定任务。[Docker 适配器](../boardduet/dev_container.py)仅连接本机命名管道，使用按摘要固定的 Ubuntu 22.04 amd64 [构建配方](../environment/Dockerfile)。镜像构建不传用户工程上下文；按配方版本、发布引用和实际镜像 ID 复用。镜像变化不清理 SDK 卷，复用前仍需核对 SDK 摘要和卷状态。工程与 SDK 在编译、模拟时只读，不转发 SSH、USB、Docker 套接字或签名身份。ARM 暂存树使用容器自带的匿名输出卷。构建结束后，同一容器中的签名进程使用固定的 `dev-package --root ... --dev-version`；私钥由接板电脑保管，不挂载密钥目录。退出时清理任务容器和匿名卷，保留工程、SDK 和已导出产物。模拟通道沿用工作台的 noVNC、键鼠及 PCM 音频。
+[准备流程](../web/dev-preparation.js)只允许用户主动触发固定任务。[Docker 适配器](../boardduet/dev_container.py)仅连接本机命名管道，使用按摘要固定的 Ubuntu 22.04 amd64 [构建配方](https://github.com/PhageStudioEscreen/docker/blob/main/Dockerfile)。镜像构建不传用户工程上下文；按配方版本、发布引用和实际镜像 ID 复用。镜像变化不清理 SDK 卷，复用前仍需核对 SDK 摘要和卷状态。工程与 SDK 在编译、模拟时只读，不转发 SSH、USB、Docker 套接字或签名身份。ARM 暂存树使用容器自带的匿名输出卷。构建结束后，同一容器中的签名进程使用固定的 `dev-package --root ... --dev-version`；私钥由接板电脑保管，不挂载密钥目录。退出时清理任务容器和匿名卷，保留工程、SDK 和已导出产物。模拟通道沿用工作台的 noVNC、键鼠及 PCM 音频。
 
-应用 SDK 与固件源码分开发行。普通用户只下载 x86-64 Linux 编译工具、ARM 头文件、链接库及许可，不运行 Buildroot。[制作脚本与输入锁](https://github.com/PhageStudioEscreen/sdk/tree/main/scripts/app_sdk)由 SDK 仓库统一维护。[自动构建](https://github.com/PhageStudioEscreen/sdk/actions/workflows/toolchain.yml)对独立工具链标签进行断网编译、验收、草稿回读和发布；正式附件包括二进制、配套源码、JSON、SHA256SUMS。更新安装清单前，执行 `BOARDDUET_SDK_QA=1 python -m unittest tests.test_app_sdk` 匿名核对清单、断点续传和缓存复用。在 Windows PowerShell 另设 `$env:BOARDDUET_WINDOWS_SDK_QA="1"` 后运行同一测试，使用临时配置、独立 Docker 卷及临时密钥，验收真实下载、工程克隆、子模块和 ARM 模板签名，测试结束清理自建卷。不要把已有固件 host 目录直接打包发布。
+应用 SDK 与固件源码分开发行。普通用户只下载 x86-64 Linux 编译工具、ARM 头文件、链接库及许可，不运行 Buildroot。[制作脚本与输入锁](https://github.com/PhageStudioEscreen/sdk/tree/main/scripts/app_sdk)由 SDK 仓库统一维护。[自动构建](https://github.com/PhageStudioEscreen/sdk/actions/workflows/toolchain.yml)对独立工具链标签进行断网编译、验收、草稿回读和发布；正式附件包括二进制、配套源码、JSON、SHA256SUMS。上游更新开发清单后，执行 `BOARDDUET_SDK_QA=1 python -m unittest tests.test_app_sdk` 匿名核对清单、断点续传和缓存复用。在 Windows PowerShell 另设 `$env:BOARDDUET_WINDOWS_SDK_QA="1"` 后运行同一测试，使用临时配置、独立 Docker 卷及临时密钥，验收真实下载、工程克隆、子模块和 ARM 模板签名，测试结束清理自建卷。不要把已有固件 host 目录直接打包发布。
 
-SDK 下载以 SHA-256 区分缓存。只复用通过长度和摘要检查的文件；离线包尺寸不匹配时，有可信在线来源就仍可选下载，不覆盖原离线包。断线后展示已保存的部分和「继续下载 SDK」，服务端拒绝续传或内容不一致时不会把它当成已安装的开发环境。本机覆盖清单位于工作台数据目录的 `dev-assets/rk3506-sdk.json`，对应离线文件为 `dev-assets/rk3506-sdk.tar.zst`。不从网页接收 URL 或命令。校验后导入新卷，核对交叉编译器、sysroot 和 CMake，成功才切换安装记录。
+SDK 下载按 SHA-256 区分缓存。新版本使用独立工具链卷或版本目录；复用前检查摘要或已验证的安装身份。保留已有专用工具链，不将本机配置发布为官方版本。
 
 ### 个人发布边界
 
@@ -231,9 +227,17 @@ SDK 下载以 SHA-256 区分缓存。只复用通过长度和摘要检查的文�
 - `ui.publish / publish`：本地登录用户再次确认，使用绑定会话、工程与账号的单次票据，15 分钟过期。复核仓库状态、旧清单与每个文件摘要，使用专用公开仓库，不改源码远端。上传草稿、按资产逐一回读、复核 Latest 后才请求公开；任何结果不明都不自动重试。GitHub 上传和发布不是原子事务，失败时可能留下仓库或草稿。
 - [发布传输](../boardduet/publish_host.py)不替代 PGS 验签、版本及依赖规则。浏览器不持有 gh 凭据；自定义源 ID 与开发授权独立，设备信任不会自动扩大。正式签名、线上可用性和物理设备验收须分别记录。
 
+### 工程状态与更新
+
+[工程与更新](../web/maintenance.js)区分开发范围和主机。仅允许已登录的本机管理页查询，复核已选应用工程或受管完整 SDK 的主机、账户、目录和安装记录。普通状态查询不联网。[只读助手](../boardduet/repo_host.py)在工程所在的 Linux 端执行固定的 Git 状态、提交历史和文件名比较；关闭可选索引锁、远端协议和按需拉取。Windows 只读挂载已核验的数据卷，隔离网络，不启动编辑器或固件工作区。文件名只用于本机展示，不读取文件正文用于提示词，不返回远程地址或凭据。
+
+- [版本查询](../boardduet/maintenance.py)仅在明确检查时向官方查询。只发送公开分支名，不上传本地提交号。没有对应对象时不推算领先、落后或文件差异。完整 SDK 的详细核对按需读取实际生效的 Repo 清单，与新基线比较前先核对三个发布输入的摘要。未能核对与没有变化必须分开显示。
+- Windows 镜像更新绑定原安装记录和新清单，明确告知是否一同升级应用 SDK。核验镜像和配套工具链后原子替换记录。固件家目录被占用时拒绝切换，不停止或移除用户容器。更新后的 Compose 使用新项目名和经过检查的原家目录卷，旧容器保留。外部工具只给安装状态和官方入口。
+- [Copilot 提示词](../web/repo-assist.js)是普通用户提交、同步和发起 PR 的默认入口。只引入受限格式的应用 ID、提交摘要和开发范围；文件名、远端、提交消息、授权入口及凭据不进入模板。工作台不向模型发送请求。提交只在本地，公开操作另行核对，实际执行结果以重新读取的状态和 GitHub 链接为准。
+
 ### 应用贡献
 
-[贡献引导](../web/contribute.js)与首次环境安装独立。Git 负责 HTTPS 克隆，不使用工作台 OAuth 令牌。用户打开入口后，[贡献助手](../boardduet/contribute.py)在工程所在电脑使用 GitHub CLI 检查账号、个人 Fork 和已有 PR。创建 Fork、推送确切提交和提交 PR 各自确认；复核工程、GitHub 身份及提交范围。不改 origin、不自动 commit、不强推或合并。双机通过原 SSH 传送固定助手，使用开发机上的 Git 和 gh，不转交本机凭据。
+[手动贡献引导](../web/contribute.js)是「工程与更新」中的备选入口，与首次环境安装独立。Git 负责 HTTPS 克隆，不使用工作台 OAuth 令牌。用户打开入口后，[贡献助手](../boardduet/contribute.py)在工程所在电脑使用 GitHub CLI 检查账号、个人 Fork 和已有 PR。创建 Fork、推送确切提交和提交 PR 各自确认；复核工程、GitHub 身份及提交范围。不改 origin、不自动 commit、不强推或合并。双机通过原 SSH 传送固定助手，使用开发机上的 Git 和 gh，不转交本机凭据。
 
 ### Windows 单机开发前置条件
 
@@ -391,7 +395,7 @@ EScreen 工程中的 `tools/escreen` 是编译端 PGS 入口，现有 `pgs` 函�
 
 ## 工作台账号
 
-[GitHub 设备登录](../boardduet/github_login.py)只申请识别账号所需的公开信息，所有者按 GitHub 数字 ID 匹配。登录名仅供界面和新应用的作者字段使用，不作为权限凭证。工作台不持久化 GitHub 令牌，也不申请仓库或发布权限。内置公开的 OAuth Client ID。管理工作台只接受 GitHub 登录。未绑定时不启动自动连接；首次在本机登录后，再用保存的 SSH 身份和设备绑定核对授权。登录、SSH 连接和程序授权彼此独立，详见[首次设置与登录](user-guide.md#首次设置与登录)。
+[GitHub 设备登录](../boardduet/github_login.py)只申请识别账号所需的公开信息，所有者按 GitHub 数字 ID 匹配。登录名仅供界面和新应用的作者字段使用，不作为权限凭证。工作台不申请仓库或发布权限。首次本机登录验证数字账号后自动关联版本查询客户端，不另设授权入口。普通会话只在内存中使用；记住设备时通过[加密存储](../boardduet/query_store.py)独立封装查询授权，恢复浏览器登录时自动解封。密钥材料依赖本机浏览器的随机 HttpOnly 验证值，绑定设备摘要、账号、客户端及有效期；Windows 额外调用当前系统用户的 DPAPI。旧版免登录记录没有 GitHub 授权时仍可登录，查询回退匿名及已核验缓存，下一次正常登录后自动启用。内置公开的 OAuth Client ID。管理工作台只接受 GitHub 登录。未绑定时不启动自动连接；首次在本机登录后，再用保存的 SSH 身份和设备绑定核对授权。登录、SSH 连接和程序授权彼此独立，详见[首次设置与登录](user-guide.md#首次设置与登录)。
 
 ## 模拟预览和应用任务
 

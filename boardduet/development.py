@@ -1,5 +1,6 @@
 """Owner-only project selections. A checkout is not a device grant."""
 import json
+import re
 import secrets
 import shlex
 import subprocess
@@ -16,6 +17,7 @@ from boardduet.program_memory import identity, valid_checkout
 from boardduet.web_auth import read_private
 
 ERRORS = {
+    "COMPILER_KEY": "未能核对 Linux 开发签名，请确认已创建签名、密钥仅本人可读且已安装 OpenSSL。",
     "NOT_PROJECT": "这里不是 EScreen 工程。请选择包含 apps 和 tools/escreen 的目录。",
     "PROJECT_CHANGED": "原工程目录已替换，请重新选择并确认。",
     "EXISTS": "目标 escreen 目录已存在。请选择已有工程或更换父目录，不会覆盖文件。",
@@ -23,9 +25,11 @@ ERRORS = {
     "IMAGE_GIT": "开发镜像缺少 Git，请重新准备开发镜像。无需安装 Windows Git。",
     "CLONE_FAILED": "未能从 GitHub 获取工程。请检查开发环境的网络、代理和目录权限。",
     "REPO_PARTIAL": "仓库当前版本缺少开发文件或子模块记录。已停止创建，待仓库补齐后可在原位置重试。",
-    "REPO_ACCESS": "开发电脑无法读取 EScreen 仓库。请检查访问权限和 GitHub 登录。",
+    "REPO_ACCESS": "开发环境无法读取 GitHub 仓库。请核对仓库地址和访问权限。",
     "REPO_BRANCH": "未找到配置的 EScreen 分支，请核对仓库推送状态后重试。",
-    "REPO_NETWORK": "开发电脑无法连接 GitHub，请检查网络或代理设置后重试。",
+    "REPO_NETWORK": "从 GitHub 下载工程时连接中断。请检查开发环境的网络或代理，恢复后重试。",
+    "REPO_TIMEOUT": "从 GitHub 下载工程超时。请检查网络或更换可用的代理节点，然后重试。",
+    "REPO_CERT": "无法验证 GitHub 的安全证书。请检查开发环境的时间、证书和代理设置。",
     "REPO_SPACE": "工程盘空间不足，请更换位置或释放空间后重试。",
     "MODULE_SOURCE": "子模块地址与官方工程不一致，未下载。请核对工程来源和 .gitmodules。",
     "MODULE_DIRTY": "子模块目录已有文件但内容不完整，未覆盖。请核对现有文件或更换工程。",
@@ -61,10 +65,13 @@ async def remote(direct, data, timeout):
     return json.loads(result.stdout)
 
 
-def execute(direct, op, *, container=None, **params):
+def execute(direct, op, *, container=None, assets=None, **params):
     data = dict(op=op, **params)
     if op in ("clone", "modules"):
-        data["sources"] = dev_sources.checkout()
+        if container is not None and container.catalog:
+            data["sources"] = dev_sources.project(container.catalog)
+        else:
+            data["sources"] = dev_sources.checkout(assets, refresh=op == "clone")
     try:
         if direct:
             timeout = {"contribution": 360, "package": 1920, "clone": 620, "modules": 1220, "doctor": 45}.get(op, 30)
@@ -91,6 +98,9 @@ class Development:
         self.lock = threading.RLock()
         self.build = threading.Lock()
         self.assets = AssetTask()
+        from boardduet.dev_sdk import Manager
+        self.sdk = Manager(self)
+        self.asset_dir = self.path.parent/"dev-assets"
         try:
             self.data = json.loads(read_private(self.path, 65536) or b"{}")
             if not isinstance(self.data, dict):
@@ -172,7 +182,7 @@ class Development:
                     active.get("entry") or self.data.get("progress", {}).get("step") == 5):
                 self.save(onboarding="configured")
             return {k: v for k, v in self.data.items()
-                    if k in ("active", "local", "remote", "progress", "candidate", "onboarding", "checked_id")}
+                    if k in ("active", "local", "remote", "progress", "candidate", "onboarding", "checked_id", "full", "fullMode", "scope")}
 
     def select(self, p):
         mode, tag = p["mode"], p.get("connection", "")
@@ -182,13 +192,16 @@ class Development:
         folder = p.get("folder","") if container else str(firmware.directory_path(p["folder"], remote=bool(direct)))
         create = p.get("create") is True
         restoring = p.get("restore") is True
+        if not restoring and not container:
+            from boardduet.dev_library import path_check
+            path_check(folder)
         if restoring:
             require(not create and expected and expected["id"] == p.get("id") and
                     all(expected.get(k) == v for k, v in endpoint.items()) and expected["checkout"].get("volume" if container else "root") == folder,
                     "SOURCE_CHANGED", "当前电脑、账户或工程与上次不同，请重新选择。")
         else:
             require(p.get("trust") is True, "TRUST_REQUIRED", "请确认工程来源可信。")
-        facts = execute(direct, "clone" if create else "inspect", container=container, folder=folder)
+        facts = execute(direct, "clone" if create else "inspect", container=container, assets=self.asset_dir, folder=folder)
         checkout = facts["checkout"]
         if direct:
             require(valid_checkout(checkout), "NOT_PROJECT", ERRORS["NOT_PROJECT"])
@@ -256,18 +269,26 @@ class Development:
             if p["op"] == "doctor":
                 return self.container().doctor(checkout)
             if p["op"] == "modules":
-                return execute(None, "modules", container=self.container(), checkout=checkout)
+                return execute(None, "modules", container=self.container(), assets=self.asset_dir, checkout=checkout)
         require(p["op"] != "doctor" or direct or self.server.linux_server, "NO_COMPILER", "请准备 Linux 环境。")
-        return execute(direct, p["op"], checkout=checkout)
+        return execute(direct, p["op"], assets=self.asset_dir, checkout=checkout)
 
     def request(self, p):
         op = p["op"]
         if op == "status":
             try:
-                sources = dev_sources.checkout()
+                sources = dev_sources.checkout(self.asset_dir, online=False)
             except Fault:
                 sources = None
-            return dict(self.status(), sources=sources)
+            return dict(self.status(), sources=sources, sdkTask=self.assets.status())
+        if op in ("releaseList","releaseApply","releaseRemove"):
+            from boardduet.dev_library import Library
+            return Library(self,p).request(p)
+        if op in ("repository", "versions"):
+            from boardduet import maintenance
+            return maintenance.repository(self,p) if op=="repository" else maintenance.versions(self,p)
+        if op in ("sdkPlan", "sdkApply", "sdkOpen"):
+            return self.sdk.request(p)
         if op == "onboarding":
             # This is a workstation preference, not evidence of hardware access,
             # editor authentication or live build capabilities.
@@ -276,17 +297,39 @@ class Development:
                     self.save(onboarding="manual")
                 else:
                     _, profile = self.resolve(p.get("id"), p.get("connection", ""))
-                    self.save(onboarding="configured", checked_id=profile["id"])
+                    self.save(onboarding="configured", scope="app", checked_id=profile["id"])
             return {}
         if op == "progress":
             step, mode = p["step"], p["mode"]
             require(step in (1, 2, 3, 4, 5) and mode in ("", "remote", "local"),
                     "BAD_INPUT", "请重新选择开发方式")
             progress = dict(step=step, mode=mode, paused=p.get("paused") is True)
+            if p.get("scope") in ("app","full"):
+                progress["scope"] = p["scope"]
             if p.get("resume") is True and not progress["paused"] and step < 5:
                 progress["resume"] = True
-            if mode == "local" and p.get("part") in ("tools","image","sdk","source","verify"):
+            if p.get("part") in ("tools","image","sdk","source","verify","full","project","compatibility"):
                 progress["part"] = p["part"]
+            if p.get("part") in ("project","sdk","full","image","compatibility"):
+                picks=p.get("picks",{})
+                if isinstance(picks,dict):
+                    progress["picks"]={k:v for k,v in picks.items() if k in ("project","sdk","full","image")
+                                       and isinstance(v,str) and re.fullmatch("[a-f0-9]{40}|[a-f0-9]{64}",v)}
+                if isinstance(p.get("parent"),str) and p["parent"].isprintable() and len(p["parent"])<=2048:
+                    progress["parent"]=p["parent"]
+                if mode=="remote" and p.get("connection"):
+                    _, progress["endpoint"] = self.endpoint(mode,p["connection"])
+                if isinstance(p.get("mirrors"),dict):
+                    from boardduet.dev_releases import KINDS,mirror
+                    mirrors={}
+                    for kind,value in p["mirrors"].items():
+                        if kind in KINDS:
+                            try:
+                                mirrors[kind]=mirror(value,kind)
+                            except Fault:
+                                pass
+                    if mirrors:
+                        progress["mirrors"]=mirrors
             if step == 3 and mode == "remote":
                 # Host input is a hint, never a trusted identity or a password.
                 for key, limit in (("address", 253), ("user", 64), ("port", 5)):
@@ -300,7 +343,12 @@ class Development:
                     if mode == "remote":
                         _, endpoint = self.endpoint(mode, p.get("connection"))
                         progress["endpoint"] = endpoint
-            self.save(progress=progress)
+            selection = {}
+            if step == 5:
+                selection["scope"] = progress.get("scope", "app")
+                if selection["scope"] == "full" and mode in self.data.get("full", {}):
+                    selection["fullMode"] = mode
+            self.save(progress=progress, **selection)
             return {}
         if op == "editorNetwork":
             if p.get("extension") is True:
@@ -308,6 +356,10 @@ class Development:
             return connectivity.probe("code.visualstudio.com", "/download")
         if op == "tools":
             manual = p.get("editor")
+            if manual:
+                from boardduet.dev_library import path_check
+                require(isinstance(manual,str),"BAD_PATH","请选择 VS Code 安装位置。")
+                path_check(manual)
             path = editor.discover(manual or self.data.get("editor", ""), bool(manual))
             if manual:
                 self.save(editor=str(path))
@@ -322,6 +374,27 @@ class Development:
                     if job:
                         result["assets"]["job"] = job
             return result
+        if op == "catalog":
+            require(set(p) <= {"op","board","refresh"}, "BAD_INPUT", "请重新查询官方开发资源。")
+            require(not self.assets.status(), "BUSY", "准备任务进行中，请稍后查询。")
+            container = self.container()
+            assets = container.query_catalog(p.get("refresh") is True)
+            return dict(assets=assets, sources=dev_sources.project(container.catalog))
+        if op in ("sdkUpdate","imageUpdate"):
+            require(set(p) <= {"op","board","confirm","updateId"} and p.get("confirm") is True
+                    and isinstance(p.get("updateId"),str) and p["updateId"],
+                    "CONFIRM_REQUIRED","请先核对开发环境版本。")
+            container = self.container()
+            def update(report):
+                require(self.build.acquire(blocking=False), "BUILD_BUSY", "请等编译任务完成后再更新。")
+                try:
+                    method = container.update_image if op=="imageUpdate" else container.update_sdk
+                    result = method(p["updateId"], report)
+                    self.save(checked_id=None)
+                    return result
+                finally:
+                    self.build.release()
+            return self.assets.submit("imageUpdate" if op=="imageUpdate" else "sdk", update)
         if op == "firmwareWorkspace":
             from boardduet import dev_volume
             require(p.get("confirm") is True and set(p) <= {"op","board","confirm"},
@@ -335,9 +408,16 @@ class Development:
         if op == "prepareAsset":
             require(p.get("asset") in ("image", "sdk") and p.get("confirm") is True,
                     "CONFIRM_REQUIRED", "请先确认准备内容。")
-            return self.assets.start(self.container(), p["asset"], p.get("local") is True)
+            container = self.container()
+            require(set(p) <= {"op","board","confirm","asset","local","catalogId"}, "BAD_INPUT", "不接受自定义资源地址。")
+            require(container.selection and p.get("catalogId") == container.selection,
+                    "SOURCE_CHANGED", "开发资源版本已变化，请重新检测后确认。")
+            return self.assets.start(container, p["asset"], p.get("local") is True)
         if op == "assetProgress":
             return self.assets.status(p["id"])
+        if op == "assetNetwork":
+            require(set(p)<= {"op","board","id"} and isinstance(p.get("id"),str),"BAD_INPUT","请核对当前下载任务。")
+            return self.assets.check_network(p["id"])
         if op == "windowsSettings":
             from boardduet import windows_host
             return windows_host.open_settings(p.get("section"))
