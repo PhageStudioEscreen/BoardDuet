@@ -54,7 +54,11 @@ class Distribution(unittest.TestCase):
         self.assertEqual(ROOT, packages.ROOT)
         sources = {p.relative_to(ROOT).as_posix() for p in (ROOT / "boardduet").rglob("*.py")}
         bundled = {name for name in packages.COMMON if name.startswith("boardduet/")}
-        self.assertEqual(sources, bundled)
+        self.assertEqual(sources | {"boardduet/escreen-ota.pub"}, bundled)
+        anchor = (ROOT / "boardduet/escreen-ota.pub").read_bytes()
+        self.assertRegex(anchor, rb"\A-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA[A-Za-z0-9+/]{43}=\n-----END PUBLIC KEY-----\n\Z")
+        self.assertEqual(hashlib.sha256(anchor).hexdigest(),
+                         "d9e2d253be2bf86b98bfcb4c762a288d519e5122016d1bb84c043bc354ed7ac8")
         self.assertTrue({"docs/user-guide.md", "docs/agent-guide.md", "VERSION"} <= set(packages.COMMON))
         for platform, extra in packages.DIST_FILES.items():
             with self.subTest(platform=platform):

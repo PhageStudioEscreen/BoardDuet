@@ -15,6 +15,7 @@ from boardduet.web_assets import WEB_FILES
 
 OUT = ROOT / "dist" / "release"
 COMMON = """
+boardduet/simple.py boardduet/simple_relay.py boardduet/simple_device.py boardduet/simple_loader.py boardduet/simple_system.py boardduet/simple_offline.py boardduet/simple_files.py boardduet/simple_transport.py
 boardduet/__init__.py boardduet/__main__.py boardduet/backend.py boardduet/core.py
 boardduet/events.py boardduet/serial_port.py boardduet/storage.py boardduet/server.py boardduet/loader.py
 boardduet/programs.py boardduet/program_memory.py boardduet/program_bridge.py boardduet/pgs.py boardduet/adb_files.py boardduet/transfers.py
@@ -24,13 +25,14 @@ boardduet/windows_host.py boardduet/connectivity.py boardduet/development.py boa
 boardduet/direct.py boardduet/ssh_session.py boardduet/query_store.py boardduet/github_api.py boardduet/github_login.py boardduet/signing.py boardduet/developer_identity.py boardduet/identity_files.py boardduet/workspace.py boardduet/device_apps.py boardduet/official_apps.py boardduet/publisher.py boardduet/publish_host.py
 boardduet/mirror.py boardduet/mirror_device.py boardduet/simulator.py boardduet/sim_session.py
 boardduet/agent_link.py boardduet/pairing.py boardduet/stations.py boardduet/web_assets.py boardduet/web_auth.py
-boardduet/updates.py boardduet/updater.py boardduet/adb_console.py boardduet/firmware.py boardduet/notices.py VERSION
+boardduet/updates.py boardduet/updater.py boardduet/adb_console.py boardduet/firmware.py boardduet/backups.py boardduet/firmware_settings.py boardduet/firmware_device.py boardduet/notices.py VERSION
 rkctl.py rkctl_remote.py requirements.txt
 docs/user-guide.md docs/agent-guide.md
 web/vendor/xterm.LICENSE web/vendor/addon-fit.LICENSE web/vendor/novnc.LICENSE
 LICENSE SECURITY.md THIRD_PARTY_NOTICES.md tools/README.md
 licenses/pyserial.LICENSE licenses/libffi.LICENSE licenses/OpenSSL.LICENSE
 """.split() + ["web/" + (url[1:] or "index.html") for url in WEB_FILES]
+COMMON.append("boardduet/escreen-ota.pub")
 WINDOWS = ["rkctl.bat", "BoardDuet.bat"]
 MAC = ["BoardDuet.command", "BoardDuet.sh"]
 LINUX = "Linux-x86_64"
