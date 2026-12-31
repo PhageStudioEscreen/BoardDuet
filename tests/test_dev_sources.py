@@ -99,7 +99,9 @@ class DistributionSources(unittest.TestCase):
         for instance.reference, local, expected in [(ref,False,"pull"), (ref,True,"build")]:
             calls = []
             result = instance._image(local, lambda _:None)
-            setup = calls[1] if expected=="pull" else calls[0]
+            if expected=="pull":
+                self.assertEqual(calls[1][0],"version")
+            setup = calls[2] if expected=="pull" else calls[0]
             self.assertEqual(setup[0],expected)
             self.assertEqual(setup[-1],ref if expected=="pull" else "-")
             self.assertIn("--network=none",calls[-1])
@@ -142,7 +144,7 @@ class DistributionSources(unittest.TestCase):
                 instance._image(False, lambda _:None)
             self.assertEqual(error.exception.code, code)
             self.assertNotIn("private-details", str(error.exception))
-            self.assertEqual(calls, ["image","pull"])
+            self.assertEqual(calls, ["image","version","pull"])
             self.assertEqual(instance.data, {"volume":"keep"})
 
     def test_task_survives_refresh_and_failure_keeps_state(self):

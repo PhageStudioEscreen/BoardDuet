@@ -86,7 +86,7 @@ class Container:
     def select_catalog(self, catalog):
         self.catalog = catalog
         self.reference = catalog.get("image")
-        self.spec = checked_sdk(self.folder, catalog)
+        self.spec = catalog.get("sdk") if self.data.get("releaseManaged") else checked_sdk(self.folder, catalog)
         # Bind consent to the selected channel and any local override without
         # exposing a private manifest URL to the browser.
         self.selection = dev_sources.identity([catalog, self.spec]) if catalog or self.spec else ""
@@ -106,6 +106,11 @@ class Container:
             result.update(self.sdk_update(catalog))
         return result
 
+    def image_matches(self, catalog):
+        if self.data.get("source")=="pull":
+            return self.data["reference"].split("@")[-1] == catalog["image"].split("@")[-1]
+        return self.data.get("tag")=="boardduet/escreen-ubuntu:jammy-"+catalog["dockerfile"]["sha256"][:16]
+
     def sdk_update(self, catalog):
         # Neither a private manifest nor a different Docker image is replaced
         # silently by an SDK-only update.
@@ -113,9 +118,7 @@ class Container:
             return dict(updateNote="正在使用本机专用 SDK，不自动替换。")
         if self.data.get("sdk")==catalog["sdk"]["sha256"]:
             return dict(updateNote="已安装此版本的应用 SDK。")
-        compatible = (self.data.get("reference")==catalog["image"] if self.data.get("source")=="pull"
-                      else self.data.get("tag")=="boardduet/escreen-ubuntu:jammy-"+catalog["dockerfile"]["sha256"][:16])
-        if not compatible:
+        if not self.image_matches(catalog):
             return dict(updateNote="新工具链需要不同的开发镜像，保留当前环境。")
         return dict(updateId=dev_sources.identity([self.data,catalog]), newVersion=dev_sources.sdk_version(catalog["sdk"]),
                     newSize=catalog["sdk"]["size"])
@@ -133,10 +136,18 @@ class Container:
             self.select_catalog(dev_sources.query(self.folder)[0])
         return dev_sources.resource(self.folder, self.catalog, key)
 
-    def execute(self, args, *, timeout=30, check=True, stdout=subprocess.PIPE, **options):
+    def execute(self, args, *, timeout=30, check=True, stdout=subprocess.PIPE, stream=None, **options):
         try:
-            result = subprocess.run(self.cmd+args, stdout=stdout, stderr=subprocess.PIPE, timeout=timeout,
-                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), **options)
+            if stream:
+                from boardduet import dev_stream
+                return dev_stream.local(self.cmd+args,options["input"],timeout,stream)
+            progress=options.pop("archive_progress",None)
+            if progress:
+                from boardduet import dev_stream
+                result=dev_stream.import_archive(self.cmd+args,options["stdin"],timeout,progress)
+            else:
+                result = subprocess.run(self.cmd+args, stdout=stdout, stderr=subprocess.PIPE, timeout=timeout,
+                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), **options)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise Fault("DOCKER_TIMEOUT", "Docker 任务超时或引擎断开。请复检后再操作。") from exc
         require(not check or not result.returncode, "DOCKER_FAILED", "Docker 未完成任务，请核对引擎、网络和可用空间。")
@@ -149,7 +160,7 @@ class Container:
         # A previously verified volume remains usable even if the remote catalog
         # is unavailable. An explicit local override still requires its own digest.
         saved = self.data.get("sdk")
-        custom = (self.folder/"rk3506-sdk.json").exists()
+        custom = not self.data.get("releaseManaged") and (self.folder/"rk3506-sdk.json").exists()
         matches = bool(self.spec and saved == self.spec["sha256"])
         sdk = bool(installed and isinstance(saved, str) and re.fullmatch("[0-9a-f]{64}", saved)
                    and (matches or not custom and not self.data.get("catalog"))
@@ -194,17 +205,18 @@ class Container:
         if not cached.returncode:
             return cached
         report("pull")
-        result = self.execute(["pull", "--platform=linux/amd64", ref], timeout=2400, check=False)
+        from boardduet.dev_pull import pull
+        result = pull(self,ref,report)
         if not result.returncode:
             return
         message = result.stderr.lower()
         if any(marker in message for marker in (b"unauthorized", b"denied", b"401 ", b"403 ", b"forbidden")):
-            raise Fault("IMAGE_ACCESS", "镜像仓库拒绝了下载请求。可以稍后重试，或改为在本机制作镜像。")
+            raise Fault("IMAGE_ACCESS", "镜像仓库拒绝了下载请求。请检查网络或更换已核对的 GitHub 镜像源。")
         if b"manifest unknown" in message or (b"manifest" in message and b"not found" in message):
-            raise Fault("IMAGE_MISSING", "仓库中未找到指定镜像。可以改为在本机制作，或稍后重试。")
+            raise Fault("IMAGE_MISSING", "未找到此版本的开发镜像。请检查镜像源或重新查询已发布版本。")
         if b"no space left" in message or b"not enough space" in message:
             raise Fault("IMAGE_SPACE", "Docker 数据盘空间不足。请腾出空间后重试。")
-        raise Fault("IMAGE_PULL", "下载开发镜像失败。请检查 Docker 的网络或代理设置后重试，也可以改为在本机制作。")
+        raise Fault("IMAGE_PULL", "下载开发镜像失败，请检查 Docker 的网络或代理设置后重试。")
 
     def _image(self, local, report):
         cached = None
@@ -232,6 +244,77 @@ class Container:
         return dict(self.data, tag=self.tag, image=image, source=source,
                     reference=self.reference if source=="pull" else None)
 
+    def maintenance(self, catalog):
+        status = self.status()
+        current = self.data.get("reference") or ""
+        def version(ref):
+            return ref.split("@")[0].rsplit(":",1)[-1]
+        result = dict(installed=status["image"], image=version(current) if current else "本机制作",
+                      sdk=status["sdkVersion"] if status["sdk"] else "", digest=self.data.get("sdk",""),
+                      custom=not self.data.get("releaseManaged") and (self.folder/"rk3506-sdk.json").exists())
+        if not catalog or not status["image"]:
+            return result
+        changed = not self.image_matches(catalog)
+        result.update(changed=changed, latest=version(catalog["image"]))
+        if changed:
+            if result["custom"] or (result["digest"] and not status["sdk"]):
+                result["note"] = "请先核对专用工具链或缺失的 SDK 卷，不自动替换。"
+            else:
+                result.update(imagePlan=dev_sources.identity(["image",self.data,catalog]),
+                              withSdk=bool(status["sdk"] and result["digest"]!=catalog["sdk"]["sha256"]))
+        return result
+
+    def update_image(self, expected, report):
+        from boardduet import dev_volume
+        catalog = dev_sources.load(self.folder)
+        plan = self.maintenance(catalog)
+        require(expected and plan.get("imagePlan")==expected, "SOURCE_CHANGED", "开发环境已变化，请重新检查版本。")
+        require(dev_volume.FIRMWARE_LOCK.acquire(blocking=False), "BUSY", "正在打开固件工作区，请稍后再试。")
+        try:
+            self.select_catalog(catalog)
+            require(self.spec==catalog["sdk"], "SOURCE_CHANGED","发现专用 SDK，未切换开发环境。")
+            return self.prepare("image",update=True,report=report)
+        finally:
+            dev_volume.FIRMWARE_LOCK.release()
+
+    def _stage_image(self, report):
+        from boardduet import dev_volume
+        # Keep a stopped firmware container intact; the next launch will use
+        # a separate Compose project attached to the same verified home.
+        home = dev_volume.idle_home(self)
+        if home:
+            dev_volume.firmware_config(self)
+        updated = self._image(False,report)
+        if self.data.get("sdk"):
+            if self.data["sdk"] != self.spec["sha256"]:
+                updated.update(volume=self._import_sdk(updated["image"],report),sdk=self.spec["sha256"])
+            else:
+                self.execute(["run","--pull=never","--rm",*ISOLATED,"--mount",
+                              "type=volume,src="+self.data["volume"]+",dst=/work/sdk,readonly,volume-nocopy",
+                              updated["image"],"sh","-ec",SDK_CHECK],timeout=60)
+        require(dev_volume.idle_home(self)==home,"SOURCE_CHANGED","固件工作区已变化，请重新检查。")
+        updated["previousEnvironment"] = {k:v for k,v in self.data.items() if not k.startswith("previous")}
+        updated["editorSuffix"] = secrets.token_hex(6)
+        if home:
+            updated["firmwareSuffix"] = updated["editorSuffix"]
+        return updated
+
+    def _import_sdk(self, image, report):
+        archive = obtain(self.folder, self.spec, report)
+        report("import")
+        volume = "bd-rk3506-"+secrets.token_hex(12)
+        self.execute(["volume","create","--label","io.boardduet.sdk="+volume,volume])
+        try:
+            with archive.open("rb") as src:
+                self.execute(["run","--rm","-i",*ISOLATED,"--user=0","--mount",
+                              f"type=volume,src={volume},dst=/work/sdk",image,
+                              "sh","-ec","cd /work/sdk; tar --zstd --no-same-owner -xf -;"+SDK_CHECK],
+                             stdin=src,archive_progress=report,timeout=600)
+        except Exception:
+            self.execute(["volume","rm",volume],check=False)
+            raise
+        return volume
+
     def prepare(self, action, *, local=False, report=lambda *args: None, update=False):
         require(LOCK.acquire(blocking=False), "BUSY", "已有环境准备任务正在运行，请稍后重新检测。")
         try:
@@ -243,22 +326,10 @@ class Container:
                 report("catalog")
                 self.select_catalog(dev_sources.query(self.folder)[0])
             if action == "image":
-                updated = self._image(local, report)
+                updated = self._stage_image(report) if update else self._image(local, report)
             else:
                 require(status["image"] and self.spec, "SDK_MISSING", "需要已验证的开发镜像和 RK3506 SDK 清单。")
-                archive = obtain(self.folder, self.spec, report)
-                report("import")
-                volume = "bd-rk3506-"+secrets.token_hex(12)
-                self.execute(["volume","create",volume])
-                try:
-                    with archive.open("rb") as src:
-                        self.execute(["run","--rm","-i",*ISOLATED,"--user=0","--mount",
-                                      f"type=volume,src={volume},dst=/work/sdk",self.data["image"],
-                                      "sh","-ec","cd /work/sdk; tar --zstd --no-same-owner -xf -;"+SDK_CHECK],
-                                     stdin=src,timeout=600)
-                except Exception:
-                    self.execute(["volume","rm",volume],check=False)
-                    raise
+                volume = self._import_sdk(self.data["image"],report)
                 updated = dict(self.data, sdk=self.spec["sha256"], volume=volume)
                 if update:
                     updated["previousSdk"] = {k:self.data[k] for k in ("volume","sdk","catalog") if k in self.data}

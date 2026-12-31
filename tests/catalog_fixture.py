@@ -24,3 +24,17 @@ def catalog():
 def project():
     data = catalog()
     return {k: data[k] for k in ("repository", "branch", "submodules")}
+
+
+def release_list(full=False,windows=True):
+    from boardduet.dev_releases import options
+    rows=[]
+    for i in (2,1):
+        c=catalog()
+        c["image"]=c["image"].replace("4.5.6","0.9."+str(i)).replace("1"*64,str(i)*64)
+        c["sdk"].update(sha256=str(i+2)*64,url=c["sdk"]["url"].replace("2.3.4","0.9."+str(i)))
+        c["full"]=dict(revision=str(i+4)*40)
+        rows.append(dict(catalog=c,project=str(i+6)*40,version="0.9."+str(i),fullVersion="0.9."+str(i),
+                         date="2026-12-2"+str(i)+"T02:10:36Z"))
+    return dict(options(rows),source="online",stamp="fixture",selected={},
+                kinds=["project","full" if full else "sdk"]+(["image"] if windows else []))

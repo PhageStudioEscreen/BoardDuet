@@ -149,6 +149,11 @@ class DevelopmentTests(SSHFixture):
         tag = params["connection"] = self.link.direct.tag
         row = (await asyncio.to_thread(self.select, **params))["profile"]
         self.assertEqual(row["user"], self.ssh.login)
+        request = dict(op="repository",scope="app",id=row["id"],**params)
+        state = await asyncio.to_thread(self.dev.request,request)
+        self.assertEqual(state["problem"],"NOT_GIT")
+        with self.assertRaises(Fault):
+            await asyncio.to_thread(self.dev.request,dict(request,connection="stale"))
         items = await asyncio.to_thread(simulator.list_apps, self.service,
                                         dict(connection=tag, development=row["id"], board=self.b.cfg["board"]))
         self.assertIn("demo", items["apps"])

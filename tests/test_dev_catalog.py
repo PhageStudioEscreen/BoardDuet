@@ -157,6 +157,88 @@ class Catalog(unittest.TestCase):
             with self.assertRaises(Fault):
                 get().update_sdk(offer["updateId"],lambda *a:None)
 
+    def image_fixture(self, *, sdk_changed=False):
+        old = catalog()
+        current = dict(source="pull",image="sha256:"+"f"*64,reference=old["image"],catalog=old,
+                       sdk=old["sdk"]["sha256"],volume="bd-rk3506-"+"e"*24)
+        self.folder.mkdir()
+        (self.folder/"installed.json").write_text(json.dumps(current))
+        new = dict(old, image=old["image"].replace("4.5.6","4.6.0").replace("1"*64,"2"*64))
+        if sdk_changed:
+            new["sdk"] = dict(old["sdk"],sha256="a"*64,url=old["sdk"]["url"].replace("2.3.4","2.3.5"))
+        self.fetch.return_value=json.dumps(new).encode()
+        dev_sources.query(self.folder,refresh=True)
+        return current,new
+
+    def test_image_update_checks_the_exact_pair_and_reuses_existing_sdk(self):
+        record,new = self.image_fixture()
+        c=dev_container.Container(self.state)
+        offer=c.maintenance(new)
+        self.assertEqual(offer["latest"],"4.6.0")
+        self.assertFalse(offer["withSdk"])
+        self.assertNotIn("imagePlan",c.maintenance(None))
+        self.assertNotIn("imagePlan",c.maintenance(record["catalog"]))
+        with self.assertRaises(Fault):
+            c.update_image("stale",lambda *a:None)
+        image="sha256:"+"b"*64
+        with patch.object(c,"_image",return_value=dict(record,image=image,reference=new["image"])), \
+                patch.object(dev_container,"obtain") as obtain:
+            c.update_image(offer["imagePlan"],lambda *a:None)
+            obtain.assert_not_called()
+        result=json.loads(c.store.read_bytes())
+        self.assertEqual(result["previousEnvironment"],record)
+        self.assertEqual(result["volume"],record["volume"])
+        self.assertEqual(result["image"],image)
+        self.assertTrue(any("dst=/work/sdk,readonly" in " ".join(r.args[0]) for r in self.run.call_args_list))
+        self.assertFalse(any("rm" in r.args[0] for r in self.run.call_args_list))
+
+    def test_image_and_sdk_change_is_not_partially_activated(self):
+        record,new = self.image_fixture(sdk_changed=True)
+        c=dev_container.Container(self.state)
+        offer=c.maintenance(new)
+        self.assertTrue(offer["withSdk"])
+        image="sha256:"+"c"*64
+        before=c.store.read_bytes()
+        replacement=dict(record,image=image,reference=new["image"])
+        with patch.object(c,"_image",return_value=replacement), \
+                patch.object(c,"_import_sdk",side_effect=Fault("SDK_CHECK","failed")) as install:
+            with self.assertRaises(Fault):
+                c.update_image(offer["imagePlan"],lambda *a:None)
+            self.assertEqual(install.call_args.args[0], image)
+        self.assertEqual(c.store.read_bytes(),before)
+        c=dev_container.Container(self.state)
+        volume="bd-rk3506-"+"9"*24
+        with patch.object(c,"_image",return_value=replacement),patch.object(c,"_import_sdk",return_value=volume):
+            c.update_image(offer["imagePlan"],lambda *a:None)
+        result=json.loads(c.store.read_bytes())
+        self.assertEqual(result["previousEnvironment"],record)
+        self.assertEqual((result["volume"],result["sdk"],result["catalog"]),(volume,new["sdk"]["sha256"],new))
+
+    def test_image_change_refuses_private_manifest_and_busy_firmware_home(self):
+        _,new=self.image_fixture()
+        c=dev_container.Container(self.state)
+        current=c.maintenance(new)
+        before=c.store.read_bytes()
+        home=dev_volume.FIRMWARE_PROJECT+"_home"
+        def invoke(args,**kw):
+            value=b""
+            if args[:2]==["volume","ls"]:
+                value=home.encode()
+            if args[:2]==["volume","inspect"] and args[2]==home:
+                value=json.dumps(dict(Name=home,Driver="local",Labels={"com.docker.compose.project":dev_volume.FIRMWARE_PROJECT,
+                    "com.docker.compose.volume":"home"})).encode()
+            if args[0]=="ps":
+                value=b"123456"
+            return subprocess.CompletedProcess(args,0,value)
+        self.run.side_effect=invoke
+        with self.assertRaises(Fault) as busy:
+            c.update_image(current["imagePlan"],lambda *a:None)
+        self.assertEqual(busy.exception.code,"BUSY")
+        (self.folder/"rk3506-sdk.json").write_text("{}")
+        self.assertNotIn("imagePlan",dev_container.Container(self.state).maintenance(new))
+        self.assertEqual(c.store.read_bytes(),before)
+        self.assertFalse(any(r.args[0][0] in ("stop","rm","pull","compose") for r in self.run.call_args_list))
+
     def test_compose_refuses_unsafe_directives_before_docker_up(self):
         for bad in (dict(privileged=True), dict(volumes=["C:/data:/data"]), dict(command=["sh"]),
                     dict(env_file="external"), dict(ports=["22:22"]), dict(cap_add=["ALL"]),

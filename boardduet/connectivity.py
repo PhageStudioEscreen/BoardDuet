@@ -8,8 +8,11 @@ import urllib.parse
 import urllib.request
 from http.client import HTTPException, HTTPSConnection
 
-from boardduet.core import https_context
-from boardduet.github_login import NoRedirect
+if __name__ == "__main__":
+    # A standalone copy runs on the selected Linux host, using its own CA store.
+    https_context = ssl.create_default_context
+else:
+    from boardduet.core import https_context
 
 REGISTRY = ("registry-1.docker.io", "/v2/")
 TARGETS = {"github": ("github.com", "/"), "docker": REGISTRY}
@@ -40,6 +43,7 @@ def _failure(exc):
 
 def probe(host, path="/"):
     """Separate one-shot test for editor downloads (not a latency sample)."""
+    from boardduet.github_login import NoRedirect
     try:
         opener = urllib.request.build_opener(NoRedirect(), urllib.request.HTTPSHandler(context=https_context()))
         request = urllib.request.Request(f"https://{host}{path}", headers={"User-Agent": "BoardDuet"})
@@ -103,14 +107,16 @@ def measure(host, path):
 
 class NetworkLatency:
     """One bounded pair per round. A stuck system resolver cannot spawn more workers."""
-    def __init__(self):
+    def __init__(self, probes=None, timeout=None):
+        self.probes = probes or {name: lambda addr=addr: measure(*addr) for name, addr in TARGETS.items()}
+        self.timeout = timeout or TIMEOUT
         self.lock = threading.Lock()
         self.workers = {}
         self.results = {}
         self.started = None
 
     def _run(self, results, name, deadline):
-        result = measure(*TARGETS[name])
+        result = self.probes[name]()
         with self.lock:
             if time.monotonic() <= deadline:
                 results[name] = result
@@ -119,18 +125,28 @@ class NetworkLatency:
         with self.lock:
             now = time.monotonic()
             if self.started is None or (now - self.started >= 2 and
-                    (now - self.started >= TIMEOUT or not any(w.is_alive() for w in self.workers.values()))):
+                    (now - self.started >= self.timeout or not any(w.is_alive() for w in self.workers.values()))):
                 self.started = now
-                self.results = {name: dict(status="timeout") for name in TARGETS}
-                for name in TARGETS:
+                self.results = {name: dict(status="timeout") for name in self.probes}
+                for name in self.probes:
                     if name not in self.workers or not self.workers[name].is_alive():
-                        worker = threading.Thread(target=self._run, args=(self.results, name, now + TIMEOUT), daemon=True)
+                        worker = threading.Thread(target=self._run, args=(self.results, name, now + self.timeout), daemon=True)
                         self.workers[name] = worker
                         worker.start()
-            deadline = self.started + TIMEOUT
+            deadline = self.started + self.timeout
             workers = list(self.workers.values())
             results = self.results
         for worker in workers:
             worker.join(max(0, deadline - time.monotonic()))
         with self.lock:
             return results.copy()
+
+
+def github_latency():
+    return measure(*TARGETS["github"])
+
+
+if __name__ == "__main__":
+    import json
+    # No URL, credentials or forwarding settings are accepted from the caller.
+    print(json.dumps(NetworkLatency({"github": github_latency}).check()["github"]))

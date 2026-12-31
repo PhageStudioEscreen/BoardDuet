@@ -202,9 +202,10 @@ class SSHFixture(unittest.IsolatedAsyncioTestCase):
             process.stdout.write(str(os.geteuid()).encode()+b"\n")
             process.exit(0)
             return
-        sdk_command = "python3 -I -B -c "+shlex.quote((ROOT/"boardduet/sdk_host.py").read_text("utf8"))
-        if process.command in (dev_command(), sdk_command):
-            worker = "sdk_host.py" if process.command == sdk_command else "dev_host.py"
+        workers = {"python3 -I -B -c "+shlex.quote((ROOT/"boardduet"/worker).read_text("utf8")):worker
+                   for worker in ("sdk_host.py","repo_host.py")}
+        if process.command == dev_command() or process.command in workers:
+            worker = workers.get(process.command,"dev_host.py")
             child = await asyncio.create_subprocess_exec(
                 sys.executable, "-I", "-B", str(ROOT/"boardduet"/worker),
                 cwd=self.home, env=dict(PATH=os.defpath, HOME=str(self.home)), stdin=-1, stdout=-1)

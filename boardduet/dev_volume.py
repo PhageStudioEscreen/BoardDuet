@@ -30,7 +30,7 @@ def mount(container, name, writable=False):
     return ["--mount",f"type=volume,src={name},dst={ROOT_DIR},volume-nocopy"+("" if writable else ",readonly")]
 
 
-def _run(container, name, task):
+def _run(container, name, task, report=None):
     download = task["op"] in ("volume-clone","volume-modules")
     flags = SANDBOX if download else ISOLATED
     args = ["run","--rm","-i",*flags,*mount(container,name,True),
@@ -38,7 +38,9 @@ def _run(container, name, task):
             "-e","GIT_CONFIG_COUNT=1","-e","GIT_CONFIG_KEY_0=core.hooksPath",
             "-e","GIT_CONFIG_VALUE_0=/dev/null",container.data["image"],
             "python3","-I","-B","-c",(ROOT/"boardduet/dev_host.py").read_text("utf8")]
-    proc = container.execute(args,input=json.dumps(task).encode(),timeout=1250 if download else 40)
+    if report:
+        task=dict(task,stream=True)
+    proc = container.execute(args,input=json.dumps(task).encode(),timeout=1250 if download else 40,stream=report)
     result = json.loads(proc.stdout)
     if "checkout" in result:
         result["checkout"]["volume"] = name
@@ -58,7 +60,7 @@ def run(container, data):
             container.execute(["run","--rm",*ISOLATED,*mount(container,name,True),
                                "--user=0","--cap-add=CHOWN",container.data["image"],
                                "chown","10001:10001",ROOT_DIR])
-            result = _run(container,name,dict(op="volume-clone",sources=data["sources"]))
+            result = _run(container,name,dict(op="volume-clone",sources=data["sources"]),data.get("report"))
             if "error" not in result:
                 return result
         except Exception:
@@ -71,7 +73,7 @@ def run(container, data):
     if op == "modules":
         checkout = data["checkout"]
         return _run(container,checkout["volume"],dict(op="volume-modules",sources=data["sources"],
-                                                      inode=checkout["inode"]))
+                                                      inode=checkout["inode"]),data.get("report"))
     if op == "contribution":
         checkout = data["checkout"]
         name = editor_container(container, checkout)
@@ -124,6 +126,31 @@ FIRMWARE_ROOT = "/home/builder/rk3506"
 FIRMWARE_LOCK = threading.Lock()
 
 
+def firmware_mount(container):
+    """Inspect an existing named home without creating a workspace or mounting Windows files."""
+    name = FIRMWARE_PROJECT+"_home"
+    reply = container.execute(["volume","inspect",name,"--format","{{json .}}"],check=False)
+    row = {} if reply.returncode else json.loads(reply.stdout)
+    labels = row.get("Labels") or {}
+    require(row.get("Name")==name and row.get("Driver")=="local" and not row.get("Options")
+            and labels.get("com.docker.compose.project")==FIRMWARE_PROJECT
+            and labels.get("com.docker.compose.volume")=="home",
+            "PROJECT_CHANGED","未找到原来的完整 SDK 数据卷，请核对 Docker 数据盘。")
+    return ["--mount",f"type=volume,src={name},dst=/home/builder,readonly,volume-nocopy"]
+
+
+def idle_home(container):
+    name = FIRMWARE_PROJECT+"_home"
+    names = container.execute(["volume","ls","--quiet","--filter","name=^"+name+"$"]).stdout.decode().splitlines()
+    if name not in names:
+        require(not container.data.get("firmwareSuffix"),"PROJECT_CHANGED","未找到固件工作区，未切换镜像。")
+        return False
+    firmware_mount(container)
+    require(not container.execute(["ps","--quiet","--filter","volume="+name]).stdout.strip(),
+            "BUSY","请保存工作，在 Docker Desktop 停止占用固件家目录的容器后再更新，不要删除数据卷。")
+    return True
+
+
 def firmware_config(container):
     # Parse the pinned upstream Compose file as JSON, not an arbitrary YAML
     # document. Reject hooks, includes, host binds and privilege changes before up.
@@ -152,13 +179,22 @@ def ensure_firmware(container):
     try:
         # An existing installation must be reopenable without a catalog, network
         # or an installed Compose plug-in. Never recreate it on a lookup error.
+        suffix = container.data.get("firmwareSuffix") if isinstance(container.data,dict) else None
+        require(not suffix or re.fullmatch("[0-9a-f]{12}",suffix),"PROJECT_CHANGED","请核对固件工作区标识。")
+        project = FIRMWARE_PROJECT+("-"+suffix if suffix else "")
         cid = container.execute(["ps", "--all", "--no-trunc", "--quiet",
-                                 "--filter", "label=com.docker.compose.project="+FIRMWARE_PROJECT,
+                                 "--filter", "label=com.docker.compose.project="+project,
                                  "--filter", "label=com.docker.compose.service=ubuntu"]).stdout.decode().strip()
         config = None if cid else firmware_config(container)
         image = container.prepare("image")["imageId"]
         if not cid:
-            compose = ["compose", "--project-name", FIRMWARE_PROJECT, "--file", "-"]
+            if suffix:
+                require(idle_home(container),"PROJECT_CHANGED","原固件工作区不可用。")
+                config = json.loads(config)
+                config["name"] = project
+                config["volumes"]["home"] = dict(external=True,name=FIRMWARE_PROJECT+"_home")
+                config = json.dumps(config).encode()
+            compose = ["compose", "--project-name", project, "--file", "-"]
             env = dict(os.environ, BOARDDUET_IMAGE=image, COMPOSE_DISABLE_ENV_FILE="1")
             reply = container.execute([*compose,"up","--detach","--no-recreate","--no-build","--pull","never","ubuntu"],
                                       input=config, env=env, check=False, timeout=2400)
@@ -171,13 +207,15 @@ def ensure_firmware(container):
                 "固件工作区仍在使用其他镜像。请保存工作并停止编译，仅移除原固件容器后重新打开。请保留家目录卷。")
         labels = row["Config"].get("Labels") or {}
         mounts = row["Mounts"]
-        require(labels.get("com.docker.compose.project")==FIRMWARE_PROJECT and
+        require(labels.get("com.docker.compose.project")==project and
                 labels.get("com.docker.compose.service")=="ubuntu" and
                 row["Config"]["User"]=="builder" and not row["HostConfig"]["Privileged"] and
                 len(mounts)==1 and mounts[0]["Type"]=="volume" and mounts[0].get("RW") and
                 mounts[0]["Destination"]=="/home/builder" and mounts[0]["Name"]==FIRMWARE_PROJECT+"_home",
                 "PROJECT_CHANGED","固件工作区与预期不符，请在 Docker Desktop 中核对，不要删除原数据卷。")
         if not row["State"]["Running"]:
+            if suffix:
+                require(idle_home(container),"PROJECT_CHANGED","原固件工作区不可用。")
             container.execute(["start", cid])
         container.execute(["exec",cid,"sh","-ec",'test "$PWD" = "$HOME/rk3506" && test -w .'])
         return cid, row.get("Name", cid).lstrip("/")

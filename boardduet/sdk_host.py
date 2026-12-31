@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 
 STORE = ".boardduet-sdk"
@@ -25,22 +26,51 @@ def need(ok, code="SDK_CHANGED"):
         raise Refusal(code)
 
 
+STREAM = False
+
+
+def transfer(phase,done=0,total=0):
+    if STREAM:
+        print(json.dumps(dict(transfer=[phase,done,total,"",0])),flush=True)
+
+
 def digest(path):
     h = hashlib.sha256()
+    size=path.stat().st_size
+    transfer("verify",0,size)
     with path.open("rb") as stream:
         for part in iter(lambda: stream.read(1024*1024), b""):
             h.update(part)
+            transfer("verify",stream.tell(),size)
     return h.hexdigest()
 
 
-def command(cwd, args, code, timeout=900):
+def command(cwd, args, code, timeout=900, *, download=None, archive=None, size=0):
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_ALLOW_PROTOCOL="https",
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_NO_REPLACE_OBJECTS="1")
     for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"):
         env.pop(name, None)
-    proc = subprocess.run(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout)
-    need(proc.returncode == 0, code)
+    with subprocess.Popen(args,cwd=cwd,env=env,stdin=archive or subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL) as proc:
+        try:
+            if STREAM and (download or archive):
+                deadline=time.monotonic()+timeout
+                while True:
+                    # tar and its parent share a read offset on Linux.
+                    count=archive.tell() if archive else download.stat().st_size if download.exists() else 0
+                    need(count<=size,"SDK_INTEGRITY")
+                    transfer("import" if archive else "download",count,size)
+                    if proc.poll() is not None:
+                        break
+                    need(time.monotonic()<deadline,code)
+                    try:
+                        proc.wait(timeout=.25)
+                    except subprocess.TimeoutExpired:
+                        pass
+            need(proc.wait(timeout=timeout)==0,code)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
 
 
 def key(scope, spec):
@@ -139,6 +169,7 @@ def verify_sdk(slot, spec):
 
 
 def verify_app(sdk):
+    transfer("testSdk")
     out = sdk/"buildroot/output/rk3506"
     gcc = out/"host/bin/arm-buildroot-linux-gnueabihf-gcc"
     need((out/"staging/usr/include").is_dir() and (out/"staging/usr/lib").is_dir()
@@ -156,14 +187,17 @@ def app_sdk(slot, spec):
     need(not part.is_symlink() and (not part.exists() or part.is_file() and part.stat().st_nlink == 1))
     if not part.exists() or part.stat().st_size < spec["size"]:
         command(slot, ["curl","-q","-fsSL","--proto","=https","--proto-redir","=https",
-                       "--connect-timeout","20","--continue-at","-","-o",str(part),spec["url"]], "SDK_FETCH")
+                       "--connect-timeout","20","--continue-at","-","-o",str(part),spec["url"]], "SDK_FETCH",
+                download=part,size=spec["size"])
     if part.stat().st_size != spec["size"] or digest(part) != spec["sha256"]:
         part.unlink()
         raise Refusal("SDK_INTEGRITY")
     with tempfile.TemporaryDirectory(dir=slot) as tmp:
         stage = Path(tmp)/"sdk"
         stage.mkdir()
-        command(stage, ["tar","--zstd","--no-same-owner","-xf",str(part)], "SDK_VERIFY")
+        with part.open("rb",buffering=0) as source:
+            command(stage,["tar","--zstd","--no-same-owner","-xf","-"],"SDK_VERIFY",
+                    archive=source,size=spec["size"])
         verify_app(stage)
         need(not os.path.lexists(sdk))
         stage.rename(sdk)
@@ -208,6 +242,15 @@ def operate(p):
             previous = json.loads(ready.read_bytes())
             need(previous["key"]==name and (slot/"sdk").is_dir()
                  and (slot/"sdk").stat().st_ino==previous["inode"])
+        if op in ("checkRemoval","remove"):
+            # Only managed application toolchains are disposable. Full SDK
+            # trees, checkouts and the live compiler are never deletion targets.
+            need(scope=="app" and ready.is_file() and previous["inode"]==p["installedInode"])
+            need(not current or current["key"]!=name, "SDK_IN_USE")
+            if op=="remove":
+                need(receipt(base,scope)==current)
+                shutil.rmtree(slot)
+            return {}
         if op == "fetch":
             if scope=="full":
                 fetch_sdk(slot,spec)
@@ -261,4 +304,6 @@ def run(p):
 
 
 if __name__ == "__main__":
-    print(json.dumps(run(json.load(sys.stdin))))
+    request=json.load(sys.stdin)
+    STREAM=request.pop("stream",False) is True
+    print(json.dumps(run(request)))

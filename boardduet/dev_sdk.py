@@ -8,10 +8,11 @@ import sys
 import threading
 import time
 
-from boardduet import dev_sources, editor, firmware
+from boardduet import dev_sources, dev_stream, editor, firmware
 from boardduet.core import ROOT, Fault, require
 
 MESSAGES = {
+    "SDK_IN_USE":"该 SDK 仍有工程在使用，请先为关联工程切换工具链。",
     "SDK_PATH":"请选择开发电脑上真实存在的目录。",
     "SDK_CHANGED":"目录或已选版本发生变化，请重新检查。不会覆盖原目录。",
     "SDK_EXTERNAL":"已存在手动管理的 SDK 或同名目录。不会覆盖，请选择其他位置。",
@@ -26,10 +27,14 @@ MESSAGES = {
 }
 
 
-async def ssh_call(conn, command, data, timeout):
+async def ssh_call(conn, command, data, timeout, report=None):
     import asyncssh
     try:
-        return await conn.run(command, input=data, timeout=timeout, stderr=asyncssh.DEVNULL)
+        if report:
+            return await dev_stream.remote(conn,command,data,timeout,report)
+        result=await conn.run(command, input=data, timeout=timeout, stderr=asyncssh.DEVNULL)
+        require(result.exit_status==0,"HOST_FAILED","远程命令失败，请重新检查开发环境。")
+        return result.stdout
     except (asyncssh.Error, TimeoutError, OSError) as exc:
         raise Fault("SDK_IO", "远程任务中断。请重新连接同一账户，检查现场后再继续。") from exc
 
@@ -39,6 +44,7 @@ class Target:
         self.dev, self.mode, self.tag = dev, mode, tag
         self.direct, self.endpoint = dev.endpoint(mode, tag)
         self.container = None
+        self.read_mount = None
         self.name = None
         if not self.direct and sys.platform=="win32":
             from boardduet import dev_volume
@@ -51,20 +57,26 @@ class Target:
         direct, endpoint = self.dev.endpoint(self.mode, self.tag)
         require(self.direct is direct and self.endpoint == endpoint, "SOURCE_CHANGED", "开发电脑已变化，请重新检查。")
 
-    def call(self, worker, request, timeout=60):
+    def call(self, worker, request, timeout=60, report=None):
         self.check()
         source = (ROOT/"boardduet"/worker).read_text("utf8")
         cmd = ["python3", "-I", "-B", "-c", source]
-        data = json.dumps(request)
+        data = json.dumps(dict(request,stream=True) if report else request)
         try:
             if self.direct:
-                reply = self.direct.run(ssh_call, self.direct.conn, shlex.join(cmd), data, timeout, wait=timeout+5)
-                code, output = reply.exit_status, reply.stdout
+                output = self.direct.run(ssh_call, self.direct.conn, shlex.join(cmd), data, timeout, report, wait=timeout+5)
+                code = 0
             elif self.container:
-                reply = self.container.execute(["exec", "-i", self.cid, *cmd], input=data.encode(), timeout=timeout)
+                if self.read_mount:
+                    from boardduet.dev_container import ISOLATED
+                    args = ["run","--pull=never","--rm","-i",*ISOLATED,*self.read_mount,self.container.data["image"],*cmd]
+                else:
+                    args = ["exec", "-i", self.cid, *cmd]
+                reply = self.container.execute(args, input=data.encode(), timeout=timeout,stream=report)
                 code, output = reply.returncode, reply.stdout
             else:
-                reply = subprocess.run(cmd, input=data.encode(), capture_output=True, timeout=timeout)
+                reply = (dev_stream.local(cmd,data.encode(),timeout,report) if report else
+                         subprocess.run(cmd, input=data.encode(), capture_output=True, timeout=timeout))
                 code, output = reply.returncode, reply.stdout
             require(code==0 and len(output)<=65536, "SDK_IO", MESSAGES["SDK_IO"])
             result = json.loads(output)
@@ -77,24 +89,25 @@ class Target:
             raise Fault(code, MESSAGES.get(code, ERRORS.get(code, MESSAGES["SDK_IO"])))
         return result
 
-    def sdk(self, op, payload, timeout=60):
-        return self.call("sdk_host.py", dict(payload,op=op), timeout)
+    def sdk(self, op, payload, timeout=60, report=None):
+        return self.call("sdk_host.py", dict(payload,op=op), timeout,report)
 
-    def project(self, root, catalog, report):
+    def project(self, root, catalog, report, sources=None):
         report("project")
         directory = str(PurePosixPath(root)/"escreen")
-        sources = dev_sources.project(catalog)
+        sources = sources or dev_sources.project(catalog)
         try:
             row = self.call("dev_host.py", dict(op="inspect", folder=directory))
         except Fault as exc:
             if exc.code not in ("NOT_PROJECT", "HOST_FAILED"):
                 raise
-            row = self.call("dev_host.py", dict(op="clone", folder=root, sources=sources), 630)
+            row = self.call("dev_host.py", dict(op="clone", folder=root, sources=sources), 630,report)
         require(row["checkout"]["root"]==directory and row["writable"], "SDK_CHANGED", MESSAGES["SDK_CHANGED"])
         report("modules")
         if not row["modules"]:
-            row = self.call("dev_host.py",dict(op="modules",checkout=row["checkout"],sources=sources),1250)
+            row = self.call("dev_host.py",dict(op="modules",checkout=row["checkout"],sources=sources),1250,report)
         require(row.get("modules"), "MODULE_FAILED", "请检查子模块和开发电脑的 GitHub 连接。")
+        return row["checkout"]
 
 
 class Manager:
@@ -183,6 +196,9 @@ class Manager:
         latest = scope+"-"+(spec["revision"] if full else spec["sha256"])
         same = bool(current and current["key"]==latest)
         row.update(source=source, version=version, size=spec["size"], projects=spec.get("projects"), same=same)
+        # A stale cache can be used for first installation, not to replace an installed SDK.
+        if current and not same and source != "online":
+            return row
         if row["compatible"] and row["writable"] and not row["missing"]:
             token = secrets.token_hex(16)
             payload = dict(scope=scope,parent=parent,inode=row["inode"],current=current,spec=spec)
@@ -210,18 +226,7 @@ class Manager:
             base = target.sdk("init",payload)["root"]
             if full:
                 target.project(base,catalog,report)
-            report("fetchSdk")
-            target.sdk("fetch",payload,1800)
-            if full:
-                report("syncSdk")
-                target.sdk("sync",payload,7350)
-            report("verifySdk")
-            check_selection()
-            if not full:
-                # A lost SSH reply must not leave the old compiler trial marked valid.
-                dev.save(checked_id=None)
-            result = target.sdk("activate",payload,300)
-            target.check()
+            result = self.install_files(target,payload,report,check_selection)
             if full:
                 saved = dict(target.endpoint, id=secrets.token_hex(16), parent=payload["parent"], **result)
                 with dev.lock:
@@ -232,3 +237,21 @@ class Manager:
             return result
         finally:
             dev.build.release()
+
+
+    def install_files(self, target, payload, report, check_selection):
+        full=payload["scope"]=="full"
+        dev=self.dev
+        report("fetchSdk")
+        target.sdk("fetch",payload,1800,report if not full else None)
+        if full:
+            report("syncSdk")
+            target.sdk("sync",payload,7350)
+        report("verifySdk")
+        check_selection()
+        if not full:
+            # A lost SSH reply must not leave the old compiler trial marked valid.
+            dev.save(checked_id=None)
+        result = target.sdk("activate",payload,300)
+        target.check()
+        return result

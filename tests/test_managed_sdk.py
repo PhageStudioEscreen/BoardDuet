@@ -165,8 +165,20 @@ class Slots(unittest.TestCase):
             self.assertEqual(self.step("activate")["current"]["version"],version)
             if version=="1.0.0":
                 first=(self.parent/"sdk").resolve()
+                initial=spec
         self.assertTrue(first.is_dir())
         self.assertNotEqual((self.parent/"sdk").resolve(),first)
+        self.assertEqual((self.parent/"escreen/apps/user").read_text(),"user contents")
+        live=self.step("probe")["current"]
+        self.params.update(current=live,installedInode=live["inode"])
+        self.assertEqual(self.step("remove"),dict(error="SDK_IN_USE"))
+        self.params.update(spec=initial)
+        self.assertEqual(self.step("remove"),dict(error="SDK_CHANGED"))
+        self.params.update(installedInode=first.stat().st_ino)
+        self.assertEqual(self.step("checkRemoval"),{})
+        self.assertEqual(self.step("remove"),{})
+        self.assertFalse(first.exists())
+        self.assertEqual(self.step("probe")["current"],live)
         self.assertEqual((self.parent/"escreen/apps/user").read_text(),"user contents")
 
     def test_apply_and_offline_reopen_through_real_host_process(self):

@@ -22,11 +22,16 @@ class AssetRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def digest(path):
+def digest(path,report=None):
     sha = hashlib.sha256()
+    total=path.stat().st_size
+    if report:
+        report("verify",0,total)
     with path.open("rb") as stream:
         for chunk in iter(lambda: stream.read(1024*1024), b""):
             sha.update(chunk)
+            if report:
+                report("verify",stream.tell(),total)
     return sha.hexdigest()
 
 
@@ -38,18 +43,17 @@ def obtain(folder, spec, report=lambda *args: None):
     part = folder/(sha+".part")
     for file in (path, bundled):
         if file.is_file() and not file.is_symlink() and file.stat().st_size == size:
-            report("verify", size, size)
-            if digest(file) == sha:
+            if digest(file, report) == sha:
                 return file
     if (bundled.exists() or path.exists()) and not spec.get("url"):
-        raise Fault("SDK_HASH", "离线包与 SDK 清单不匹配，请核对来源后重试。")
+        raise Fault("SDK_HASH", "SDK 文件与校验清单不符，请核对来源后重试。")
     url = spec.get("url")
-    require(https_url(url), "SDK_MISSING", "没有可用的 SDK 离线包或 HTTPS 下载地址。")
+    require(https_url(url), "SDK_MISSING", "没有可用的 SDK，请重新查询 GitHub 发布版本。")
     require(not part.is_symlink() and (not part.exists() or part.is_file() and part.stat().st_nlink == 1),
             "SDK_CACHE", "下载缓存异常，请检查 SDK 目录。")
     offset = part.stat().st_size if part.exists() else 0
     if offset >= size:
-        if offset == size and digest(part) == sha:
+        if offset == size and digest(part, report) == sha:
             os.replace(part, path)
             return path
         part.unlink()
@@ -79,7 +83,7 @@ def obtain(folder, spec, report=lambda *args: None):
     except urllib.error.HTTPError as exc:
         exc.close()
         if exc.code in (404, 410):
-            raise Fault("SDK_NOT_FOUND", "下载源还没有这个版本的 SDK。可稍后重试或使用校验匹配的离线包。") from None
+            raise Fault("SDK_NOT_FOUND", "下载源没有这个版本的 SDK，请更换镜像源或重新查询。") from None
         if exc.code == 429 or (exc.code == 403 and (exc.headers or {}).get("X-RateLimit-Remaining") == "0"):
             raise Fault("SDK_LIMIT", "下载请求过于频繁，请稍后重试。已下载的部分会保留。") from None
         if exc.code in (401, 403):
@@ -91,8 +95,7 @@ def obtain(folder, spec, report=lambda *args: None):
     except (OSError, HTTPException) as exc:
         raise Fault("SDK_INTERRUPTED", "SDK 下载中断。请检查网络与空间，重试时会尝试续传。") from exc
     require(part.stat().st_size == size, "SDK_INTERRUPTED", "SDK 下载不完整。已保留下载进度，请重试。")
-    report("verify", size, size)
-    if digest(part) != sha:
+    if digest(part, report) != sha:
         part.unlink()
         raise Fault("SDK_HASH", "SDK 内容校验失败，未启用。请核对来源后重新下载。")
     os.replace(part, path)
