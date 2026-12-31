@@ -1,0 +1,237 @@
+"""Opt-in offline integration with sibling SDK/EScreen worktrees. Never open USB."""
+
+import base64
+import contextlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+from types import SimpleNamespace
+
+from boardduet import simple_device as device, simple_system as system, simple_loader as loader
+from boardduet.core import Fault
+
+ROOT = Path(__file__).resolve().parents[2]
+TOOLS = ROOT / "escreen/tools"
+DIST = ROOT / "sdk-distribution"
+FW = DIST / "scripts/firmware"
+PGS = ROOT / "sdk/buildroot/board/rockchip/rk3506/pgs-overlay/usr/libexec/pgs"
+
+
+def module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    result = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(result)
+    return result
+
+
+@unittest.skipUnless(all(p.is_dir() for p in (FW, TOOLS, PGS)), "requires SDK and EScreen sources")
+class Integration(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(
+            patch.object(
+                sys, "path", [str(FW), str(TOOLS), str(PGS / "ota"), str(PGS / "history"), *sys.path]
+            )
+        )
+        self.addCleanup(os.umask, os.umask(0o077))
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def test_signed_media_and_bootstrap_record(self):
+        # The build fixture uses its own disposable signing identity and ext4 images.
+        import types
+
+        package = types.ModuleType("test_distribution")
+        package.__path__ = [str(FW)]
+        with patch.dict(sys.modules, {"test_distribution": package}):
+            t = module("test_distribution.test_pack", FW / "test_pack.py").Firmware("test_ota_promotion")
+            t.setUp()
+            self.addCleanup(t.doCleanups)
+            t.test_ota_promotion()
+            kit = t.sdk.parent / "media"
+            doc = kit / "escreen-191-emmc-usb.zip"
+            d = {"device": "0" * 64, "layout": "legacy", "version": "0.9.2"}
+            with patch.object(system, "TRUST", t.etc / "escreen-ota.pub"):
+                view = system.inspect_file(doc, d)
+                system.extract(doc, self.root, d, view)
+                self.assertEqual(view["version"], "0.9.3")
+                with self.assertRaises(Fault):
+                    system.inspect_file(doc, dict(d, version="0.9.4"))
+                import transaction as tx
+                import manifest
+
+                script = module("test_recovery_usb", FW / "recovery/install.py")
+                with tempfile.TemporaryFile() as f:
+                    f.write(loader.pending_message(d, json.loads((kit / "boardduet.json").read_bytes())))
+                    f.flush()
+                    fd = f.fileno()
+                    job = tx.read_journal(fd)
+                    self.assertEqual(tx.chunk(fd, 32, tx.BCB), tx.RECOVER)
+                    self.assertTrue(all(tx.chunk(fd, 512, n) == bytes(512) for n in tx.SEALS))
+
+                    @contextlib.contextmanager
+                    def part(k):
+                        with (self.root / (k + ".img")).open("rb") as stream:
+                            yield stream.fileno()
+
+                    real = Path.read_text
+
+                    def read(path, *a, **kw):
+                        return "stable" if str(path) == "/etc/channel" else real(path, *a, **kw)
+
+                    with (
+                        patch.object(script, "ROOT", t.root),
+                        patch.object(script, "mounted", return_value=contextlib.nullcontext()),
+                        patch.object(tx, "identity", return_value=d["device"]),
+                        patch.object(tx, "partition", part),
+                        patch.object(manifest, "KEY", system.TRUST),
+                        patch.object(Path, "read_text", read),
+                    ):
+                        old = (self.root / "rootfs.img").read_bytes()
+                        (self.root / "rootfs.img").write_bytes(b"x" + old[1:])
+                        with self.assertRaises(tx_error()):
+                            script.bootstrap(fd, job)
+                        self.assertEqual(tx.chunk(fd, 32, tx.BCB), tx.RECOVER)
+                        (self.root / "rootfs.img").write_bytes(old)
+                        script.bootstrap(fd, job)
+                        self.assertEqual(tx.read_journal(fd)["phase"], "provisioned")
+                        self.assertEqual(tx.chunk(fd, 32, tx.BCB), bytes(32))
+                from boardduet.simple_offline import header
+                import updater, handoff
+
+                with zipfile.ZipFile(kit / "escreen-191-emmc-offline.zip") as z:
+                    params = header(z)
+                    folder = self.root / "ota"
+                    folder.mkdir()
+                    client = updater.Updater(folder, self.root / "status", "0.9.2", system.TRUST)
+                    with (
+                        patch.object(updater, "device", return_value=client),
+                        patch.object(handoff, "recovery_config", return_value={"channel": "stable"}),
+                    ):
+                        self.assertEqual(device.local_update("local.review", params)["version"], "0.9.3")
+                        with self.assertRaises(device.Refused):
+                            device.local_update(
+                                "local.review",
+                                dict(params, **{"offline.sig": base64.b64encode(bytes(64)).decode()}),
+                            )
+                        params["nonce"] = "1" * 32
+                        device.local_update("local.begin", params)
+                        for k in ["boot", "rootfs"]:
+                            (folder / ("incoming-" + params["nonce"]) / (k + ".gz")).write_bytes(
+                                z.read("escreen-191-emmc-" + k + ".img.gz")
+                            )
+                        with patch.object(
+                            handoff, "confirm", return_value={"phase": "rebooting"}
+                        ) as confirm:
+                            device.local_update("local.install", params)
+                            confirm.assert_called_once()
+                            self.assertEqual(client.status()["phase"], "verified")
+
+    def test_signed_custom_install_and_stale_plan(self):
+        import pgs_pkg.client as package_client
+        from pgs_pkg import formats, install_plan
+
+        app = module("test_real_packages", TOOLS / "tests/test_deployment.py")
+        t = app.Deployment()
+        t.setUp()
+        self.addCleanup(t.doCleanups)
+        pick = t.package("1.2.0")
+        actual = pick.split(":")[1]
+        info = formats.load(t.work / "clock/info.json")
+        pkg = t.inbox / (actual + ".pgsapp")
+        from pgs_pkg import local
+
+        record = local.read_package(pkg)[0]
+        asset = dict(
+            file="clock.pgsapp",
+            url="clock.pgsapp",
+            sha256=actual,
+            bytes=pkg.stat().st_size,
+            unpacked_bytes=record["unpacked_bytes"],
+        )
+        index = dict(
+            format=formats.FORMAT,
+            target=formats.TARGET,
+            source="lab",
+            revision=1,
+            apps=[dict(manifest=info, asset=asset)],
+            libraries=[t.lib],
+        )
+        formats.sign(index, t.key)
+        cfg = formats.load(t.config)
+        cfg["sources"][0]["url"] = "https://github.com/example/lab/releases/latest/download/index.json"
+        t.config.write_text(json.dumps(cfg))
+
+        def fetch(location, asset=None, output=None):
+            if not asset:
+                return formats.canonical(index)
+            output.write((pkg if asset["file"] == "clock.pgsapp" else t.runtime).read_bytes())
+
+        original = package_client.Client
+        with (
+            patch.object(package_client, "Client", lambda root: original(t.root)),
+            patch.object(package_client, "fetch", fetch),
+        ):
+            r = device.catalog("lab")
+            self.assertEqual(r["items"][0]["app"], "clock")
+            args = SimpleNamespace(
+                command="install",
+                root=t.root,
+                id="clock",
+                source="lab",
+                version="1.2.0",
+                expect=actual,
+                plan=True,
+                allow_unofficial=True,
+                allow_downgrade=False,
+                offline=False,
+            )
+            plan = install_plan.execute(args)
+            args.plan = False
+            args.expect_state = plan["state_token"]
+            self.assertEqual(install_plan.execute(args)["verified"], "installed")
+            with self.assertRaisesRegex(install_plan.Refused, "PLAN_CHANGED"):
+                install_plan.execute(args)
+
+    def test_authenticated_configuration_roundtrip(self):
+        import service
+        import storage
+
+        root = self.root
+        for k in ("apps", "cache", "backups", "system"):
+            (root / "userdata/pgs" / k).mkdir(parents=True)
+        (root / "userdata/pgs/system/settings.json").write_text('{"schema_version":1}')
+        cid = "c" * 32
+        disk = root / "disk"
+        (disk / "device").mkdir(parents=True)
+        (disk / "device/cid").write_text(cid)
+        obj = service.Service(root, cid)
+        ident = obj.create(["system"], "机内副本")["id"]
+        with (
+            patch.object(device, "BASE", root / "userdata/pgs"),
+            patch.object(device, "DISK", disk),
+            patch.object(service, "Service", return_value=obj),
+            patch.object(subprocess, "run", return_value=SimpleNamespace(returncode=0)),
+        ):
+            payload = device.archive("export", dict(id=ident))
+            obj.store.remove(ident)
+            self.assertEqual(device.archive("preview", payload)["count"], 1)
+            self.assertFalse(obj.store.ids())
+            self.assertEqual(device.archive("import", payload)["verified"], "imported")
+            self.assertEqual(obj.store.verify(ident)["name"], "机内副本")
+            payload["data"][-1] = "YQ=="
+            with self.assertRaises(storage.Problem):
+                device.archive("preview", payload)
+
+
+def tx_error():
+    from storage import Problem
+
+    return Problem

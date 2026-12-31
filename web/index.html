@@ -4,13 +4,13 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>BoardDuet · 未连接设备</title>
 <link rel="icon" href="/boardduet.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/app.css"><link rel="stylesheet" href="/home.css"><link rel="stylesheet" href="/development.css"><link rel="stylesheet" href="/maintenance.css">
+<link rel="stylesheet" href="/app.css"><link rel="stylesheet" href="/home.css"><link rel="stylesheet" href="/development.css"><link rel="stylesheet" href="/maintenance.css"><link rel="stylesheet" href="/backups.css">
 <script src="/app.js" defer></script><script src="/folders.js" defer></script>
 <script src="/app-actions.js" defer></script><script src="/official-apps.js" defer></script><script src="/device-apps.js" defer></script><script src="/app-compare.js" defer></script>
 <script src="/app-workspace.js" defer></script><script src="/diagnostics.js" defer></script><script src="/guide.js" defer></script>
 <script src="/device-setup.js" defer></script>
 <script src="/identity.js" defer></script>
-<script src="/collaboration.js" defer></script><script src="/workstation.js" defer></script><script src="/firmware.js" defer></script>
+<script src="/collaboration.js" defer></script><script src="/workstation.js" defer></script><script src="/backups.js" defer></script><script src="/firmware.js" defer></script>
 <script src="/home.js" defer></script><script src="/mirror.js" defer></script>
 <script src="/preview-audio.js" defer></script><script src="/simulator.js" defer></script><script src="/contribute.js" defer></script><script src="/publisher.js" defer></script><script src="/dev-checks.js" defer></script><script src="/windows-host.js" defer></script><script src="/dev-trial.js" defer></script><script src="/dev-preparation.js" defer></script><script src="/sdk-manager.js" defer></script><script src="/release-picker.js" defer></script><script src="/development.js" defer></script><script src="/repo-assist.js" defer></script><script src="/maintenance.js" defer></script><script src="/session.js" defer></script>
 </head>
@@ -33,6 +33,7 @@
   <button id="settings" class="ghost" data-i="settings" aria-label="设备设置" title="设备设置"><span>设备设置</span></button>
   <span class="divider"></span>
   <button id="tutorial" class="ghost" data-i="book" aria-label="连接键盘" title="连接键盘"><span>连接键盘</span></button>
+  <a id="basicSwitch" href="/simple.html" hidden>简易模式</a>
   <button id="logout" class="icon" data-i="logout" aria-label="退出登录" title="退出登录" hidden></button>
 </div></header>
 <section class="wrap" id="unavailable" hidden>
@@ -359,6 +360,20 @@
           <div id="fileRows" class="stack"></div>
           <button id="addImage">＋ 添加分区</button>
         </div>
+        <button id="backupFlash" hidden aria-haspopup="dialog">备份与恢复</button>
+        <details id="upgradeSettings" hidden>
+          <summary>升级前备份 / 升级后恢复配置</summary>
+          <div class="stack">
+            <p>配置只保存在键盘上。请使用同一台电脑恢复，期间不要重置工作台。出厂烧录或擦除会丢失机内备份。</p>
+            <div class="row">
+              <select id="upgradeOp" aria-label="配置操作"><option value="backup">升级前备份</option><option value="restore">升级后恢复</option></select>
+              <select id="upgradeKind" aria-label="配置内容"><option value="wlan">Wi-Fi</option><option value="sources">软件源与开发者信任</option></select>
+            </div>
+            <label class="check"><input type="checkbox" id="upgradeAck" autocomplete="off"><span id="upgradeNotice"></span></label>
+            <button id="upgradeApply" disabled>备份到键盘</button>
+            <p id="upgradeResult" role="status"></p>
+          </div>
+        </details>
         <div class="options"><label><input type="checkbox" id="reboot" checked>完成后重启</label><label><input type="checkbox" id="abort" checked>失败即停止</label></div>
         <p id="progress" hidden role="status"></p>
         <div id="planProblem" role="alert" hidden></div>
@@ -692,6 +707,17 @@
   <div class="actions"><button id="viaMenuFocus">看通用配置</button><button id="viaHubFocus">看开关</button>
     <a href="https://via.phagestudio.cn/" rel="noopener noreferrer" target="_blank">打开 VIA ↗</a></div>
 </dialog>
+<dialog id="backupCenter" aria-labelledby="backupTitle">
+  <div class="title"><h2 id="backupTitle">备份与恢复</h2><span class="spacer"></span>
+    <button class="link" id="backupRefresh">刷新</button><button class="icon" data-i="x" data-close aria-label="关闭备份与恢复"></button>
+  </div>
+  <div class="body">
+    <p id="backupMessage" role="status"></p>
+    <div id="backupContent" class="stack"></div>
+    <p class="muted">备份留在这把键盘上，不上传到电脑。擦除或出厂烧录会清空机内备份。</p>
+  </div>
+  <div id="backupButtons" class="actions"></div>
+</dialog>
 <dialog id="setup">
 <form id="configForm">
   <div class="title">
@@ -707,6 +733,7 @@
     </div>
     <div class="boardProfile"><strong id="modelName">未连接设备</strong><span id="modelDetails" hidden></span>
       <p>正常使用时通过 ADB 连接，升级固件时选择对应的下载设备。</p>
+      <button type="button" id="backupSettings" class="link" hidden aria-haspopup="dialog">备份与恢复</button>
     </div>
     <div class="row"><p>核对设备编号后保存绑定。</p><span class="muted" id="scanTime"></span><button id="rescan" type="button" data-i="refresh">重新检测</button></div>
     <div id="setupHint" hidden><p id="setupHintText"></p><button type="button" class="link" id="setupVia">查看 VIA 设置图</button></div>
@@ -1071,8 +1098,27 @@
     </details>
   </div>
 </dialog>
+<dialog id="modeEntry" aria-labelledby="modeTitle">
+  <div class="modeHeader"><img src="/boardduet.svg" width="39" height="39" alt=""><strong>BoardDuet</strong></div>
+  <h2 id="modeTitle">你想怎么使用键盘？</h2>
+  <div class="modeCards">
+    <a id="simpleEntry" href="/simple.html">
+      <span class="modeIcon"><svg viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15h8"/></svg></span>
+      <strong>简易模式 <small>免登录</small></strong>
+      <span>更新键盘系统，备份和恢复配置，安装或管理应用。</span>
+      <b>管理我的键盘 <i>→</i></b>
+    </a>
+    <button id="advancedEntry" type="button">
+      <span class="modeIcon"><svg viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg></span>
+      <strong>高级模式</strong>
+      <span>使用 GitHub 登录，配置开发环境，开发和调试应用。</span>
+      <b>进入开发工作台 <i>→</i></b>
+    </button>
+  </div>
+</dialog>
 <dialog id="login" aria-labelledby="loginTitle">
   <form id="loginForm" class="body" novalidate>
+    <button id="backToModes" class="link" type="button" hidden>← 重新选择模式</button>
     <div id="loginIntro" class="stack">
       <h2><img src="/boardduet.svg" width="32" height="32" alt=""><span id="loginTitle">BoardDuet · 远端工作台</span></h2>
       <p id="loginHint">从接板电脑的“远程连接”获取本次访问码。</p>

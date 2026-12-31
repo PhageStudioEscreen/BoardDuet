@@ -32,7 +32,50 @@ const firmwarePanel=(()=>{
     }catch{unconfirmed=[];}
     if(unconfirmed.length){renderUnconfirmed();if(!homeView.active)showJobs();}
   }
+  let settingsKey="";
+  function renderSettings(){
+    window.backupCenterUI?.refresh();
+    const panel=$("upgradeSettings");
+    panel.hidden=guest||!!station||!state.firmware_settings;
+    const op=$("upgradeOp").value,kind=$("upgradeKind").value;
+    const online=!!cfg.adb&&!devices.adb_error&&devices.adb?.filter(d=>d.id===cfg.adb).length===1&&
+      devices.adb.some(d=>d.id===cfg.adb&&d.state==="device");
+    const key=JSON.stringify([cfg.board,cfg.adb,online,panel.hidden,op,kind]);
+    if(key!==settingsKey){
+      settingsKey=key;
+      $("upgradeAck").checked=false;
+      $("upgradeNotice").textContent=op==="backup"?
+        "我已退出键盘上的相关设置，同意替换这项配置的上次备份。":
+        kind==="sources"?"我确认继续信任备份中的软件源与开发者公钥，并恢复原授权范围。":
+          "我同意恢复已保存的 Wi-Fi 网络和密码，不覆盖新配置。";
+      $("upgradeApply").textContent=op==="backup"?"备份到键盘":"恢复到键盘";
+      $("upgradeResult").className="";
+      $("upgradeResult").textContent=online?"":"请先连接并绑定键盘，等待 ADB 在线。";
+    }
+    const busy=working||!!state.active||!!state.loader?.busy;
+    for(const id of ["upgradeOp","upgradeKind","upgradeAck"])$(id).disabled=busy||!online;
+    $("upgradeApply").disabled=busy||panel.hidden||!online||!$("upgradeAck").checked;
+  }
+  for(const id of ["upgradeOp","upgradeKind","upgradeAck"])$(id).onchange=renderSettings;
+  action("upgradeApply",async()=>{
+    renderSettings();
+    if($("upgradeApply").disabled)return;
+    const op=$("upgradeOp").value,kind=$("upgradeKind").value,key=settingsKey;
+    const result=$("upgradeResult");
+    working=true;$("upgradeAck").checked=false;render();
+    result.className="";result.textContent="正在核对键盘和配置…";
+    try{
+      const reply=await api("ui.firmware.settings",{op,kind,adb:cfg.adb,confirm:op+":"+kind});
+      if(key!==settingsKey)return;
+      const messages={saved:"已核对机内备份。只升级系统，不要勾选用户数据或分区表。",
+        restored:"已恢复并核对，请在完成所有恢复后重启键盘。",same:"当前配置与备份相同，无需恢复。"};
+      result.textContent=messages[reply.status]||"无法核实结果，请先检查键盘。";
+    }catch(e){
+      if(key===settingsKey){result.className="error";result.textContent=e.message;}
+    }finally{working=false;}
+  });
   function render(){
+    renderSettings();
     if(!guest)renderSftpDialog();
     if($("inputMode").value==="files")fileHint();
     if(useSftp())renderFirmwarePeer();
@@ -285,6 +328,11 @@ const firmwarePanel=(()=>{
       el("p",(special?"由厂商工具决定是否重启":plan.reboot?"完成后重启设备":"不主动重启设备")+" · "+(plan.abort?"失败即停止":"失败继续")),
       el("p","不会自动备份或回滚。恢复可能需要重新烧录，请先备份重要数据。"),
       el("p","请在 "+new Date(plan.expires*1000).toLocaleString()+" 前确认，逾期需重新预览。"));
+    if(plan.parts.some(k=>["erase","userdata","update","parameter"].includes(k))){
+      system.append(el("strong","这项操作可能清空用户数据，键盘上的配置备份也可能丢失。请先另行备份。","error"));
+    }else if(plan.parts.includes("rootfs")){
+      system.append(el("strong","本次未选择用户分区。系统分区中的 Wi-Fi、软件源、开发者信任、后装应用和回滚副本仍会被替换。","error"));
+    }
     area.append(system);
     if(plan.sftp)area.append(el("p","一次性快照"+(plan.sftp.host?" · "+plan.sftp.host+":"+plan.sftp.folder:"")+
       (plan.requested_id?" · 审批结束或执行后删除。":" · 未提交直接返回将删除。")));

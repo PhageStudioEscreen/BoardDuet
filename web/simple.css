@@ -1,0 +1,64 @@
+.basic{background:#f3f7f7;min-height:100vh;color:#192f38}
+.basicWrap{width:min(982px,93vw);margin:auto}
+.basic .bar{height:68px;display:flex}
+.basic .brand{font-weight:680;font-size:19px;letter-spacing:-.45px}
+.basic .bar a{color:#41635f;text-decoration:none;font-size:14px}
+.basic .bar a:hover{color:var(--green);text-decoration:underline}
+.chip{background:#def4ea;color:#087461;font-size:12px;font-weight:600;padding:3px 10px;border-radius:20px}
+.basic main{padding:clamp(16px,4vh,38px) 0 40px;display:block;height:auto}
+.deviceBox{display:flex;align-items:center;gap:28px;border:1px solid #c9e5df;background:linear-gradient(110deg,#e3f5f1,#f9fdfc);padding:26px 32px;border-radius:16px}
+.keyboardArt{width:176px;flex-shrink:0;filter:drop-shadow(0 6px 5px #13645612)}
+.deviceText{flex:1}
+.deviceText h1{font-size:23px;font-weight:680;letter-spacing:-.4px;margin:4px 0;line-height:1.5}
+.basic p{color:#607680;line-height:1.7;margin:3px 0;font-size:14px;overflow-wrap:anywhere}
+.stateLine{color:#526a74;font-size:13px;font-weight:600;display:flex;align-items:center;gap:8px}
+.stateLine:before{content:"";width:8px;height:8px;border-radius:50%;background:#80959d}
+.stateLine.up{color:#077762}
+.stateLine.up:before{background:#12a27e;box-shadow:0 0 0 4px #c1efe1}
+.basic button,.basic select{height:38px;font-size:14px;border-radius:9px;padding:0 15px}
+.basic button.primary{background:#087e71;color:white}
+.basic button.primary:disabled{background:#b7ceca;border-color:transparent;opacity:1}
+#sections{display:flex;gap:28px;align-items:stretch;padding:0 5px;margin:18px 0}
+#sections button{padding:0 4px;background:none;border:none;height:43px;border-radius:0;color:#657780;font-size:15px}
+#sections [aria-current]{box-shadow:inset 0 -3px var(--green);color:var(--green);font-weight:680}
+.sheet{background:white;border:1px solid #dce7e6;border-radius:16px;padding:26px 30px;box-shadow:0 4px 15px #23444004}
+.sheet h2,.basic dialog h2{font-size:18px;line-height:1.45;margin:0}
+.sheet .sub{margin:7px 0 18px}
+.sheet .block{background:#f5f9f9;padding:22px;border-radius:11px}
+.sheet strong{font-size:15px;overflow-wrap:anywhere}
+.controls,.sectionTitle,.item{display:flex;align-items:center;gap:10px}
+.controls,.sectionTitle{flex-wrap:wrap}
+.block .controls{margin-top:20px}
+.sheet .item{justify-content:space-between;border-top:1px solid var(--edge);padding:19px 0;gap:16px}
+.item>div:first-child{max-width:60%;min-width:0}
+.item:last-child{padding-bottom:0}
+.item .controls{flex-shrink:0}
+.item p{font-size:13px}
+.tip{margin-top:20px;color:#607680;font-size:13px}
+.filters{margin-top:18px}
+.filters select{min-width:200px;max-width:100%}
+#feedback{padding:12px 16px;border:1px solid #c8e7de;border-radius:10px;background:#e8f8f3;color:#086f61;margin:0 0 16px;overflow-wrap:anywhere}
+#feedback.bad{color:#9e4628;border-color:#efd5c8;background:#fff5ee}
+#feedback.busy:before{display:inline-block;content:"";width:12px;height:12px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;vertical-align:-2px;margin-right:10px;animation:turn 1s linear infinite}
+#meter{width:100%;height:10px;accent-color:var(--green);margin-top:12px}
+#review,#subscribe{width:min(470px,95vw)}
+.basic dialog .body{display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
+.basic dialog code{overflow-wrap:anywhere;user-select:all;font:13px/1.7 var(--mono)}
+.basic dialog input:not([type=checkbox]){width:100%;margin-top:6px}
+.basic .danger{color:#ae463b}
+#review .danger{color:white;background:#b24134;border-color:#b24134}
+#records{padding:12px 16px;background:#f5f9f9;border-radius:9px}
+#records .item{padding:9px 0}
+#records .item:first-child{border:none}
+@media(max-width:700px){
+ .deviceBox,.sheet{padding:18px;gap:12px}.keyboardArt{display:none}
+ .item{flex-direction:column;align-items:flex-start}.item>div:first-child{max-width:100%}
+ .sheet .item .controls{flex-shrink:1}
+ #sections{justify-content:space-between;gap:2px}
+ #sections button{font-size:14px}.basic .brand{font-size:16px}.basic .bar{gap:7px}
+ .basic button{font-size:13px;padding:0 10px}.deviceText h1{font-size:19px}
+}
+.basic #backupSettings{margin:0;padding:0 15px}
+
+#deviceNotice:not([hidden]){display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-top:12px;background:#fff8ed;border:1px solid #ebdabb;border-radius:12px;padding:13px 18px}
+#deviceNotice>div{flex:1 1 390px}#noticeTitle{color:#895316}#deviceNotice p{font-size:13px;margin-bottom:0}
