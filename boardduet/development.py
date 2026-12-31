@@ -17,6 +17,7 @@ from boardduet.program_memory import identity, valid_checkout
 from boardduet.web_auth import read_private
 
 ERRORS = {
+    "COMPILER_KEY": "未能核对 Linux 开发签名，请确认已创建签名、密钥仅本人可读且已安装 OpenSSL。",
     "NOT_PROJECT": "这里不是 EScreen 工程。请选择包含 apps 和 tools/escreen 的目录。",
     "PROJECT_CHANGED": "原工程目录已替换，请重新选择并确认。",
     "EXISTS": "目标 escreen 目录已存在。请选择已有工程或更换父目录，不会覆盖文件。",

@@ -203,7 +203,7 @@ class SSHFixture(unittest.IsolatedAsyncioTestCase):
             process.exit(0)
             return
         workers = {"python3 -I -B -c "+shlex.quote((ROOT/"boardduet"/worker).read_text("utf8")):worker
-                   for worker in ("sdk_host.py","repo_host.py")}
+                   for worker in ("sdk_host.py","repo_host.py","registration.py")}
         if process.command == dev_command() or process.command in workers:
             worker = workers.get(process.command,"dev_host.py")
             child = await asyncio.create_subprocess_exec(

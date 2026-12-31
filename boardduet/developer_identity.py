@@ -16,7 +16,7 @@ from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from boardduet import signing
+from boardduet import registration, signing
 from boardduet.core import Fault, atomic_json, require
 from boardduet.program_memory import identity
 from boardduet.web_auth import read_private
@@ -242,6 +242,25 @@ class DeveloperIdentity:
 
     def _request(self,p,token,session):
         op = p["op"]
+        if op in ("compilerInfo","compilerApply"):
+            auth = self.server.auth
+            user = auth.account
+            require(user and auth.valid(token) and not self.server.reset_requested and isinstance(session,str)
+                    and set(p)<={"op","board","id","connection","fingerprint","confirm"},
+                    "DENIED","请在本机重新登录并连接原开发机。")
+            # Never hold the local key lock across SSH. The association, if
+            # present, must belong to this account; do not grant device trust.
+            data = registration.remote(self.server.development,p,user,OFFICIAL)
+            with self.lock:
+                require(auth.valid(token) and auth.account==user and not self.server.reset_requested,
+                        "UNAUTHORIZED","请重新登录。")
+                digest = data["fingerprint"]
+                folder = self.server.backend.state/"development-identity"
+                require(not folder.is_symlink(),"BAD_KEY","签名目录不能是软链接。")
+                saved = read_private(folder/("compiler-"+digest+".json"),2048)
+                require(not saved or json.loads(saved)==dict(id=user["id"],fingerprint=digest),
+                        "IDENTITY_OWNER","此编译签名已关联其他账号。")
+                return data
         require(set(p)<={"op","board","adb","fingerprint","confirm","review"} and isinstance(session,str),
                 "BAD_INPUT","请在本机开发者身份页面操作。")
         user = self.account()
@@ -261,6 +280,11 @@ class DeveloperIdentity:
             key,status = self._read()
             if op=="status":
                 return status
+            if op=="application":
+                require(status["linked"] and p.get("confirm") is True,
+                        "CONFIRM_REQUIRED","请先关联签名并确认生成公开申请。")
+                require(p.get("fingerprint")==status["fingerprint"],"KEY_CHANGED","签名已变化，请重新核对。")
+                return registration.local(user,key)
             now = time.monotonic()
             self.reviews = {k:v for k,v in self.reviews.items() if v["until"]>now}
             old = self.reviews.pop(caller,None)

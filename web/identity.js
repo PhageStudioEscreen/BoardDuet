@@ -4,6 +4,57 @@
 const developerIdentity=(()=>{
   const dialog=$("identityDialog"), body=dialog.querySelector(".body"), message=$("identityMessage");
   let generation=0, account=null, device=null, restore=null, busy=false, binding="";
+  let applicant=null;
+  const currentCompiler=()=>{
+    const project=window.developmentGuide?.current();
+    return project?.mode==="remote"?{id:project.id,connection:project.connection}:null;
+  };
+  function application(data,compiler=null){
+    applicant=data?{...data,compiler}:null;
+    $("identityApplication").hidden=!data;
+    $("identityDraft").hidden=true;
+    $("identitySubmit").removeAttribute("href");
+    $("identityPublicKey").textContent="";
+    $("identityGenerate").hidden=false;
+    $("identityApplicant").textContent=data&&compiler?data.fingerprint:"";
+    $("identityApplicant").hidden=!compiler;
+    $("identityDisclosure").textContent=data?(compiler?"Linux 编译账户":"本机开发签名")+" · @"+data.login+" · ID "+data.github_id:"";
+  }
+  $("identityCompilerProof").onclick=()=>task("正在核对 Linux 开发签名…",async live=>{
+    const compiler=currentCompiler();
+    if(!compiler)return;
+    const data=await api("ui.identity",{op:"compilerInfo",...compiler});
+    if(!live()||JSON.stringify(compiler)!==JSON.stringify(currentCompiler()))return;
+    $("identityLocal").hidden=$("identityKeyboard").hidden=true;
+    $("identityManageLocal").hidden=state.system==="darwin";
+    account=null;application(data,compiler);feedback("");
+    $("identityApplication").scrollIntoView({block:"nearest"});
+  });
+  $("identityGenerate").onclick=()=>task("正在生成公钥持有证明…",async live=>{
+    const selected=applicant;
+    if(!selected)return;
+    const {compiler,fingerprint}=selected;
+    const data=await api("ui.identity",{op:compiler?"compilerApply":"application",...compiler,fingerprint,confirm:true});
+    if(!live()||selected!==applicant)return;
+    if(data.login!==selected.login||data.github_id!==selected.github_id||data.fingerprint!==fingerprint||
+       compiler&&JSON.stringify(compiler)!==JSON.stringify(currentCompiler())){
+      application(null);throw new Error("账号或开发环境已变化，请重新核对签名。");
+    }
+    const params=new URLSearchParams({title:"开发者认证申请 · @"+data.login,
+      body:"EScreen 开发者认证申请\n\n~~~json\n"+JSON.stringify(data,null,2)+"\n~~~"});
+    $("identityPublicKey").textContent=data.public_key;
+    $("identitySubmit").href="https://github.com/PhageStudioEscreen/escreen/issues/new?"+params;
+    $("identityDraft").hidden=false;$("identityGenerate").hidden=true;feedback("");
+    $("identityDraft").scrollIntoView({block:"nearest"});
+  });
+  $("identityCopy").onclick=async()=>{
+    const value=$("identityPublicKey").textContent;
+    if(!value)return;
+    try{
+      await navigator.clipboard.writeText("-----BEGIN PUBLIC KEY-----\n"+value+"\n-----END PUBLIC KEY-----\n");
+      feedback("已复制 PEM 格式的公钥，不包含私钥。");
+    }catch{feedback("复制失败，请手动选择上方公钥。",true);}
+  };
   const remote=()=>{
     const project=window.developmentGuide?.current();
     return project?project.mode==="remote":!!compilerPanel.setup?.().view?.connected;
@@ -23,9 +74,11 @@ const developerIdentity=(()=>{
     binding=JSON.stringify([state.board,cfg.adb]);
   }
   function refresh(){
-    $("identitySettings").hidden=$("identityOpen").hidden=!allowed();
+    $("contributionIdentity").hidden=$("identitySettings").hidden=$("identityOpen").hidden=!allowed();
     if(!dialog.open)return;
     if(!allowed()||account&&account.login!==state.github_login)return dialog.close();
+    $("identityCompilerProof").hidden=!currentCompiler();
+    if(applicant?.compiler&&JSON.stringify(applicant.compiler)!==JSON.stringify(currentCompiler()))application(null);
     const digest=$("identityRemoteDigest"), summary=compilerPanel.signerSummary?.();
     digest.hidden=!summary;
     digest.textContent=summary?summary.user+" · "+(summary.trusted?"上次核对已信任":"需要核对")+
@@ -43,6 +96,7 @@ const developerIdentity=(()=>{
   }
   function show(data){
     account=data;restore=null;
+    application(data.linked?data:null);
     const digest=data.fingerprint||data.previous;
     $("identityOwner").textContent="GitHub · @"+data.login+" · ID "+data.github_id;
     $("identityLocal").hidden=false;
@@ -61,6 +115,7 @@ const developerIdentity=(()=>{
   function open(event){
     if(!allowed())return;
     generation++;account=device=restore=null;busy=body.inert=false;
+    application(null);
     $("identityLocal").hidden=$("identityKeyboard").hidden=true;
     $("identityOwner").textContent="GitHub · @"+state.github_login;
     $("identityRemote").hidden=event.currentTarget===$("identitySetup")||!(remote()||state.system==="darwin");
@@ -76,6 +131,7 @@ const developerIdentity=(()=>{
     });
   }
   $("identityManageLocal").onclick=loadLocal;
+  $("prIdentity").onclick=$("contributionIdentity").onclick=open;
   $("identitySetup").onclick=$("identityOpen").onclick=$("identitySettings").onclick=open;
   $("identityCompiler").onclick=()=>{
     dialog.close();$("setup").close();compilerPanel.reviewSigner?.();
@@ -102,6 +158,7 @@ const developerIdentity=(()=>{
     if(!live())return;
     if(result.cancelled)return feedback("已取消恢复。");
     restore=result;
+    application(null);
     $("identityKeyboard").hidden=true;
     $("identityReview").hidden=false;
     $("identityReview").querySelector("code").textContent=result.digest;
@@ -135,6 +192,6 @@ const developerIdentity=(()=>{
   }
   $("identityCheck").onclick=()=>check(false);
   $("identityTrust").onclick=()=>check(true);
-  dialog.onclose=()=>{generation++;account=device=restore=null;busy=body.inert=false;feedback("");};
+  dialog.onclose=()=>{generation++;account=device=restore=null;application(null);busy=body.inert=false;feedback("");};
   return {refresh};
 })();

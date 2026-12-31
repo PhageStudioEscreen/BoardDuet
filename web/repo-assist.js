@@ -19,6 +19,7 @@ const repoAssist=(()=>{
       "更新后做相关验证并报告前后提交号、未解决项和恢复办法。不推送、不创建 PR。"]
   };
   function open(kind,context={}){
+    $("prIdentity").hidden=kind!=="pr"||$("identityOpen").hidden;
     const [title,note,...task]=prompts[kind];
     const app=context.app;
     const head=context.head;

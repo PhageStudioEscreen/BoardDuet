@@ -91,6 +91,11 @@ body:has(#development[open])>:is(header,main,#unavailable){visibility:hidden}
 #identityDialog .row{flex-wrap:wrap;gap:9px}
 #identityDialog code{display:block;overflow-wrap:anywhere;user-select:all;font-size:13px;line-height:1.6}
 #identityDigest code,#identityReview code{max-width:32ch;word-break:break-all}
+#identityApplication{background:#f6fbfa}
+#identityApplication code{word-break:break-all}
+#identityApplication a{color:var(--green);font-weight:600;font-size:14px}
+#identityApplication #identityApplicant{font-size:12px;color:#415e68}
+#identityApplication #identityDisclosure{color:var(--green);font-weight:600}
 #identityRemoteDigest{white-space:pre-wrap}
 #identityDialog #identityMessage{color:#087665;overflow-wrap:anywhere}
 #identityDialog #identityMessage.error{color:#ac3b2a}

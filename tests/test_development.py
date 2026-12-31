@@ -16,7 +16,7 @@ class DevelopmentTests(SSHFixture):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.service = self.enterContext(listener(self.b))
-        await asyncio.to_thread(enroll, self.service)
+        self.token = await asyncio.to_thread(enroll, self.service)
         self.dev = self.service.development
         self.enterContext(patch.object(dev_sources, "fetch", return_value=json.dumps(catalog()).encode()))
         self.root = self.home/"escreen"
@@ -173,6 +173,39 @@ class DevelopmentTests(SSHFixture):
         self.assertTrue(url.endswith("/a%20b/%23demo"))
         self.assertEqual(json.loads(bytes.fromhex(url.split("+")[1].split("/")[0])),
                          dict(hostName="lab", port=2222, user="dev"))
+
+    @unittest.skipUnless(sys.platform == "linux", "Isolated Linux test SSH server")
+    async def test_registration_uses_same_ssh_account_and_key(self):
+        from boardduet import developer_identity as di, registration
+        self.enable_direct()
+        self.link = self.service.stations
+        self.link.dispatch("station.connect",dict(self.cfg,direct=True))
+        await self.wait("online")
+        try:
+            tag=self.link.direct.tag
+            profile=(await asyncio.to_thread(self.select,mode="remote",connection=tag))["profile"]
+            directory=self.home/".config/escreen/development"
+            directory.mkdir(mode=0o700,parents=True)
+            key=di.Ed25519PrivateKey.generate()
+            di.write_new(directory/"developer-v1.key",di.private_bytes(key))
+            async def call(op,**fields):
+                values=dict(op=op,id=profile["id"],connection=tag)
+                return await asyncio.to_thread(self.service.developer_identity.request,dict(values,**fields),self.token,"test")
+            info=await call("compilerInfo")
+            self.assertEqual(info["fingerprint"],di.fingerprint(key))
+            self.assertNotIn("signature",info)
+            with self.assertRaises(Fault):
+                await call("compilerApply",fingerprint=info["fingerprint"])
+            with self.assertRaises(Fault):
+                await call("compilerApply",fingerprint="0"*64,confirm=True)
+            proof=await call("compilerApply",fingerprint=info["fingerprint"],confirm=True)
+            self.assertEqual(proof,registration.local(self.service.auth.account,key))
+            self.assertFalse(self.b.programs.grants)
+            with self.assertRaises(Fault):
+                await call("compilerInfo",connection="stale")
+        finally:
+            self.link.dispatch("station.disconnect",{})
+            await self.wait("idle")
 
     async def test_tools_manual_and_local_no_ssh(self):
         with self.assertRaises(Fault):

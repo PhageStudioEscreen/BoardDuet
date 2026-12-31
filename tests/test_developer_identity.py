@@ -8,9 +8,10 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+import sys
 from unittest.mock import Mock, patch
 
-from boardduet import developer_identity as di, identity_files, signing
+from boardduet import developer_identity as di, identity_files, registration, signing
 from boardduet.backend import Backend
 from boardduet.core import Fault
 from rkctl_remote import Client, ReplyError
@@ -73,6 +74,7 @@ class DeveloperIdentityTests(unittest.TestCase):
 
     def test_backup_and_recovery_revalidate_before_writing(self):
         self.create()
+        public=self.run_op("application",confirm=True)["public_key"]
         self.run_op("backup",confirm=True)
         self.assertEqual(self.call("backup",confirm=True)["code"],"EXISTS")
         previous=self.fp
@@ -94,6 +96,43 @@ class DeveloperIdentityTests(unittest.TestCase):
         restored=self.run_op("restore",confirm=True,review=review["review"])
         self.assertEqual(restored["fingerprint"],previous)
         self.assertEqual(di.fingerprint(self.store.signing_key()),previous)
+        self.fp=restored["fingerprint"]
+        self.assertEqual(self.run_op("application",confirm=True)["public_key"],public)
+
+    def test_application_bound_to_github_and_local_key_only(self):
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives.serialization import load_der_public_key
+        self.create()
+        self.assertEqual(self.call("application")["code"],"CONFIRM_REQUIRED")
+        self.assertEqual(self.call("application",confirm=True,login="spoof")["code"],"BAD_INPUT")
+        self.assertEqual(self.call("application",confirm=True,fingerprint="0"*64)["code"],"KEY_CHANGED")
+        data=self.run_op("application",confirm=True)
+        self.assertEqual(set(data),{"format","github_id","login","public_key","signature","fingerprint"})
+        self.assertEqual((data["login"],data["github_id"],data["fingerprint"]),("TestUser","42",self.fp))
+        signature=base64.b64decode(data.pop("signature"))
+        key=load_der_public_key(base64.b64decode(data["public_key"]))
+        key.verify(signature,registration.canonical(data))
+        for field in ("login","github_id","fingerprint","format"):
+            with self.subTest(field=field), self.assertRaises(InvalidSignature):
+                key.verify(signature,registration.canonical(dict(data,**{field:"changed"})))
+        self.assertFalse(self.board.run.writes)
+
+    @unittest.skipUnless(sys.platform=="linux","Linux SSH worker")
+    def test_linux_registration_worker_never_exports_or_creates_a_private_key(self):
+        user=self.server.auth.account
+        def run(expected=""):
+            body=json.dumps(dict(user=user,expected=expected,official=di.OFFICIAL)).encode()
+            result=subprocess.check_output([sys.executable,"-I","-B",registration.__file__],input=body)
+            self.assertNotIn(b"PRIVATE KEY",result)
+            return json.loads(result)
+        self.assertEqual(run(),dict(error="COMPILER_KEY"))
+        self.assertFalse(self.store.key_path.exists())
+        self.create()
+        self.assertNotIn("signature",run())
+        self.assertEqual(run("0"*64),dict(error="KEY_CHANGED"))
+        self.assertEqual(run(self.fp),self.run_op("application",confirm=True))
+        self.store.key_path.chmod(0o644)
+        self.assertEqual(run(self.fp),dict(error="COMPILER_KEY"))
 
     def test_cross_account_backup_and_changed_backup_blocked(self):
         self.create()

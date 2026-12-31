@@ -443,6 +443,7 @@
   <div class="title"><h2 id="repoPromptTitle">交给 Copilot</h2><button data-close class="icon" data-i="x" aria-label="关闭"></button></div>
   <div class="body stack">
     <p id="repoPromptHint"></p>
+    <button class="link" type="button" id="prIdentity" aria-haspopup="dialog" hidden>申请开发者认证 ↗</button>
     <textarea id="repoPromptText" aria-label="给 Copilot 的提示词" rows="12" spellcheck="false"></textarea>
     <p id="repoCopyHint" role="status"></p>
   </div>
@@ -453,6 +454,7 @@
   <div class="title"><h2 id="contributeTitle">贡献到主线</h2><button data-close class="icon" data-i="x" aria-label="关闭贡献引导"></button></div>
   <div class="body">
     <p>分享改动时，才需要在保存工程的电脑上配置 Git 和 GitHub CLI。</p>
+    <button type="button" class="link" id="contributionIdentity" aria-haspopup="dialog" hidden>申请开发者认证 ↗</button>
     <div id="contributionSteps"></div>
     <h3 id="contributionHeading"></h3><p id="contributionHint" role="status"></p>
     <details id="contributionFiles" hidden><summary>核对提交范围</summary><pre></pre></details>
@@ -1208,6 +1210,7 @@
       <strong>当前工程使用 Linux 编译账户的签名</strong>
       <p>双机签名留在 Linux 上，不使用接板电脑的密钥。请在开发设置中检查工程，再核对并信任编译账户的公钥。</p>
       <code id="identityRemoteDigest" hidden></code>
+      <button id="identityCompilerProof" hidden>使用 Linux 编译签名申请认证</button>
       <button id="identityCompiler" class="primary">核对编译账户签名</button>
       <button id="identityManageLocal" class="link">管理本机签名与备份</button>
     </section>
@@ -1219,12 +1222,28 @@
         <button id="identityBackup" hidden>备份私钥</button>
         <button id="identityRestore">从备份恢复</button>
       </div>
-      <small>备份文件包含未加密的私钥，请妥善保存，不要上传到仓库或发送给 AI。</small>
+      <small>恢复私钥即可重新生成同一公钥。备份含未加密的私钥，请妥善保存，不要上传到仓库或发给 AI。</small>
       <section id="identityReview" class="stack" hidden>
         <strong>待恢复的公钥指纹</strong><code></code>
         <p>请核对指纹。恢复不会更改键盘信任。如有不同的本机密钥，将先保留原密钥的备份。</p>
         <div class="row"><button id="identityCancel">取消</button><button id="identityApply" class="primary">确认恢复</button></div>
       </section>
+    </section>
+    <section id="identityApplication" class="stack" hidden>
+      <strong>申请开发者认证</strong>
+      <p id="identityDisclosure"></p>
+      <code id="identityApplicant"></code>
+      <p>仅公开 GitHub 用户名、数字 ID、公钥、指纹和持有证明。不包含私钥。认证由维护者审核，不影响提交代码或键盘信任。</p>
+      <div><button type="button" id="identityGenerate">生成认证申请</button></div>
+      <div id="identityDraft" class="stack" hidden>
+        <small>Ed25519 公钥 · DER / Base64</small>
+        <code id="identityPublicKey"></code>
+        <div class="row">
+          <button type="button" id="identityCopy">复制公钥</button>
+          <a id="identitySubmit" target="_blank" rel="noopener noreferrer">前往 GitHub 提交申请 ↗</a>
+        </div>
+        <small>请用上方账号在 EScreen 仓库创建公开 Issue。打开草稿不等于已提交，提交后也不会自动获得认证。</small>
+      </div>
     </section>
     <section id="identityKeyboard" class="stack" hidden>
       <strong>键盘信任 · 本机开发签名</strong>

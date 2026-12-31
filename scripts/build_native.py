@@ -30,7 +30,7 @@ def collect_files(folder, version):
     for name in COMMON:
         if name.endswith(".py") and name not in ("rkctl_remote.py", "boardduet/drm_reader.py", "boardduet/ssh_session.py",
                                                 "boardduet/mirror_device.py", "boardduet/sim_session.py", "boardduet/dev_host.py", "boardduet/sdk_host.py", "boardduet/repo_host.py", "boardduet/contribute.py",
-                                                "boardduet/publish_host.py", "boardduet/connectivity.py"):
+                                                "boardduet/publish_host.py", "boardduet/connectivity.py", "boardduet/registration.py"):
             continue
         dest = folder / name
         dest.parent.mkdir(parents=True, exist_ok=True)
