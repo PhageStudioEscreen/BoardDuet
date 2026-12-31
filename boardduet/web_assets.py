@@ -1,6 +1,9 @@
 """Single allowlist for HTTP serving, distribution packaging and smoke tests."""
 
 WEB_FILES = {
+    "/simple.html": "text/html",
+    "/simple.css": "text/css",
+    "/simple.js": "text/javascript",
     "/": "text/html",
     "/boardduet.svg": "image/svg+xml",
     "/via-usb-hub.png": "image/png",
@@ -42,6 +45,8 @@ WEB_FILES = {
     "/developer.js": "text/javascript",
     "/identity.js": "text/javascript",
     "/deployment.js": "text/javascript",
+    "/backups.js": "text/javascript",
+    "/backups.css": "text/css",
     "/firmware.js": "text/javascript",
     "/session.js": "text/javascript",
     "/vendor/xterm.mjs": "text/javascript",

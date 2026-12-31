@@ -32,7 +32,11 @@ const webSession=(()=>{
     $("loginSubmit").textContent=localOnly?"已绑定，刷新页面":
       guest?(busy?"登录中…":"进入工作台"):(busy?"等待 GitHub 授权…":"使用 GitHub 登录");
   }
-  function login(message=""){
+  const mode=$("modeEntry");
+  mode.oncancel=e=>e.preventDefault();
+  $("advancedEntry").onclick=()=>{mode.close();login("",true);};
+  $("backToModes").onclick=()=>{$("login").close();login();};
+  function login(message="",advanced=false){
     window.screenMirror?.stop();
     collaboration.reset();
     sessionStorage.removeItem(tabKey());
@@ -40,6 +44,14 @@ const webSession=(()=>{
     cancelInput();
     document.body.classList.add("locked");
     $("toast").hidden=true;
+    if(localManager&&!message&&!advanced){
+      for(const d of document.querySelectorAll("dialog[open]"))if(d!==mode)d.close();
+      if(!mode.open)mode.showModal();
+      $("simpleEntry").focus();
+      return;
+    }
+    if(mode.open)mode.close();
+    $("backToModes").hidden=!localManager;
     loginForm.reset();
     $("rememberLabel").hidden=guest||localOnly;
     remember.onchange();
@@ -250,6 +262,7 @@ const webSession=(()=>{
     const role=await (await fetch("/role")).json();
     guest=role.remote;instanceId=role.instance;
     localManager=role.private&&role.local;
+    $("basicSwitch").hidden=!localManager;
     if(guest)$("loginIntro").after(passcode);
     localOnly=!guest&&role.setup&&role.local===false;
     $("appVersion").textContent="v"+role.version;
@@ -257,7 +270,7 @@ const webSession=(()=>{
     code=sessionStorage.getItem(tabKey())||"";
     if(!guest){
       device=storedDevice();
-      if(setupRequired){forgetDevice();return login();}
+      if(setupRequired){forgetDevice();return login("",location.hash==="#advanced");}
       if(device){
         try{
           code=await authenticate({resume:true,device});
@@ -269,7 +282,7 @@ const webSession=(()=>{
         }
       }
     }
-    if(!code)return login();
+    if(!code)return login("",location.hash==="#advanced");
     await startWorkspace();
   }
   async function startWorkspace(){

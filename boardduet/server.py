@@ -16,11 +16,12 @@ from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from boardduet import mirror, simulator, updater
+from boardduet import backups, firmware_settings, mirror, simulator, updater
 from boardduet.agent_link import FirmwareSSH, Link
 from boardduet.backend import Backend
 from boardduet import official_apps
 from boardduet.device_apps import DeviceApps
+from boardduet.simple import Simple
 from boardduet.core import ROOT, SSH_RPC_PORT, TOOL_DIRS, USB_SUPPORT, WEB_PORT, Fault, atomic_json, instance_lock, require
 from boardduet.pairing import client_program, profile
 from boardduet.stations import Stations
@@ -77,6 +78,7 @@ class Listener(ThreadingHTTPServer):
         self.secret = "" if guest else secrets.token_urlsafe(32)
         self.private_ui = not remote
         self.device_apps = DeviceApps(backend) if self.private_ui else None
+        self.simple = Simple(self) if self.private_ui else None
         self.sim_lock = threading.Lock()
         self.mirror_source = mirror.adb_stream if self.private_ui else None
         self.linux_server = self.private_ui and sys.platform == "linux"
@@ -353,6 +355,8 @@ class Handler(BaseHTTPRequestHandler):
             except (ConnectionClosed, OSError, ValueError, TypeError, AttributeError, Fault):
                 pass
             return
+        if self.path == "/simple.html" and (self.lan or not self.server.private_ui):
+            return self.send_error(403)
         if self.path not in WEB_FILES:
             return self.send_error(404)
         path = ROOT / "web" / (self.path[1:] or "index.html")
@@ -426,6 +430,7 @@ class Handler(BaseHTTPRequestHandler):
             auth = self.server.auth
             result["github_login"] = auth.account["login"] if auth.account else ""
             result["simulator"] = bool(not station and not self.lan and self.server.private_ui)
+            result["firmware_settings"] = bool(not station and not self.lan and self.server.private_ui)
             result["device_apps"] = bool(not station and not self.lan and self.server.device_apps)
             result["identity"] = bool(not station and not self.lan and self.server.developer_identity)
             result["mirror"] = bool(not station and not self.lan and self.server.mirror_source)
@@ -463,6 +468,31 @@ class Handler(BaseHTTPRequestHandler):
             result["link"] = self.server.link.status()
             result["remote_enabled"] |= result["link"]["phase"] == "online"
 
+    def simple_request(self):
+        # A separate entry point, never a special case in authorized() or Backend.dispatch().
+        if (not self.server.simple or self.lan or self.client_address[0] != "127.0.0.1" or not self.management_ui() or
+                self.headers.get_content_type() != "application/json" or
+                self.headers.get("X-BoardDuet-Instance") != self.server.instance or
+                self.headers.get("Authorization") or self.headers.get("Transfer-Encoding")):
+            return self.send_content(b'{"ok":false,"code":"DENIED"}', code=403)
+        try:
+            n = int(self.headers.get("Content-Length", 0))
+            require(0 < n <= 16384, "BAD_SIZE", "请求过大。")
+            result = self.server.simple.dispatch(json.loads(self.rfile.read(n)))
+            reply = dict(ok=True, result=result)
+        except Fault as exc:
+            from boardduet.simple_transport import ERRORS
+            message = ERRORS.get(exc.code, str(exc))
+            if exc.code in ("TOOL_FAILED", "BAD_REPLY", "TOOL_UNAVAILABLE"):
+                message = "无法确认设备响应，请检查连接并重新读取状态。"
+            reply = dict(ok=False, code=exc.code, error=message)
+        except (ValueError, KeyError, TypeError):
+            reply = dict(ok=False, code="BAD_INPUT", error="文件格式或选项不正确，请重新选择。")
+        except Exception:
+            # Tool output, local filenames, archives and tracebacks are not browser data.
+            reply = dict(ok=False, code="UNKNOWN", error="未能确认结果。请检查文件、连接和键盘状态，不要重复提交。")
+        self.send_content(json.dumps(reply, allow_nan=False).encode())
+
     def do_POST(self):
         if self.lan and not isinstance(self.connection, ssl.SSLSocket):
             self.close_connection = True
@@ -471,6 +501,8 @@ class Handler(BaseHTTPRequestHandler):
             # An SSH reconnect may already accept TCP while the RPC probe is in flight.
             # Don't invalidate the browser session until credentials are actually checked.
             return self.send_content(b'{"v":1,"ok":false,"code":"CONNECTING","error":"Reconnecting"}', code=503)
+        if self.path == "/simple":
+            return self.simple_request()
         unlock = self.server.private_ui and self.path == "/unlock" and self.local_origin()
         if not unlock and (self.path != "/v1" or not self.authorized()):
             return self.send_content(b'{"v":1,"ok":false,"code":"UNAUTHORIZED","error":"Access denied"}', code=403)
@@ -494,6 +526,10 @@ class Handler(BaseHTTPRequestHandler):
             paired_cli = self.server.tls and not self.server.station_rpc and not station
             if unlock:
                 result = self.web_session(body, headers)
+            elif action in ("ui.firmware.settings", "ui.backups"):
+                require(manager and not station and not self.lan and self.server.private_ui and not self.server.auth.setup,
+                        "DENIED", "只能在接板电脑的本机管理页面操作升级配置")
+                result = (backups if action == "ui.backups" else firmware_settings).request(backend, p)
             elif action == "ui.identity":
                 require(manager and not station and not self.lan and not self.server.auth.setup
                         and self.server.developer_identity and isinstance(p,dict),
@@ -677,7 +713,7 @@ class Handler(BaseHTTPRequestHandler):
 
 # Configuration only. Never recurse through RKCTL_HOME, user-selected paths,
 # the artifact cache, or the job history used to reconcile previous writes.
-RESET_FILES = ("development.json", "station.json", "connection.json", "sftp.json", "paired.json", "program-approvals.json",
+RESET_FILES = (firmware_settings.RECEIPTS, "development.json", "station.json", "connection.json", "sftp.json", "paired.json", "program-approvals.json",
                "board.json", "web-devices.json", "key.pem", "server.pem", "web-password.hash", "web-github.json", "web-github-queries.json",
                "web-port.json")
 

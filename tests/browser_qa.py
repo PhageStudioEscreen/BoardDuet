@@ -24,6 +24,9 @@ class Browser(SSHFixture):
         self.enterContext(patch("boardduet.dev_library.Library.list",return_value=release_list(full,False)))
 
     async def check_setup_dialog(self, page):
+        await page.wait_for_selector("#login[open],#modeEntry[open]")
+        if await page.is_visible("#modeEntry"):
+            await page.click("#advancedEntry")
         await page.wait_for_selector('#login[open] #loginSubmit:has-text("使用 GitHub 登录")')
         form = page.locator("#loginForm")
         self.assertFalse(await form.locator('input[type="password"], #passwordOnly').count())
@@ -2137,6 +2140,92 @@ class Browser(SSHFixture):
                 self.assertFalse(fake.writes)
             await browser.close()
 
+    @unittest.skipUnless(sys.platform=="linux" and os.getenv("ESCREEN_TEST_HISTORY"), "device integration")
+    async def test_device_backup_history(self):
+        from tests.test_backups import device_fixture
+        import subprocess
+        self.b.run = FakeTools()
+        self.b.cfg.update(adb="ADB1")
+        tool, config = device_fixture(self.home)
+        self.b.tools["adb"] = tool
+        async with async_playwright() as pw:
+            browser = await getattr(pw, os.getenv("RK_BROWSER", "chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            with listener(self.b) as service:
+                page = await browser.new_page()
+                page.set_default_timeout(8000)
+                await self.open_workstation(page, service, professional=True)
+                await page.click("#backupFlash")
+                dialog = page.locator("#backupCenter")
+                def button(name):
+                    return dialog.get_by_role("button", name=name, exact=True)
+                await button("设置").click()
+                await dialog.get_by_text("启用自动备份").click()
+                await dialog.locator('input[type="number"]').fill("5")
+                await button("保存计划").click()
+                await dialog.locator("strong").filter(has_text="保留 5 份").wait_for()
+                await button("立即备份").click()
+                await dialog.get_by_label("备份名称").fill("测试前")
+                await button("确认备份").click()
+                await button("查看").click()
+                await button("始终保留").click()
+                await dialog.get_by_text("测试前 · 已锁定").wait_for()
+                config.write_bytes(b'{"schema_version":1,"revision":3}')
+                await button("查看").click()
+                await button("恢复此项").click()
+                self.assertTrue(await button("安排恢复").is_disabled())
+                await dialog.get_by_text("我同意下次开机恢复这一项").click()
+                await button("安排恢复").click()
+                await button("取消恢复").wait_for()
+                self.assertEqual(json.loads(config.read_bytes())["revision"],3)
+                subprocess.run([tool,"boot"],check=True)
+                await button("刷新").click()
+                await dialog.get_by_text("恢复前的配置",exact=True).wait_for()
+                self.assertEqual(json.loads(config.read_bytes())["revision"],1)
+                await page.set_viewport_size({"width":390,"height":720})
+                self.assertTrue(await dialog.evaluate("el=>el.scrollWidth<=el.clientWidth"))
+                await page.keyboard.press("Escape")
+                await page.click("#settings")
+                await page.click("#backupSettings")
+                await dialog.get_by_text("测试前 · 已锁定").wait_for()
+            await browser.close()
+
+    async def test_local_firmware_settings_receipts(self):
+        self.b.run = fake = FakeTools()
+        self.b.cfg.update(adb="ADB1", rockusb="123", source=str(self.home))
+        (self.home / "parameter.txt").write_text(PARAMETER)
+        (self.home / "boot.img").write_bytes(b"boot")
+        (self.home / "rootfs.img").write_bytes(b"rootfs")
+        async with async_playwright() as pw:
+            browser = await getattr(pw, os.getenv("RK_BROWSER", "chromium")).launch(executable_path=os.getenv("RK_BROWSER_PATH"))
+            with listener(self.b) as service, patch("boardduet.firmware_settings.exchange",
+                    side_effect=["a"*64, "RESTORED"]) as exchange:
+                page = await browser.new_page()
+                page.set_default_timeout(9000)
+                await self.open_workstation(page, service, professional=True)
+                await page.click("#upgradeSettings summary")
+                await page.check("#upgradeAck")
+                await page.select_option("#upgradeKind", "sources")
+                self.assertFalse(await page.is_checked("#upgradeAck"))
+                self.assertTrue(await page.is_disabled("#upgradeApply"))
+                await page.check("#upgradeAck")
+                await page.click("#upgradeApply")
+                await page.wait_for_selector('#upgradeResult:has-text("已核对机内备份")')
+                self.assertEqual(exchange.call_args.args[-2:], ("sources", ""))
+                await page.reload()
+                await page.click("#upgradeSettings summary")
+                await page.select_option("#upgradeOp", "restore")
+                await page.select_option("#upgradeKind", "sources")
+                self.assertIn("授权范围", await page.inner_text("#upgradeNotice"))
+                await page.check("#upgradeAck")
+                await page.click("#upgradeApply")
+                await page.wait_for_selector('#upgradeResult:has-text("已恢复并核对")')
+                self.assertEqual(exchange.call_args.args[-2:], ("sources", "a"*64))
+                await page.select_option("#inputMode", "folder")
+                await page.click("#plan")
+                await page.wait_for_selector('#preview[open] #summary:has-text("后装应用")')
+                self.assertFalse(fake.writes)
+            await browser.close()
+
     async def test_missing_flash_reply_only_queries_original_request(self):
         self.b.run = fake = FakeTools()
         self.b.cfg.update(rockusb="123", source=str(self.home), reset=False)
@@ -2545,9 +2634,9 @@ class Browser(SSHFixture):
                 self.assertTrue(service.auth.valid(second))
                 isolated = await browser.new_page()
                 await isolated.goto(url)
-                await isolated.wait_for_selector("#login[open]")
+                await isolated.wait_for_selector("#modeEntry[open]")
                 await page.click("#logout")
-                await page.wait_for_selector("#login[open]")
+                await page.wait_for_selector("#modeEntry[open]")
                 await other.wait_for_selector("#login[open]")
                 self.assertFalse(service.auth.valid(second))
                 self.assertFalse(await context.cookies())
@@ -2647,7 +2736,7 @@ class Browser(SSHFixture):
                     await page.reload()
                     await page.wait_for_selector("body:not(.locked) #board")
                     await page.click("#logout")
-                    await page.wait_for_selector("#login[open]")
+                    await self.check_setup_dialog(page)
                     await page.evaluate("""() => {
                       sessionStorage.setItem('rk-local','expired');
                       sessionStorage.setItem('rk-station','server-offline');
@@ -2954,6 +3043,7 @@ class Browser(SSHFixture):
                 errors=[]
                 page.on("pageerror",lambda e:errors.append(str(e)))
                 await page.goto(service.launch_url())
+                await self.check_setup_dialog(page)
                 await page.check("#rememberDevice")
                 await page.click("#loginSubmit")
                 await page.wait_for_selector('#githubCode:has-text("DEMO-CODE")')
@@ -3026,7 +3116,7 @@ class Browser(SSHFixture):
             page.set_default_timeout(6500)
             with patch("boardduet.github_login.github", side_effect=replies), listener(self.b) as service:
                 await page.goto(service.launch_url())
-                await page.wait_for_selector('#loginSubmit:has-text("使用 GitHub 登录")')
+                await self.check_setup_dialog(page)
                 self.assertFalse(await page.locator('#login input[type=password]:visible').count())
                 await page.check("#rememberDevice")
                 await page.click("#loginSubmit")

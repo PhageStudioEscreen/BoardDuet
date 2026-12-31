@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BoardDuet · 简易模式</title>
+<link rel="icon" href="/boardduet.svg"><link rel="stylesheet" href="/app.css"><link rel="stylesheet" href="/backups.css"><link rel="stylesheet" href="/simple.css">
+<script defer src="/simple.js"></script><script defer src="/backups.js"></script>
+</head>
+<body class="basic">
+<header><div class="basicWrap bar"><div class="brand"><img src="/boardduet.svg" width="34" height="34" alt="">BoardDuet</div><span class="chip">简易模式</span><span class="spacer"></span><a href="/#advanced">高级模式 <span aria-hidden="true">↗</span></a></div></header>
+<main class="basicWrap">
+  <section class="deviceBox" aria-labelledby="deviceName">
+    <svg class="keyboardArt" viewBox="0 0 196 92" aria-hidden="true">
+      <defs><pattern id="keys" x="15" y="16" width="14" height="13" patternUnits="userSpaceOnUse"><rect width="11" height="10" rx="2" fill="#f9fffe" stroke="#add2cc"/></pattern></defs>
+      <rect x="4" y="8" width="188" height="79" rx="12" fill="#83beb4"/><rect x="4" y="5" width="188" height="78" rx="12" fill="#cdeae5" stroke="#91c9bd"/>
+      <rect x="14" y="15" width="125" height="52" fill="url(#keys)"/><rect x="15" y="68" width="24" height="9" rx="2" fill="white"/><rect x="43" y="68" width="64" height="9" rx="2" fill="white"/><rect x="111" y="68" width="26" height="9" rx="2" fill="white"/>
+      <rect x="143" y="15" width="40" height="25" rx="4" fill="#0b7268"/><path d="M150 29h6l4-7 5 12 5-9 5 4" fill="none" stroke="#94ffda" stroke-width="2"/><rect x="143" y="44" width="41" height="34" fill="url(#keys)"/>
+    </svg>
+    <div class="deviceText"><div class="stateLine" id="connected">正在检测</div><h1 id="deviceName">我的键盘</h1>
+    <p id="deviceDesc">正在通过 USB 查找 EScreen 键盘…</p></div>
+    <button id="refresh" type="button">重新检测</button>
+  </section>
+  <div id="deviceNotice" hidden><div><strong id="noticeTitle"></strong><p id="noticeText"></p></div><button id="syncClock" hidden>使用电脑时间校准</button></div>
+  <nav id="sections" aria-label="键盘管理">
+    <button data-pane="system" aria-current="page">系统更新</button><button data-pane="backup">备份与恢复</button><button data-pane="apps">应用管理</button>
+  </nav>
+  <div id="feedback" role="status" hidden></div>
+  <div id="panes">
+  <section id="system" class="sheet">
+    <h2>系统更新</h2>
+    <p class="sub" id="route">连接键盘后，将根据当前系统选择升级方式。</p>
+    <div id="systemBody" class="block"><strong id="releaseTitle">检查官方系统版本</strong><p id="releaseText">只检查版本，不会自动安装。</p>
+      <progress max="100" id="meter" hidden></progress>
+      <div class="controls"><button class="primary" id="check">检查更新</button><button id="localFirmware">选择本地升级包</button></div>
+    </div>
+    <div class="tip">升级期间请保持 USB 连接并持续供电。升级前建议将重要数据另存到电脑。</div>
+  </section>
+  <section id="backup" class="sheet" hidden>
+    <h2>备份与恢复</h2><p class="sub">机内备份保存在键盘上。电脑备份加密保存，请保留当前电脑账户和 BoardDuet 数据。</p>
+    <div class="item"><div><strong>键盘配置与存档</strong><p id="backupHint">设置自动备份、创建手动备份，或从历史记录中按项恢复。</p></div>
+      <div class="controls"><button id="backupSettings" class="primary">管理机内备份</button><button id="restart">重启键盘</button></div>
+    </div>
+    <div class="item"><div><strong>电脑上的配置备份</strong><p id="backupFileHint">导出已有记录，或将文件导入原键盘的备份历史。导入不会直接覆盖配置。</p></div>
+      <div class="controls"><button id="export">导出配置</button><button id="import">导入配置</button></div>
+    </div>
+    <div id="records" hidden></div>
+    <div class="item"><div><strong>系统备份</strong><p>保存启动和系统分区，包含已安装应用和系统配置，不含用户分区。仅可在原键盘、相同布局恢复。</p></div>
+      <div class="controls"><button id="systemBackup">备份系统</button><button id="systemRestore">恢复系统</button></div>
+    </div>
+  </section>
+  <section id="apps" class="sheet" hidden>
+    <div class="sectionTitle"><h2>应用管理</h2><span class="spacer"></span><button id="localApp">安装本地应用</button></div>
+    <div class="controls filters"><select id="source" aria-label="应用来源"><option value="">已安装应用</option><option value="official">官方软件源</option></select>
+      <button id="loadApps" class="primary">刷新列表</button><button id="addSource">添加软件源</button>
+    </div>
+    <p class="sub" id="appHint">读取键盘上的应用，不需要开发工程。</p>
+    <div id="appRows"></div>
+  </section>
+  </div>
+</main>
+<dialog id="review"><form method="dialog"><div class="title"><h2 id="reviewTitle">请确认操作</h2></div>
+<div class="body" id="reviewBody"></div><div class="actions"><button value="cancel" autofocus>取消</button><button id="approve" value="yes" class="primary">确认</button></div></form></dialog>
+<dialog id="subscribe"><form method="dialog"><div class="title"><h2>添加 GitHub 软件源</h2></div>
+<div class="body"><label>仓库地址<input id="project" placeholder="用户名/仓库名" maxlength="200" autocomplete="off"></label><p>请向发布者独立核对完整公钥指纹。添加后，此来源的应用可以在键盘上运行。</p></div>
+<div class="actions"><button value="cancel">取消</button><button class="primary" value="yes">检查软件源</button></div></form></dialog>
+
+<dialog id="backupCenter" aria-labelledby="backupTitle">
+  <div class="title"><h2 id="backupTitle">备份与恢复</h2><span class="spacer"></span>
+    <button class="link" id="backupRefresh">刷新</button><button class="icon" data-i="x" data-close aria-label="关闭备份与恢复">×</button>
+  </div>
+  <div class="body">
+    <p id="backupMessage" role="status"></p>
+    <div id="backupContent" class="stack"></div>
+    <p class="muted">机内备份留在这把键盘上，另选「导出配置」可保存到电脑。擦除或出厂烧录会清空机内备份。</p>
+  </div>
+  <div id="backupButtons" class="actions"></div>
+</dialog>
+</body></html>
