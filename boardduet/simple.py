@@ -35,6 +35,7 @@ FIELDS = {
     "remove": {"app", "version", "source"},
     "restoreApp": {"app", "version", "source"},
     "confirm": {"review"},
+    "confirmUsbErase": {"review"},
     "cancel": {"review"},
     "history": {"request"},
     "export": {"id"},
@@ -103,7 +104,7 @@ class Session:
 
     def prepare(self, kind, details, callback, cancel=None):
         key = secrets.token_hex(16)
-        self.review = (key, time.monotonic() + 600, self.connected.copy(), callback, cancel)
+        self.review = (key, time.monotonic() + 600, self.connected.copy(), callback, cancel, kind)
         return dict(review=key, kind=kind, details=details)
 
     def connect(self):
@@ -142,7 +143,7 @@ class Session:
                     }
                 require(self.connected, "NO_DEVICE", "请先连接键盘。")
                 d = self.probe()
-                if op in ("cancel", "confirm"):
+                if op in ("cancel", "confirm", "confirmUsbErase"):
                     pending = self.review
                     require(
                         pending
@@ -157,6 +158,12 @@ class Session:
                         if pending[4]:
                             pending[4]()
                         return {}
+                    # A stale page offering the old, data-preserving operation cannot consent to a reset.
+                    require(
+                        (op == "confirmUsbErase") == (pending[5] == "upgrade"),
+                        "STALE_REQUEST",
+                        "请刷新页面，重新确认操作和数据清空提示。",
+                    )
                     self.progress = "正在执行，请保持键盘连接…"
                     return pending[3]()
                 if op not in ("status", "apps", "history"):

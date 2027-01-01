@@ -178,7 +178,56 @@ class SimpleTests(unittest.TestCase):
             self.assertEqual(len(loader.unpack_backup(self.b, p, d, self.home)), 512)
         self.assertEqual((self.home / "rootfs.img").read_bytes(), root)
 
-    def test_gpt_retains_userdata(self):
+    def test_renewed_media_must_match_the_reviewed_receipt(self):
+        from types import SimpleNamespace
+        from boardduet import simple_system as system
+
+        session = SimpleNamespace(update=lambda text: None)
+        plan = {"version": "0.9.5", "sequence": 17}
+        with (
+            patch.object(files, "choose", return_value=self.home / "copy"),
+            patch.object(system, "fetch") as download,
+            patch.object(system, "extract", side_effect=Fault("CHANGED", "changed")) as verify,
+            patch.object(loader, "snapshot") as backup,
+            patch.object(loader, "flash") as flash,
+        ):
+            with self.assertRaises(Fault):
+                system.upgrade(session, {"layout":"legacy"}, None, plan)
+            self.assertEqual(download.call_args.args[0], system.BASE + "ota-191-stable/escreen-191-emmc-usb.zip")
+            self.assertEqual(verify.call_args.args[-1], plan)
+            backup.assert_not_called()
+            flash.assert_not_called()
+
+    def test_usb_reset_needs_a_distinct_confirmation(self):
+        self.info.update(fixture(True))
+        self.req("detect")
+        with (
+            patch("boardduet.simple_system.fetch"),
+            patch(
+                "boardduet.simple_system.verify_manifest",
+                return_value={"version": "0.9.5", "wipe_userdata": True},
+            ),
+            patch("boardduet.simple_system.upgrade", return_value={"verified": "booted"}) as apply,
+        ):
+
+            def prepare():
+                response = self.req("check")["result"]
+                self.assertTrue(response["details"]["wipe_userdata"])
+                return response["review"]
+
+            old = prepare()
+            self.assertFalse(self.req("confirm", review=old)["ok"])
+            self.assertFalse(self.req("confirmUsbErase", review=old)["ok"])
+            cancelled = prepare()
+            self.assertTrue(self.req("cancel", review=cancelled)["ok"])
+            self.assertFalse(self.req("confirmUsbErase", review=cancelled)["ok"])
+            apply.assert_not_called()
+            good = prepare()
+            self.assertTrue(self.req("confirmUsbErase", review=good)["ok"])
+            self.assertFalse(self.req("confirmUsbErase", review=good)["ok"])
+            apply.assert_called_once()
+
+    def test_gpt_retains_userdata_extent_not_contents(self):
         data = fixture(True)
         a = bytearray(16384)
         for i, (name, start, size) in enumerate(data["parts"]):
@@ -236,8 +285,11 @@ class SimpleTests(unittest.TestCase):
         d = dict(device="a" * 64, layout="legacy", adb="ADB1", version="0.9.1", sectors=7634944)
         target = dict(layout="compact", version="0.9.4")
         session = SimpleNamespace(board=self.b, probe=lambda: None, update=lambda msg: None)
-        for part in ("rootfs", "uboot", "recovery", "boot"):
-            (self.home / (part + ".img")).write_bytes(part.encode().ljust(4096, b"x"))
+        migration = dict(version=target["version"], wipe_userdata=True, images={})
+        for part in ("rootfs", "uboot", "recovery", "boot", "userdata"):
+            data = part.encode().ljust(4096, b"x")
+            (self.home / (part + ".img")).write_bytes(data)
+            migration["images"][part] = dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
         (self.home / "boardduet.json").write_text("{}")
         first = bytes(34 * 512)
         last = bytes(33 * 512)
@@ -255,7 +307,9 @@ class SimpleTests(unittest.TestCase):
                 Path(args[4]).write_bytes(reads[int(args[2], 16)])
             if args[1] == "wl":
                 index, n = int(args[2], 16), int(args[3], 16)
-                self.assertTrue(index + n <= 3186688 or (index == 7634911 and n == 33))
+                self.assertTrue(
+                    index + n <= 3186688 or (index == 7634911 and n == 33) or (index == 3186688 and n == 8)
+                )
                 writes.append(index)
                 reads[index] = Path(args[4]).read_bytes()
                 self.assertEqual(len(reads[index]), n * 512)
@@ -272,16 +326,34 @@ class SimpleTests(unittest.TestCase):
             patch.object(loader, "usb_read", side_effect=lambda b, d, k, n: bytes(n)),
             patch.object(loader, "tables", return_value=(first, last)),
             patch.object(loader, "verify_images", return_value=bytes(512)),
+            patch.object(loader, "check_ext4"),
+            patch("boardduet.simple_system.verify_manifest", return_value=migration),
             patch.object(loader, "reboot_wait", return_value=target),
         ):
-            loader.flash(session, d, self.home, target, True)
-            self.assertEqual(writes, [3162112, 2899968, 81920, 16384, 8192, 7634911, 0])
+            loader.flash(session, d, self.home, target, migration=migration)
+            self.assertEqual(writes, [3162112, 2899968, 81920, 16384, 8192, 3186688, 7634911, 0])
+            self.assertEqual(reads[3186688], (self.home / "userdata.img").read_bytes())
             self.assertEqual(reads[3162112][16384:16397], b"boot-recovery")
             self.assertEqual(reads[3162112][1 << 20 : (1 << 20) + 512], bytes(512))
             writes.clear()
+            with self.assertRaises(Fault):
+                loader.flash(session, d, self.home, target)
+            self.assertEqual(writes, [])
+            template = self.home / "userdata.img"
+            original = template.read_bytes()
+            template.write_bytes(bytes(len(original)))
+            with self.assertRaises(Fault):
+                loader.flash(session, d, self.home, target, migration=migration)
+            self.assertFalse(online)
+            self.assertEqual(writes, [])
+            template.write_bytes(original)
+            reads[8192] = bytes(4 * 1024 * 1024)
+            loader.flash(session, d, self.home, d)
+            self.assertEqual(writes, [40960, 16384])
+            writes.clear()
             reads[0] = b"wrong"
             with self.assertRaises(Fault):
-                loader.flash(session, d, self.home, target, True)
+                loader.flash(session, d, self.home, target, migration=migration)
             self.assertEqual(writes, [])
 
     def test_real_review_binding_and_signed_receipt(self):

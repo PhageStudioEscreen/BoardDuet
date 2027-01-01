@@ -19,9 +19,17 @@ from boardduet.core import ROOT, Fault, https_context, require
 from boardduet.updates import version_tuple
 
 BASE = "https://github.com/PhageStudioEscreen/sdk/releases/download/"
-CHANNEL = BASE + "ota-191-stable/boardduet.json"
-DOMAIN = b"BoardDuet USB migration v1\n"
-LIMITS = {"uboot": 4 << 20, "recovery": 128 << 20, "boot": 32 << 20, "rootfs": 1376 << 20}
+STABLE = BASE + "ota-191-stable/"
+CHANNEL = STABLE + "boardduet.json"
+USB_PACKAGE = STABLE + "escreen-191-emmc-usb.zip"
+DOMAIN = b"BoardDuet USB migration v2\n"
+LIMITS = {
+    "uboot": 4 << 20,
+    "recovery": 128 << 20,
+    "boot": 32 << 20,
+    "rootfs": 1376 << 20,
+    "userdata": 128 << 20,
+}
 TRUST = ROOT / "boardduet/escreen-ota.pub"
 
 
@@ -68,12 +76,15 @@ def fetch(url, limit, output, progress):
 
 
 def verify_manifest(raw, device):
-    require(
-        TRUST.is_file(), "NO_KEY", "此工作台未配置正式固件公钥，请使用配套的官方 BoardDuet，未重启键盘。"
-    )
+    require(TRUST.is_file(), "NO_KEY", "此工作台未配置正式固件公钥，请使用配套的官方 BoardDuet，未重启键盘。")
     loader.check(len(raw) <= 16384)
     envelope = json.loads(raw)
     obj = envelope["signed"]
+    require(
+        obj.get("format") == "boardduet.usb.v2",
+        "BAD_IMAGE",
+        "请选择配套的 USB 首次升级包。本次升级将清空键盘上的数据。",
+    )
     key = load_pem_public_key(TRUST.read_bytes())
     loader.check(isinstance(key, Ed25519PublicKey))
     key.verify(
@@ -81,8 +92,8 @@ def verify_manifest(raw, device):
         DOMAIN + json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False).encode(),
     )
     loader.check(
-        obj["format"] == "boardduet.usb.v1"
-        and obj.get("usb_verify") == 1
+        obj.get("usb_verify") == 2
+        and obj.get("wipe_userdata") is True
         and obj["model"] == "escreen-191-emmc"
         and obj["layout"] == "emmc-191-r1-1376"
         and obj["channel"] == "stable"
@@ -107,7 +118,7 @@ def verify_manifest(raw, device):
 
 
 def extract(path, folder, device, expected=None):
-    loader.check(path.stat().st_size <= 1600 << 20)
+    loader.check(path.stat().st_size <= 1700 << 20)
     with zipfile.ZipFile(path) as z:
         loader.check(sorted(z.namelist()) == sorted(["boardduet.json", *(n + ".img" for n in LIMITS)]))
         loader.check(z.getinfo("boardduet.json").file_size <= 16384)
@@ -125,6 +136,7 @@ def extract(path, folder, device, expected=None):
                     dest.write(buf)
             loader.check(h.hexdigest() == row["sha256"])
     loader.verify_images(folder, "compact")
+    loader.check_ext4(folder / "userdata.img")
     return meta
 
 
@@ -146,19 +158,21 @@ def restart(session):
 
 
 def upgrade(session, d, path, meta):
-    session.update("请选择一个新文件，保存升级前的系统备份…")
+    session.update("请保存旧系统备份（不含用户分区，不能直接恢复到新布局）…")
     backup = files.choose("system", True)
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         if not path:
             path = folder / "firmware.zip"
-            url = BASE + "firmware-v" + meta["version"] + "/escreen-191-emmc-usb.zip"
+            # A renewed authorization has a new embedded receipt, even for the same version.
             with path.open("xb") as out:
-                fetch(url, 1600 << 20, out, session.update)
+                fetch(USB_PACKAGE, 1700 << 20, out, session.update)
         session.update("正在核对固件签名和全部镜像…")
         extract(path, folder, d, meta)
         loader.snapshot(session, d, backup)
-        return loader.flash(session, d, folder, dict(layout="compact", version=meta["version"]), True)
+        return loader.flash(
+            session, d, folder, dict(layout="compact", version=meta["version"]), migration=meta
+        )
 
 
 def request(session, op, p, d):
@@ -188,7 +202,9 @@ def request(session, op, p, d):
                 out.seek(0)
                 meta = verify_manifest(out.read(), d)
         return session.prepare(
-            "upgrade", dict(version=meta["version"]), lambda: upgrade(session, d, path, meta)
+            "upgrade",
+            dict(version=meta["version"], wipe_userdata=True),
+            lambda: upgrade(session, d, path, meta),
         )
     require(d["ota"], "UNSUPPORTED", "此键盘没有在线更新服务，请使用配套系统。")
     if op == "localFirmware":

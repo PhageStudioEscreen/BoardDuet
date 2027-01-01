@@ -14,10 +14,11 @@ import uuid
 import zlib
 
 from boardduet import simple_files as files
-from boardduet.core import Fault, require
+from boardduet.core import Fault, digest, require
 
 MIB = 1024 * 1024
 SIZES = {"legacy": (12 * MIB, 1536 * MIB), "compact": (32 * MIB, 1376 * MIB)}
+USERDATA_START = 3186688
 OLD = [(8192, 8192, "uboot"), (16384, 24576, "boot"), (40960, 3145728, "rootfs")]
 NEW = [
     (8192, 8192, "uboot"),
@@ -33,7 +34,7 @@ def check(ok):
 
 
 def tables(primary, secondary, count, legacy=True):
-    """Preserve disk ID, userdata GUID, start, end, flags and protective MBR."""
+    """Keep GPT identifiers and extents. USB migration replaces the userdata filesystem separately."""
     check(len(primary) == 34 * 512 and len(secondary) == 33 * 512 and primary[510:512] == b"\x55\xaa")
     a = primary[1024:]
     check(a == secondary[:-512])
@@ -49,7 +50,7 @@ def tables(primary, secondary, count, legacy=True):
         crc = struct.unpack_from("<I", h, 16)[0]
         put(h, 16, 0)
         check(zlib.crc32(h[:92]) == crc)
-    layout = (OLD if legacy else NEW) + [(3186688, count - 3186721, "userdata")]
+    layout = (OLD if legacy else NEW) + [(USERDATA_START, count - USERDATA_START - 33, "userdata")]
     rows = []
     for i, (pos, size, name) in enumerate(layout):
         row = bytearray(a[i * 128 : i * 128 + 128])
@@ -78,13 +79,7 @@ def tables(primary, secondary, count, legacy=True):
     return tables(*result, count, False)
 
 
-def verify_images(folder, layout):
-    boot = folder / "boot.img"
-    with boot.open("rb") as f:
-        head = f.read(4096)
-    magic, n = struct.unpack_from(">II", head)
-    check(magic == 0xD00DFEED and 40 <= n < 4096 and n % 512 == 0)
-    root = folder / "rootfs.img"
+def check_ext4(root):
     with root.open("rb") as f:
         f.seek(1024)
         sb = f.read(1024)
@@ -92,6 +87,16 @@ def verify_images(folder, layout):
     check(struct.unpack_from("<I", sb, 24)[0] <= 6)
     blocks = struct.unpack_from("<I", sb, 4)[0]
     check(0 < blocks * (1024 << struct.unpack_from("<I", sb, 24)[0]) <= root.stat().st_size)
+
+
+def verify_images(folder, layout):
+    boot = folder / "boot.img"
+    with boot.open("rb") as f:
+        head = f.read(4096)
+    magic, n = struct.unpack_from(">II", head)
+    check(magic == 0xD00DFEED and 40 <= n < 4096 and n % 512 == 0)
+    root = folder / "rootfs.img"
+    check_ext4(root)
     for path, limit in zip((boot, root), SIZES[layout]):
         check(0 < path.stat().st_size <= limit and not path.stat().st_size % 512)
     return (b"PGSOK001" + hashlib.sha256(head[:n]).digest()).ljust(512, b"\0")
@@ -132,9 +137,7 @@ def snapshot(session, d, path):
             done = 0
             for raw in stream(b, d, ["cat", f"/dev/mmcblk0p{index}"], n):
                 done += len(raw)
-                session.update(
-                    ("备份启动分区" if index == 2 else "备份系统分区") + f" · {done * 100 // n}%"
-                )
+                session.update(("备份启动分区" if index == 2 else "备份系统分区") + f" · {done * 100 // n}%")
                 data = stream_zip.compress(raw)
                 if data:
                     yield data
@@ -211,7 +214,8 @@ def pending_message(d, envelope):
     return bytes(misc)
 
 
-def flash(session, d, folder, expected, migrate=False):
+def flash(session, d, folder, expected, *, migration=None):
+    migrate = migration is not None
     b = session.board
     check(not b.pending and not b.enumerate("rockusb", strict_empty=True))
     session.probe()
@@ -230,7 +234,22 @@ def flash(session, d, folder, expected, migrate=False):
             )
         )
         primary, secondary = tables(before, tail, d["sectors"])
-        message = pending_message(d, json.loads((folder / "boardduet.json").read_bytes()))
+        # Backup may take minutes. Recheck the exact reviewed authorization before rebooting.
+        from boardduet.simple_system import verify_manifest
+
+        raw = (folder / "boardduet.json").read_bytes()
+        check(verify_manifest(raw, d) == migration and migration["wipe_userdata"] is True)
+        check(migration["version"] == expected["version"])
+        for part, row in migration["images"].items():
+            image = folder / (part + ".img")
+            check(image.stat().st_size == row["bytes"] and digest(image) == row["sha256"])
+        userdata = folder / "userdata.img"
+        template = migration["images"]["userdata"]
+        check(template["bytes"] <= (d["sectors"] - 33 - USERDATA_START) * 512)
+        check_ext4(userdata)
+        message = pending_message(d, json.loads(raw))
+    else:
+        check(d["layout"] == expected["layout"])
     session.update("正在从 USB 连接切换到刷机模式…")
     session.probe()
     b.close_console()
@@ -266,7 +285,17 @@ def flash(session, d, folder, expected, migrate=False):
         check(
             n
             and n % 512 == 0
-            and (sector + n // 512 <= 3186688 or sector == d["sectors"] - 33 and n == 33 * 512)
+            and (
+                sector + n // 512 <= USERDATA_START
+                or (migrate and sector == d["sectors"] - 33 and n == 33 * 512)
+                or (
+                    migrate
+                    and sector == USERDATA_START
+                    and f == userdata
+                    and n == template["bytes"]
+                    and sector + n // 512 <= d["sectors"] - 33
+                )
+            )
         )
         tool("wl", hex(sector), hex(n // 512), f)
 
@@ -286,6 +315,9 @@ def flash(session, d, folder, expected, migrate=False):
     if migrate:
         write(8192, folder / "uboot.img")
         compare(8192, (folder / "uboot.img").read_bytes())
+        session.update("正在清空键盘用户数据并初始化新分区，请勿断电…")
+        check(digest(userdata) == template["sha256"])
+        write(USERDATA_START, userdata)
         write(d["sectors"] - 33, secondary)
         write(0, primary)
         compare(0, primary)
