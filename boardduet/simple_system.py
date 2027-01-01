@@ -19,7 +19,9 @@ from boardduet.core import ROOT, Fault, https_context, require
 from boardduet.updates import version_tuple
 
 BASE = "https://github.com/PhageStudioEscreen/sdk/releases/download/"
-CHANNEL = BASE + "ota-191-stable/boardduet.json"
+STABLE = BASE + "ota-191-stable/"
+CHANNEL = STABLE + "boardduet.json"
+USB_PACKAGE = STABLE + "escreen-191-emmc-usb.zip"
 DOMAIN = b"BoardDuet USB migration v2\n"
 LIMITS = {
     "uboot": 4 << 20,
@@ -162,9 +164,9 @@ def upgrade(session, d, path, meta):
         folder = Path(tmp)
         if not path:
             path = folder / "firmware.zip"
-            url = BASE + "firmware-v" + meta["version"] + "/escreen-191-emmc-usb.zip"
+            # A renewed authorization has a new embedded receipt, even for the same version.
             with path.open("xb") as out:
-                fetch(url, 1700 << 20, out, session.update)
+                fetch(USB_PACKAGE, 1700 << 20, out, session.update)
         session.update("正在核对固件签名和全部镜像…")
         extract(path, folder, d, meta)
         loader.snapshot(session, d, backup)

@@ -178,6 +178,26 @@ class SimpleTests(unittest.TestCase):
             self.assertEqual(len(loader.unpack_backup(self.b, p, d, self.home)), 512)
         self.assertEqual((self.home / "rootfs.img").read_bytes(), root)
 
+    def test_renewed_media_must_match_the_reviewed_receipt(self):
+        from types import SimpleNamespace
+        from boardduet import simple_system as system
+
+        session = SimpleNamespace(update=lambda text: None)
+        plan = {"version": "0.9.5", "sequence": 17}
+        with (
+            patch.object(files, "choose", return_value=self.home / "copy"),
+            patch.object(system, "fetch") as download,
+            patch.object(system, "extract", side_effect=Fault("CHANGED", "changed")) as verify,
+            patch.object(loader, "snapshot") as backup,
+            patch.object(loader, "flash") as flash,
+        ):
+            with self.assertRaises(Fault):
+                system.upgrade(session, {"layout":"legacy"}, None, plan)
+            self.assertEqual(download.call_args.args[0], system.BASE + "ota-191-stable/escreen-191-emmc-usb.zip")
+            self.assertEqual(verify.call_args.args[-1], plan)
+            backup.assert_not_called()
+            flash.assert_not_called()
+
     def test_usb_reset_needs_a_distinct_confirmation(self):
         self.info.update(fixture(True))
         self.req("detect")
