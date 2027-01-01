@@ -46,7 +46,9 @@
 .basic dialog code{overflow-wrap:anywhere;user-select:all;font:13px/1.7 var(--mono)}
 .basic dialog input:not([type=checkbox]){width:100%;margin-top:6px}
 .basic .danger{color:#ae463b}
-#review .danger{color:white;background:#b24134;border-color:#b24134}
+#route.danger,#reviewBody strong.danger{display:block;background:#fff3ef;border-radius:8px;padding:10px 12px;color:#9a382b}
+#review button.danger:disabled{color:#6c767c;background:#e1e7e9;border-color:transparent}
+#review button.danger:not(:disabled){color:white;background:#b24134;border-color:#b24134}
 #records{padding:12px 16px;background:#f5f9f9;border-radius:9px}
 #records .item{padding:9px 0}
 #records .item:first-child{border:none}

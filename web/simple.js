@@ -83,8 +83,9 @@ function showDevice(d){
   if(net.route===false)alerts.push("请连接 Wi-Fi 或开启 USB 网络共享。电脑联网时仍可查询和安装官方应用。");
   if(net.clock_missing)alerts.push("键盘时间尚未同步，可能影响安全连接和定时备份。");
   $("noticeText").textContent=alerts.join("");
+  $("route").classList.toggle("danger",d?.layout==="legacy");
   $("route").textContent=!d?"连接键盘后，将根据当前系统选择升级方式。":d.layout==="legacy"?
-    "首次升级需要电脑协助。先保存系统备份，确认后键盘会自动进入 USB 刷机模式，完成后恢复连接。":
+    "首次升级将通过 USB 重新分区，清空键盘上的所有用户数据。请先在「备份与恢复」中导出配置，并将存档和文件另存到电脑。":
     "键盘可独立联网检查并下载。没有可用网络时，也可以选择电脑上的签名升级包。";
   $("appRows").replaceChildren();$("records").hidden=true;
   $("source").replaceChildren(new Option("已安装应用",""),new Option("官方软件源","official"));
@@ -151,8 +152,12 @@ const risks={unofficial:"来自非官方发布者，应用可在键盘上运行�
   replace_release:"会更新原有正式版备份。",exit_app:"将关闭正在运行的应用。",remove_app:"卸载程序，保留个人数据。",remove_system:"这是预装应用，卸载后相关功能将无法使用。"};
 async function confirmPlan(plan){
   const d=plan.details,k=plan.kind;
+  if(k==="upgrade"&&d.wipe_userdata!==true){
+    await request("cancel",{review:plan.review});
+    throw Error("请更新 BoardDuet 后重新检查首次升级包。");
+  }
   const titles={syncClock:"使用电脑时间校准键盘",remove:"卸载应用",restoreApp:"恢复正式版",subscribe:"添加软件源",localApp:"安装本地应用",install:"安装应用",import:"导入配置备份",
-    restart:"重新启动键盘",upgrade:"首次升级系统",systemRestore:"恢复系统备份",installFirmware:"备份并安装系统更新"};
+    restart:"重新启动键盘",upgrade:"清空数据并升级",systemRestore:"恢复系统备份",installFirmware:"备份并安装系统更新"};
   const verb=d.backup_only?(d.backup_current?"更新正式版备份":"保存正式版备份"):titles[k];
   const body=$("reviewBody");body.replaceChildren();$("reviewTitle").textContent=verb;
   if(k==="syncClock"){
@@ -164,8 +169,9 @@ async function confirmPlan(plan){
   }else if(k==="restart")body.append(el("p","未保存的操作会丢失。若有待恢复项目，将在启动时核对并恢复。"));
   else if(["upgrade","systemRestore","installFirmware"].includes(k)){
     body.append(el("strong","EScreen 1.91 · "+(d.version||"未标记版本")));
+    if(k==="upgrade")body.append(el("strong","将清空键盘上的设置、存档、个人文件、机内备份及后装应用，无法撤销。","danger"));
     if(d.notes)body.append(el("p",d.notes));
-    body.append(el("p",k==="upgrade"?"将先保存系统备份，再进入 Loader 更新分区布局与系统。保留用户分区，但后装应用、Wi-Fi 和授权可能需要重新配置。旧布局备份不能直接覆盖新布局。":
+    body.append(el("p",k==="upgrade"?"将先另存旧系统备份，再通过 USB 重新分区。系统备份不含用户分区，也不能在新布局直接恢复。若尚未导出配置或另存重要文件，请先取消。":
       k==="systemRestore"?"将进入 Loader 覆盖启动和系统分区，包括应用、网络与信任配置。不会回退用户分区或存档。":
       "将先备份，再重启到恢复环境安装。请保持供电，切勿拔线。"));
     body.append(el("p","中断写入可能导致键盘无法启动。","danger"));
@@ -177,14 +183,15 @@ async function confirmPlan(plan){
     if(d.publisher&&d.source!=="official")body.append(el("code",d.publisher));
   }
   const ok=$("approve");
-  ok.textContent=verb;ok.classList.toggle("danger",k==="remove"||k==="systemRestore");ok.disabled=false;
+  ok.textContent=verb;ok.classList.toggle("danger",k==="remove"||k==="systemRestore"||k==="upgrade");ok.disabled=false;
   if(k==="subscribe"||["upgrade","systemRestore","installFirmware"].includes(k)||d.risks?.includes("unofficial")){
     const label=el("label","","check"),box=el("input");box.type="checkbox";
-    label.append(box,el("span",k==="subscribe"?"我已核对上述完整指纹":"我了解并接受本次操作的影响"));body.append(label);
+    label.append(box,el("span",k==="subscribe"?"我已核对上述完整指纹":k==="upgrade"?"我确认清空键盘上的全部用户数据":"我了解并接受本次操作的影响"));body.append(label);
     ok.disabled=true;box.onchange=()=>ok.disabled=!box.checked;
   }
   const accepted=await modal("review");
-  const r=await request(accepted?"confirm":"cancel",{review:plan.review});
+  const action=k==="upgrade"?"confirmUsbErase":"confirm";
+  const r=await request(accepted?action:"cancel",{review:plan.review});
   if(!accepted)return "";
   if(r.verified==="clock"){await detect();return "已核对键盘时间。系统仍会在联网后自动校时。";}
   if(r.phase==="rebooting"||r.verified==="restarting"){

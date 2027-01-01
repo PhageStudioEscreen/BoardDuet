@@ -165,6 +165,26 @@ class SimpleBrowser(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(await page.is_disabled("#backupSettings"))
                     await page.click('[data-pane="system"]')
                     self.assertIn("首次升级", await page.inner_text("#route"))
+                    self.assertIn("清空", await page.inner_text("#route"))
+                    with (
+                        patch("boardduet.simple_system.fetch"),
+                        patch(
+                            "boardduet.simple_system.verify_manifest",
+                            return_value={"version": "0.9.5", "wipe_userdata": True},
+                        ),
+                        patch("boardduet.simple_system.upgrade") as apply,
+                    ):
+                        await page.click("#check")
+                        await page.wait_for_selector("#review[open]")
+                        self.assertIn("机内备份", await page.inner_text("#reviewBody"))
+                        self.assertTrue(await page.is_disabled("#approve"))
+                        await shot("usb-reset")
+                        await page.check("#reviewBody input[type=checkbox]")
+                        self.assertTrue(await page.is_enabled("#approve"))
+                        self.assertIn("清空", await page.inner_text("#approve"))
+                        await page.keyboard.press("Escape")
+                        await page.wait_for_selector("#review:not([open])", state="attached")
+                        apply.assert_not_called()
                     b.run.adb = "List of devices attached\n"
                     await page.click("#refresh")
                     await page.wait_for_selector("#feedback.bad")

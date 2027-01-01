@@ -62,6 +62,25 @@ class Integration(unittest.TestCase):
                 view = system.inspect_file(doc, d)
                 system.extract(doc, self.root, d, view)
                 self.assertEqual(view["version"], "0.9.3")
+                self.assertIs(view["wipe_userdata"], True)
+                self.assertEqual(
+                    (self.root / "userdata.img").read_bytes(), (t.rockdev / "userdata.img").read_bytes()
+                )
+                envelope = json.loads((kit / "boardduet.json").read_bytes())
+                with self.assertRaises(Fault):
+                    system.verify_manifest(json.dumps({"signed": {"format": "boardduet.usb.v1"}}).encode(), d)
+                from cryptography.hazmat.primitives.serialization import load_pem_private_key
+
+                key = load_pem_private_key((t.sdk.parent / "offline.key").read_bytes(), password=None)
+                for change in (
+                    {"wipe_userdata": False},
+                    {"images": {k: v for k, v in view["images"].items() if k != "userdata"}},
+                ):
+                    body = dict(envelope["signed"], **change)
+                    raw = system.DOMAIN + json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
+                    sig = base64.b64encode(key.sign(raw)).decode()
+                    with self.assertRaises(Fault):
+                        system.verify_manifest(json.dumps(dict(signed=body, signature=sig)).encode(), d)
                 with self.assertRaises(Fault):
                     system.inspect_file(doc, dict(d, version="0.9.4"))
                 import transaction as tx
@@ -94,12 +113,15 @@ class Integration(unittest.TestCase):
                         patch.object(manifest, "KEY", system.TRUST),
                         patch.object(Path, "read_text", read),
                     ):
-                        old = (self.root / "rootfs.img").read_bytes()
-                        (self.root / "rootfs.img").write_bytes(b"x" + old[1:])
-                        with self.assertRaises(tx_error()):
-                            script.bootstrap(fd, job)
-                        self.assertEqual(tx.chunk(fd, 32, tx.BCB), tx.RECOVER)
-                        (self.root / "rootfs.img").write_bytes(old)
+                        for name in ("rootfs.img", "userdata.img"):
+                            path = self.root / name
+                            old = path.read_bytes()
+                            path.write_bytes(b"x" + old[1:])
+                            with self.assertRaises(tx_error()):
+                                script.bootstrap(fd, job)
+                            self.assertEqual(tx.chunk(fd, 32, tx.BCB), tx.RECOVER)
+                            self.assertTrue(all(tx.chunk(fd, 512, n) == bytes(512) for n in tx.SEALS))
+                            path.write_bytes(old)
                         script.bootstrap(fd, job)
                         self.assertEqual(tx.read_journal(fd)["phase"], "provisioned")
                         self.assertEqual(tx.chunk(fd, 32, tx.BCB), bytes(32))
