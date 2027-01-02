@@ -322,7 +322,7 @@ class SimpleTests(unittest.TestCase):
             patch.object(self.b, "run", runner),
             patch.object(self.b, "enumerate", devices),
             patch.object(self.b.loader, "_wait_loader", return_value="usb"),
-            patch.object(loader, "stream", return_value=[last]),
+            patch.object(loader, "stream", return_value=[last]) as read_tail,
             patch.object(loader, "usb_read", side_effect=lambda b, d, k, n: bytes(n)),
             patch.object(loader, "tables", return_value=(first, last)),
             patch.object(loader, "verify_images", return_value=bytes(512)),
@@ -331,6 +331,14 @@ class SimpleTests(unittest.TestCase):
             patch.object(loader, "reboot_wait", return_value=target),
         ):
             loader.flash(session, d, self.home, target, migration=migration)
+            # adb exec-out quotes argv itself. Extra quotes make sh look for
+            # an executable whose name is the whole dd command.
+            read_tail.assert_called_once_with(
+                self.b,
+                d,
+                ["sh", "-c", "dd if=/dev/mmcblk0 bs=512 skip=7634911 count=33 2>/dev/null"],
+                len(last),
+            )
             self.assertEqual(writes, [3162112, 2899968, 81920, 16384, 8192, 3186688, 7634911, 0])
             self.assertEqual(reads[3186688], (self.home / "userdata.img").read_bytes())
             self.assertEqual(reads[3162112][16384:16397], b"boot-recovery")
