@@ -29,10 +29,12 @@ function enable(){
   $("refresh").disabled=$("syncClock").disabled=busy;
   $("panes").inert=busy;
   for(const b of document.querySelectorAll("#panes button,#panes select"))b.disabled=!device;
+  $("upgradeStorage").hidden=!device?.ota||device.layout!=="compact";
   if(!device)return;
   $("backupSettings").disabled=!device.backups;
   for(const b of document.querySelectorAll("#apps button,#apps select"))b.disabled=!device.apps;
   $("check").disabled=$("localFirmware").disabled=!!update&&["checking","downloading","verifying","rebooting"].includes(update.phase);
+  $("archivePrevious").disabled=$("releaseSpace").disabled=$("check").disabled;
 }
 async function task(text,fn){
   if(busy)return;
@@ -127,13 +129,16 @@ function renderUpdate(r){
   if(phase==="available"||phase==="verified"){
     title=(phase==="verified"?"已下载并校验 · ":"发现新版本 · ")+r.version+"　"+size(r.total);
     note=r.notes;
-    if(phase==="available")action="下载更新";
+    if(r.missing_mib>0){
+      note="键盘可用 "+r.free_mib+" MiB，需要 "+r.required_mib+" MiB。还差 "+r.missing_mib+" MiB，请先释放升级空间。";
+      action="重新检查";
+    }else if(phase==="available")action="下载更新";
     else if(r.installable)action="安装更新";
     else note+="　请先核对配套恢复环境，尚未安装。";
   }
   if(["checking","downloading","verifying"].includes(phase)){
     title=phase==="checking"?"核对发布信息":phase==="downloading"?"正在下载更新":"正在校验更新";
-    note="请保持键盘供电。";
+    note=r.retry_after?"网络中断，稍后自动重试下载。请保持供电。":"请保持键盘供电。";
     if(r.total){
       $("meter").hidden=false;$("meter").value=100*r.done/r.total;
       note=size(r.done)+" / "+size(r.total)+(r.speed?" · "+size(r.speed)+"/s · 约 "+Math.ceil((r.total-r.done)/r.speed)+" 秒":"");
@@ -160,6 +165,7 @@ async function confirmPlan(plan){
   }
   const titles={syncClock:"使用电脑时间校准键盘",remove:"卸载应用",restoreApp:"恢复正式版",subscribe:"添加软件源",localApp:"安装本地应用",install:"安装应用",import:"导入配置备份",
     restart:"重新启动键盘",upgrade:"清空数据并升级",systemRestore:"恢复系统备份",installFirmware:"备份并安装系统更新"};
+  titles.archivePrevious="保存上版系统";titles.releaseSpace="释放升级空间";
   const verb=d.backup_only?(d.backup_current?"更新正式版备份":"保存正式版备份"):titles[k];
   const body=$("reviewBody");body.replaceChildren();$("reviewTitle").textContent=verb;
   if(k==="syncClock"){
@@ -168,6 +174,11 @@ async function confirmPlan(plan){
     body.append(el("strong",d.project),el("p","来源 "+d.id+" · "+d.count+" 个版本。请从发布者处独立核对完整公钥指纹。"),el("code",d.fingerprint));
   }else if(k==="import"){
     body.append(el("strong",d.name||"配置备份"),el("p",d.direct?"将备份并覆盖当前系统偏好，需要重启生效。":d.count+" 项 · 将加入原键盘的备份历史。导入后请再选择要恢复的项目。"));
+  }else if(k==="archivePrevious"||k==="releaseSpace"){
+    body.append(el("strong","上版系统 "+d.source));
+    if(k==="archivePrevious")body.append(el("p","将加密保存到本机并回读验证，不会删除键盘上的副本。系统备份不含用户分区，恢复时需要同一把键盘和原电脑的备份密钥。"));
+    else body.append(el("p","预计释放 "+d.reclaim_mib+" MiB。将删除上版系统的回退副本及固件下载缓存，不会删除应用、存档或配置备份。"),
+      el("strong",d.archivable?"清理后无法再从键盘取回上版系统。如需保留，请取消并先保存到电脑。":"上次清理中断，将继续清理未完成的部分。","danger"));
   }else if(k==="restart")body.append(el("p","未保存的操作会丢失。若有待恢复项目，将在启动时核对并恢复。"));
   else if(["upgrade","systemRestore","installFirmware"].includes(k)){
     body.append(el("strong","EScreen 1.91 · "+(d.version||"未标记版本")));
@@ -185,8 +196,8 @@ async function confirmPlan(plan){
     if(d.publisher&&d.source!=="official")body.append(el("code",d.publisher));
   }
   const ok=$("approve");
-  ok.textContent=verb;ok.classList.toggle("danger",k==="remove"||k==="systemRestore"||k==="upgrade");ok.disabled=false;
-  if(k==="subscribe"||["upgrade","systemRestore","installFirmware"].includes(k)||d.risks?.includes("unofficial")){
+  ok.textContent=verb;ok.classList.toggle("danger",["remove","systemRestore","upgrade","releaseSpace"].includes(k));ok.disabled=false;
+  if(k==="subscribe"||["upgrade","systemRestore","installFirmware","releaseSpace"].includes(k)||d.risks?.includes("unofficial")){
     const label=el("label","","check"),box=el("input");box.type="checkbox";
     label.append(box,el("span",k==="subscribe"?"我已核对上述完整指纹":k==="upgrade"?"我确认清空键盘上的全部用户数据":"我了解并接受本次操作的影响"));body.append(label);
     ok.disabled=true;box.onchange=()=>ok.disabled=!box.checked;
@@ -206,6 +217,8 @@ async function confirmPlan(plan){
     throw e;
   }
   if(!accepted)return "";
+  if(r.verified==="archived")return "上版系统已加密保存并回读验证，键盘上的副本仍在。";
+  if(k==="releaseSpace"&&r.cleaned===true){renderUpdate(r);return "已释放升级空间，当前可用 "+r.free_mib+" MiB。请重新检查更新。";}
   if(r.verified==="clock"){await detect();return "已核对键盘时间。系统仍会在联网后自动校时。";}
   if(r.phase==="rebooting"||r.verified==="restarting"){
     renderUpdate({phase:"rebooting"});return "已请求重启，完成后请重新检测并核对结果。";
@@ -278,11 +291,14 @@ $("sections").onclick=e=>{
 $("syncClock").onclick=()=>task("正在核对时间…",()=>review("syncClock",{}));
 $("refresh").onclick=()=>task("正在检测…",detect);
 $("check").onclick=()=>task("正在核对版本…",async()=>{
+  if(update?.missing_mib>0){renderUpdate(await request("check"));return;}
   if(update?.phase==="verified"&&update.installable)return review("installFirmware",{token:update.token,version:update.version});
   const r=update?.phase==="available"?await request("download",{token:update.token}):await request("check");
   if(r.review)return confirmPlan(r);
   renderUpdate(r);
 });
+for(const op of ["archivePrevious","releaseSpace"])
+  $(op).onclick=()=>task("正在核对上次升级和保护备份…",()=>review(op,{}));
 $("source").onchange=()=>task("正在查询软件源…",()=>loadApps());
 $("loadApps").onclick=()=>task("正在刷新应用…",()=>loadApps(true));
 $("addSource").onclick=async()=>{

@@ -9,6 +9,7 @@ from pathlib import Path
 import zipfile
 
 from boardduet.simple_loader import check
+from boardduet.core import require
 from boardduet.simple_system import check_firmware
 
 NAMES = {part: f"escreen-191-emmc-{part}.img.gz" for part in ("boot", "rootfs")}
@@ -30,6 +31,9 @@ def prepare(session, path):
     release = json.loads(base64.b64decode(data["channel.json"]))["signed"]["release"]
     check_firmware(rootfs=release["images"]["rootfs"]["raw_sha256"])
     check(request["sizes"] == sizes)
+    require(not request["missing_mib"], "NO_SPACE",
+            f"键盘可用 {request['free_mib']} MiB，离线升级需要 {request['required_mib']} MiB。"
+            "请先在系统更新页面释放升级空间。")
 
     def send():
         with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(path) as z:

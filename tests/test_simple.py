@@ -151,6 +151,49 @@ class SimpleTests(unittest.TestCase):
             self.assertFalse(self.req("confirm", review=key)["ok"])
             self.assertEqual(dep.applied, [])
 
+    def test_previous_stream_accepts_windows_newlines_and_rejects_truncation(self):
+        import base64
+        import contextlib
+        import io
+        from types import SimpleNamespace
+
+        payload = zlib.compress(bytes(range(256)) * 100)
+        frame = b"BD-PRIOR-2\r\n" + base64.b64encode(payload) + b"\r\n"
+        end = b"END " + hashlib.sha256(payload).hexdigest().encode() + b"\r\n"
+        for stream, good in [(frame + end, True), (frame, False), (frame + end + b"x", False),
+                             (frame + b"END bad\n", False), (b"error\n", False)]:
+            child = SimpleNamespace(stdout=io.BytesIO(stream), wait=lambda: 0)
+            with patch.object(usb, "_channel", return_value=contextlib.nullcontext(child)):
+                if good:
+                    self.assertEqual(b"".join(usb.previous(None, None, None, None)), payload)
+                else:
+                    with self.assertRaises(Fault):
+                        list(usb.previous(None, None, None, None))
+
+    def test_release_uses_only_the_reviewed_device_plan_once(self):
+        from unittest.mock import Mock
+
+        self.req("detect")
+        action = Mock(return_value=dict(cleaned=True))
+        def exchange(tool, serial, op, device="", params=None):
+            if op == "info":
+                return self.info
+            self.assertEqual(op, "ota")
+            if params == {"op": "storage"}:
+                return dict(token="a" * 64, source="0.9.2", reclaim_mib=1580, archivable=True)
+            return action(params)
+        self.exchange.side_effect = exchange
+        self.assertFalse(self.req("releaseSpace", token="a"*64)["ok"])
+        plan = self.req("releaseSpace")["result"]
+        self.assertNotIn("token", plan["details"])
+        self.req("cancel", review=plan["review"])
+        self.assertFalse(self.req("confirm", review=plan["review"])["ok"])
+        action.assert_not_called()
+        plan = self.req("releaseSpace")["result"]
+        self.assertTrue(self.req("confirm", review=plan["review"])["ok"])
+        self.assertFalse(self.req("confirm", review=plan["review"])["ok"])
+        action.assert_called_once_with(dict(op="release", token="a"*64))
+
     def test_backup_integrity(self):
         p = self.home / "test.bdconfig"
         files.save_file(self.home, p, "config", "device", [b"ab", b"cd"])
@@ -328,6 +371,25 @@ class SimpleTests(unittest.TestCase):
             self.assertEqual((self.home / "rootfs.img").read_bytes(), root)
         with self.assertRaises(Fault):
             files.original(self.home, source, dict(data, device="different"))
+
+        from boardduet import simple_system
+        prior = self.home / "previous.bdsystem"
+        packed = zlib.compress(boot + root)
+        frames = [packed[i:i+files.CHUNK] for i in range(0, len(packed), files.CHUNK)]
+        plan = dict(source="0.9.2", token="b"*64, hashes=dict(
+            boot=hashlib.sha256(boot).hexdigest(), rootfs="0"*64))
+        with (patch.dict(loader.SIZES, compact=(len(boot), len(root))),
+              patch.object(files, "choose", return_value=prior),
+              patch.object(usb, "previous", return_value=frames)):
+            device = dict(data, layout="compact")
+            with self.assertRaises(Fault):
+                simple_system.archive_previous(s, device, plan)
+            self.assertFalse(prior.exists())
+            plan["hashes"]["rootfs"] = hashlib.sha256(root).hexdigest()
+            self.assertEqual(simple_system.archive_previous(s, device, plan)["verified"], "archived")
+            self.assertEqual(files.original(self.home, prior, device)["version"], "0.9.2")
+            with self.assertRaises(FileExistsError):
+                simple_system.archive_previous(s, device, plan)
 
     def test_loader_handoff_is_bound_and_fail_closed(self):
         from types import SimpleNamespace

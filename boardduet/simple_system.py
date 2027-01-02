@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
 import time
@@ -190,7 +191,41 @@ def upgrade(session, d, path, meta):
         )
 
 
+def archive_previous(session, d, plan):
+    path = files.choose("system", True)
+    session.probe()
+    previous = dict(d, version=plan["source"])
+    session.update("正在加密保存上版系统，键盘上的副本会保留…")
+    stream = usb.previous(session.board.tools["adb"], d["adb"], d["device"], plan["token"])
+    # Never expose a selectable backup until the authenticated stream has
+    # been unpacked and checked against both hashes from this transaction.
+    with tempfile.TemporaryDirectory(dir=path.parent) as staging, tempfile.TemporaryDirectory() as tmp:
+        saved = Path(staging) / "previous.partial"
+        files.save_file(session.board.state, saved, "system", previous, stream)
+        session.update("正在解密回读，核对两个分区的内容…")
+        folder = Path(tmp)
+        loader.unpack_backup(session.board, saved, previous, folder)
+        for name in ("boot", "rootfs"):
+            require(loader.digest(folder / (name + ".img")) == plan["hashes"][name],
+                    "BAD_BACKUP", "机外副本回读不一致，键盘上的原副本已保留。")
+        if os.name == "nt":
+            saved.rename(path)  # Windows rename never replaces an existing destination.
+        else:
+            os.link(saved, path)
+    return {"verified": "archived"}
+
+
 def request(session, op, p, d):
+    if op in ("archivePrevious", "releaseSpace"):
+        require(d["layout"] == "compact" and d["ota"], "UNSUPPORTED", "这把键盘没有可管理的升级副本。")
+        plan = session.call("ota", {"op": "storage"})
+        require(usb.HEX.fullmatch(plan["token"]) and version_tuple(plan["source"]),
+                "BAD_REPLY", "无法确认上版系统，未清理。")
+        details = {k: plan[k] for k in ("source", "reclaim_mib", "archivable")}
+        if op == "archivePrevious":
+            require(plan["archivable"], "NO_PREVIOUS", "上版副本已进入清理阶段，不能再导出。")
+            return session.prepare(op, details, lambda: archive_previous(session, d, plan))
+        return session.prepare(op, details, lambda: session.call("ota", {"op": "release", "token": plan["token"]}))
     if op == "systemBackup":
         return loader.snapshot(session, d, files.choose("system", True))
     if op == "systemRestore":

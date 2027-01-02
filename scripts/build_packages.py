@@ -15,7 +15,7 @@ from boardduet.web_assets import WEB_FILES
 
 OUT = ROOT / "dist" / "release"
 COMMON = """
-boardduet/simple.py boardduet/simple_relay.py boardduet/simple_device.py boardduet/simple_loader.py boardduet/simple_system.py boardduet/simple_offline.py boardduet/simple_files.py boardduet/simple_transport.py
+boardduet/simple.py boardduet/simple_relay.py boardduet/simple_device.py boardduet/ota_upkeep.py boardduet/simple_loader.py boardduet/simple_system.py boardduet/simple_offline.py boardduet/simple_files.py boardduet/simple_transport.py
 boardduet/__init__.py boardduet/__main__.py boardduet/backend.py boardduet/core.py
 boardduet/events.py boardduet/serial_port.py boardduet/storage.py boardduet/server.py boardduet/loader.py
 boardduet/programs.py boardduet/program_memory.py boardduet/program_bridge.py boardduet/pgs.py boardduet/adb_files.py boardduet/transfers.py

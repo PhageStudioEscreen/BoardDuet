@@ -36,6 +36,15 @@ class SimpleBrowser(unittest.IsolatedAsyncioTestCase):
                 if op == "syncClock":
                     return dict(verified="clock")
                 if op == "ota":
+                    if params["op"] == "storage":
+                        return dict(token="d" * 64, source="0.9.2", archivable=True, reclaim_mib=1593)
+                    if params["op"] == "release":
+                        self.assertEqual(params["token"], "d" * 64)
+                        calls.append("released")
+                        return dict(phase="idle", current="0.9.3", free_mib=2013, cleaned=True)
+                    if "low_space" in calls:
+                        return dict(phase="verified", version="0.9.4", total=123456, installable=False,
+                                    free_mib=420, required_mib=1664, missing_mib=1244, token="c" * 64)
                     if params["op"] == "status" and "bad_media" in calls:
                         return dict(phase="verified", installable=True, version="0.9.5",
                                     token="8d5244070d91b7830c362c04510e32198f77cfb96c7eeab23a71df69912d4ce9")
@@ -135,6 +144,24 @@ class SimpleBrowser(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(await page.inner_text("#check"), "重新检查")
                     self.assertTrue(await page.is_visible("#connected.up"))
                     calls.remove("bad_media")
+                    calls.append("low_space")
+                    await page.click("#refresh")
+                    await page.wait_for_selector('#releaseText:has-text("1244 MiB")')
+                    self.assertEqual(await page.inner_text("#check"), "重新检查")
+                    await page.click("#archivePrevious")
+                    await page.wait_for_selector('#review[open] #reviewBody:has-text("0.9.2")')
+                    await page.keyboard.press("Escape")
+                    await page.click("#releaseSpace")
+                    await page.wait_for_selector('#review[open] #reviewBody:has-text("1593 MiB")')
+                    self.assertTrue(await page.is_disabled("#approve"))
+                    await page.keyboard.press("Escape")
+                    self.assertNotIn("released", calls)
+                    await page.click("#releaseSpace")
+                    await page.check("#review[open] #reviewBody input[type=checkbox]")
+                    await page.click("#approve")
+                    await page.wait_for_selector('#feedback:has-text("2013 MiB")')
+                    self.assertEqual(calls.count("released"), 1)
+                    calls.remove("low_space")
                     await page.click("#check")
                     await page.wait_for_selector("#check:has-text('下载更新')")
                     await page.click('[data-pane="apps"]')

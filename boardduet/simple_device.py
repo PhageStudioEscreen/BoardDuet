@@ -430,6 +430,75 @@ def archive(op, p):
             return {"verified": "imported"}
 
 
+def upkeep_module():
+    # 0.9.5/6 do not ship storage management. Load only the frozen adapter
+    # attached by simple_transport; newer firmware owns its own policy.
+    if Path("/usr/libexec/pgs/ota/upkeep.py").is_file() or "_OTA_HELPER" not in globals():
+        import upkeep
+        return upkeep
+    import types
+
+    helper = types.ModuleType("upkeep")
+    exec(_OTA_HELPER, helper.__dict__)
+    return helper
+
+
+def export_previous(token):
+    import updater
+    import transaction as tx
+    import zlib
+
+    check(isinstance(token, str) and re.fullmatch("[a-f0-9]{64}", token), "BAD_INPUT")
+    with upkeep_module().reviewed(updater.device(), token) as (plan, folder, *_):
+        check(plan["archivable"], "BAD_BACKUP")
+        out = sys.stdout.buffer
+        out.write(b"BD-PRIOR-2\n")
+        stream = zlib.compressobj(1)
+        wire = hashlib.sha256()
+
+        def emit(blob):
+            if blob:
+                wire.update(blob)
+                out.write(base64.b64encode(blob) + b"\n")
+
+        for part in ("boot", "rootfs"):
+            h = hashlib.sha256()
+            with os.fdopen(os.open(folder / (part + ".old"), os.O_RDONLY | os.O_NOFOLLOW), "rb") as src:
+                check(os.fstat(src.fileno()).st_size == tx.SIZES[part], "CHANGED")
+                while block := src.read(256 * 1024):
+                    h.update(block)
+                    emit(stream.compress(block))
+            check(h.hexdigest() == plan["hashes"][part], "BAD_BACKUP")
+        emit(stream.flush())
+        out.write(b"END " + wire.hexdigest().encode("ascii") + b"\n")
+        out.flush()
+
+
+def ota_request(p):
+    import updater
+
+    helper = upkeep_module()
+    client = updater.device()
+    if p == {"op": "storage"}:
+        return helper.review(client)
+    if p.get("op") == "release" and set(p) == {"op", "token"}:
+        return helper.release(client, p["token"])
+    if p.get("op") in ("install", "download"):
+        row = helper.decorate(client, client.status())
+        check(not row.get("missing_mib"), "NO_SPACE")
+    if p.get("op") == "install":
+        # The 0.9.6 launcher lacks the package client's import path. Invoke
+        # the same locked updater with the adapter's complete system path.
+        return client.request(p)
+    r = subprocess.run(
+        ["/usr/bin/pgs-ota", "request"], input=json.dumps(p).encode() + b"\n",
+        capture_output=True, timeout=600,
+    )
+    data = json.loads(r.stdout)
+    check(r.returncode == 0 and data["ok"], data.get("error", "UNKNOWN"))
+    return helper.decorate(client, data["result"])
+
+
 def local_update(op, p):
     import updater
     import transfer
@@ -497,10 +566,12 @@ def local_update(op, p):
         r = body["release"]
         check(r and manifest.version(r["version"]) > manifest.version(c.current), "NOT_NEWER")
         sizes = {k: v["bytes"] for k, v in r["images"].items()}
+        helper = upkeep_module()
         if op == "local.review":
-            return dict(version=r["version"], notes=r["notes"], sizes=sizes)
+            return dict(version=r["version"], notes=r["notes"], sizes=sizes,
+                        **helper.capacity(c, r["images"], offline=True))
         if op == "local.begin":
-            transfer.space(c.folder, sum(sizes.values()) + (1536 << 20))
+            helper.check_space(c, r["images"], offline=True)
             staging.mkdir(mode=0o700)
             return {}
         check(op == "local.install")
@@ -510,6 +581,7 @@ def local_update(op, p):
             check(path.is_file() and not path.is_symlink() and path.stat().st_nlink == 1)
             path.chmod(0o600)
             transfer.verify(path, img)
+        helper.check_space(c)
         (c.folder / "verified.json").unlink(missing_ok=True)
         for part in sizes:
             (staging / (part + ".gz")).replace(c.folder / (part + ".gz"))
@@ -612,16 +684,11 @@ def main(req):
         return {}
     if op.startswith("local."):
         return local_update(op, p)
+    if op == "archivePrevious":
+        export_previous(p["token"])
+        raise SystemExit(0)
     if op == "ota":
-        r = subprocess.run(
-            ["/usr/bin/pgs-ota", "request"],
-            input=json.dumps(p).encode() + b"\n",
-            capture_output=True,
-            timeout=600,
-        )
-        data = json.loads(r.stdout)
-        check(r.returncode == 0 and data["ok"], data.get("error", "UNKNOWN"))
-        return data["result"]
+        return ota_request(p)
     if op in ("catalog", "inspect", "subscribe", "offer", "apply"):
         if (
             op in ("inspect", "subscribe")
