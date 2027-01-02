@@ -103,6 +103,7 @@ async function readUpdate(){
     // A previous OTA failure must not turn a successful USB connection or
     // clock adjustment into an error. Keep it on the firmware card.
     if(e.code==="UPDATE_FAILED")return {phase:"error",message:e.message};
+    if(e.code==="BLOCKED_FIRMWARE")return {phase:"blocked",message:e.message};
     throw e;
   }
 }
@@ -120,6 +121,7 @@ function renderUpdate(r){
   let title="检查官方系统版本",note="只检查版本，不会自动安装。",action="检查更新";
   $("meter").hidden=true;
   if(phase==="error"){title="上次更新检查未完成";note=r.message;action="重新检查";}
+  if(phase==="blocked"){title="此固件有已知问题，已停止安装";note=r.message;action="重新检查";}
   if(phase==="current"){title="已是最新版本";note="当前系统已与官方更新目录核对。";}
   if(phase==="withdrawn"){title="当前没有可用更新";note="请稍后重新检查。";}
   if(phase==="available"||phase==="verified"){
@@ -191,7 +193,18 @@ async function confirmPlan(plan){
   }
   const accepted=await modal("review");
   const action=k==="upgrade"?"confirmUsbErase":"confirm";
-  const r=await request(accepted?action:"cancel",{review:plan.review});
+  let r;
+  try{
+    r=await request(accepted?action:"cancel",{review:plan.review});
+  }catch(e){
+    if(accepted&&["upgrade","systemRestore"].includes(k)&&(e.code==="RESULT_UNKNOWN"||!e.code)){
+      showDevice(null);
+      $("connected").textContent="等待重新检测";
+      $("deviceDesc").textContent="未能确认键盘是否已启动。请保持供电，看到桌面后点击「重新检测」。";
+      throw Object.assign(new Error("未能核对系统版本，请勿重复刷写。若键盘显示错误，请记下屏幕提示。"),{code:"RESULT_UNKNOWN"});
+    }
+    throw e;
+  }
   if(!accepted)return "";
   if(r.verified==="clock"){await detect();return "已核对键盘时间。系统仍会在联网后自动校时。";}
   if(r.phase==="rebooting"||r.verified==="restarting"){

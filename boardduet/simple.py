@@ -165,7 +165,13 @@ class Session:
                         "请刷新页面，重新确认操作和数据清空提示。",
                     )
                     self.progress = "正在执行，请保持键盘连接…"
-                    return pending[3]()
+                    try:
+                        return pending[3]()
+                    except Fault as exc:
+                        if exc.code == "RESULT_UNKNOWN" and pending[5] in ("upgrade", "systemRestore"):
+                            # The pre-flash layout and version are no longer evidence of current state.
+                            self.connected = None
+                        raise
                 if op not in ("status", "apps", "history"):
                     self.review = None
                 if op == "apps":

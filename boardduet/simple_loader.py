@@ -181,9 +181,9 @@ def usb_read(board, d, part, n):
 def reboot_wait(board, d, expected, update):
     from boardduet.simple_transport import detect
 
-    update("等待键盘重新连接，正在核对版本…")
-    end = time.monotonic() + 360
-    while time.monotonic() < end:
+    started = time.monotonic()
+    while (elapsed := time.monotonic() - started) < 360:
+        update(f"等待键盘重新连接 · 已等待 {int(elapsed)} 秒。请保持供电，正在核对系统版本。")
         time.sleep(2)
         try:
             now = detect(board)
@@ -224,12 +224,13 @@ def flash(session, d, folder, expected, *, migration=None):
     original = usb_read(b, d, "p1", 4 * MIB)
     if migrate:
         check(d["layout"] == "legacy" and expected["layout"] == "compact")
-        # shell_v2 separates dd statistics; exec-out does not.
+        # exec-out merges stderr and quotes each argument after the command.
+        # Pass the script as one raw argument to sh, without extra shell quotes.
         tail = b"".join(
             stream(
                 b,
                 d,
-                ["sh", "-c", f"'dd if=/dev/mmcblk0 bs=512 skip={d['sectors'] - 33} count=33 2>/dev/null'"],
+                ["sh", "-c", f"dd if=/dev/mmcblk0 bs=512 skip={d['sectors'] - 33} count=33 2>/dev/null"],
                 33 * 512,
             )
         )

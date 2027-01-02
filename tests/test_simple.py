@@ -178,6 +178,24 @@ class SimpleTests(unittest.TestCase):
             self.assertEqual(len(loader.unpack_backup(self.b, p, d, self.home)), 512)
         self.assertEqual((self.home / "rootfs.img").read_bytes(), root)
 
+    def test_faulty_signed_ota_cannot_be_replayed_through_the_workbench(self):
+        from unittest.mock import Mock
+        from boardduet import simple_system as system
+
+        token = "8d5244070d91b7830c362c04510e32198f77cfb96c7eeab23a71df69912d4ce9"
+        device = dict(layout="compact", ota=True)
+        s = Mock()
+        s.call.return_value = dict(phase="verified", token=token, version="0.9.5")
+        for op, params in (("status", {}), ("download", dict(token=token)),
+                           ("installFirmware", dict(token=token, version="0.9.5"))):
+            with self.assertRaises(Fault) as error:
+                system.request(s, op, params, device)
+            self.assertEqual(error.exception.code, "BLOCKED_FIRMWARE")
+        s.call.assert_called_once_with("ota", {"op": "status"})
+        s.prepare.assert_not_called()
+        s.call.return_value = dict(phase="verified", token="a" * 64, version="0.9.5")
+        self.assertEqual(system.request(s, "status", {}, device), s.call.return_value)
+
     def test_renewed_media_must_match_the_reviewed_receipt(self):
         from types import SimpleNamespace
         from boardduet import simple_system as system
@@ -226,6 +244,38 @@ class SimpleTests(unittest.TestCase):
             self.assertTrue(self.req("confirmUsbErase", review=good)["ok"])
             self.assertFalse(self.req("confirmUsbErase", review=good)["ok"])
             apply.assert_called_once()
+
+            expired = prepare()
+            apply.side_effect = Fault("RESULT_UNKNOWN", "timeout")
+            self.assertEqual(self.req("confirmUsbErase", review=expired)["code"], "RESULT_UNKNOWN")
+            self.assertEqual(self.req("check")["code"], "NO_DEVICE")
+            self.info.update(fixture())
+            self.assertEqual(self.req("detect")["result"]["layout"], "compact")
+            self.assertFalse(self.req("confirmUsbErase", review=expired)["ok"])
+            self.assertEqual(apply.call_count, 2)
+
+    def test_reboot_wait_only_confirms_matching_device_layout_and_version(self):
+        d = dict(device="a" * 64, adb="ADB1", layout="legacy", version="")
+        target = dict(layout="compact", version="0.9.5")
+        ready = dict(d, **target)
+        offline = Fault("NO_DEVICE", "offline")
+        progress = []
+        with patch.object(loader, "time") as clock, patch.object(usb, "detect") as detect:
+            clock.monotonic.side_effect = [100, 100, 102, 104, 106]
+            detect.side_effect = [offline, dict(ready, layout="legacy"), dict(ready, version="0.9.4"), ready]
+            result = loader.reboot_wait(self.b, d, target, progress.append)
+            self.assertEqual(result, {"verified": "booted", "version": "0.9.5"})
+            self.assertIn("6 秒", progress[-1])
+            clock.monotonic.side_effect = [100, 100, 460]
+            detect.side_effect = [offline]
+            with self.assertRaises(Fault) as exc:
+                loader.reboot_wait(self.b, d, target, progress.append)
+            self.assertEqual(exc.exception.code, "RESULT_UNKNOWN")
+            clock.monotonic.side_effect = [100, 100]
+            detect.side_effect = [dict(ready, device="b" * 64)]
+            with self.assertRaises(Fault) as exc:
+                loader.reboot_wait(self.b, d, target, progress.append)
+            self.assertEqual(exc.exception.code, "TARGET_CHANGED")
 
     def test_gpt_retains_userdata_extent_not_contents(self):
         data = fixture(True)
@@ -322,7 +372,7 @@ class SimpleTests(unittest.TestCase):
             patch.object(self.b, "run", runner),
             patch.object(self.b, "enumerate", devices),
             patch.object(self.b.loader, "_wait_loader", return_value="usb"),
-            patch.object(loader, "stream", return_value=[last]),
+            patch.object(loader, "stream", return_value=[last]) as read_tail,
             patch.object(loader, "usb_read", side_effect=lambda b, d, k, n: bytes(n)),
             patch.object(loader, "tables", return_value=(first, last)),
             patch.object(loader, "verify_images", return_value=bytes(512)),
@@ -331,6 +381,14 @@ class SimpleTests(unittest.TestCase):
             patch.object(loader, "reboot_wait", return_value=target),
         ):
             loader.flash(session, d, self.home, target, migration=migration)
+            # adb exec-out quotes argv itself. Extra quotes make sh look for
+            # an executable whose name is the whole dd command.
+            read_tail.assert_called_once_with(
+                self.b,
+                d,
+                ["sh", "-c", "dd if=/dev/mmcblk0 bs=512 skip=7634911 count=33 2>/dev/null"],
+                len(last),
+            )
             self.assertEqual(writes, [3162112, 2899968, 81920, 16384, 8192, 3186688, 7634911, 0])
             self.assertEqual(reads[3186688], (self.home / "userdata.img").read_bytes())
             self.assertEqual(reads[3162112][16384:16397], b"boot-recovery")
