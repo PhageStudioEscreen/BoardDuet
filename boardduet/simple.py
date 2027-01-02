@@ -42,6 +42,8 @@ FIELDS = {
     "import": set(),
     "systemBackup": set(),
     "systemRestore": set(),
+    "archivePrevious": set(),
+    "releaseSpace": set(),
     "localFirmware": set(),
     "check": set(),
     "download": {"token"},

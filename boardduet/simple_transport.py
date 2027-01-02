@@ -1,5 +1,9 @@
 """USB only. The browser never provides a serial number, host path or executable."""
 
+import base64
+import binascii
+from contextlib import contextmanager
+import hashlib
 import json
 import re
 import tempfile
@@ -47,15 +51,24 @@ ERRORS = {
     "LAYOUT": "键盘分区布局不匹配，未写入。",
     "BAD_RANGE": "下载内容有变化，请重新检查。",
     "INTERRUPTED": "更新曾中断，请重新检查。",
-    "NO_SPACE": "剩余空间不足，请先清理空间。",
+    "NO_SPACE": "升级空间不足。请先保存上版系统并释放升级空间，再重新检查。",
+    "NO_PREVIOUS": "没有可清理的上版系统副本。",
+    "BAD_BOOT": "启动核验未通过，已保留回退副本。",
+    "BAD_BACKUP": "上次升级的保护备份无法核验，未清理。",
     "BAD_RECOVERY": "恢复环境与固件不匹配，未开始安装。",
     "NOT_READY": "请接通 USB 电源，等待键盘就绪。",
     "CONFLICT": "键盘中已有同编号的不同记录，请先核对。",
 }
 
 
-def exchange(tool, serial, op, device="", params=None):
+@contextmanager
+def _channel(tool, serial, op, device, params):
     source = (ROOT / "boardduet/simple_device.py").read_bytes().replace(b"\r\n", b"\n")
+    if op in ("ota", "archivePrevious") or op.startswith("local."):
+        # Fixed copy of the SDK module for older compact devices. No code or
+        # paths supplied by a project, URL or browser are accepted here.
+        helper = (ROOT / "boardduet/ota_upkeep.py").read_bytes().replace(b"\r\n", b"\n")
+        source = b"_OTA_HELPER=" + repr(helper).encode("ascii") + b"\n" + source
     # No binary archive in the shell string; the recipe and one JSON frame use stdin.
     recipe = f"exec /usr/bin/python3 -IB -c 'import sys;exec(sys.stdin.buffer.read({len(source)}))'"
     with tempfile.TemporaryFile() as src:
@@ -67,10 +80,41 @@ def exchange(tool, serial, op, device="", params=None):
         with adb_files.binary_shell(
             tool, serial, recipe, src, threading.Event(), 660 if op != "info" else 10
         ) as proc:
-            cap = (32 << 20) if op == "export" else (2 << 20)
-            data = proc.stdout.read(cap + 1)
-            require(len(data) <= cap, "BAD_REPLY", "设备返回数据过大。")
-            status = proc.wait()
+            yield proc
+
+
+def previous(tool, serial, device, token):
+    with _channel(tool, serial, "archivePrevious", device, {"token": token}) as proc:
+        # ADB for Windows may expand every LF, including bytes inside zlib.
+        require(proc.stdout.readline(32).rstrip() == b"BD-PRIOR-2", "CHANGED", "回退副本已变化，请重新检查。")
+        wire = hashlib.sha256()
+        total = 0
+        while True:
+            line = proc.stdout.readline(700000)
+            require(line.endswith(b"\n"), "INTERRUPTED", "读取上版系统中断，原副本已保留。")
+            line = line.rstrip(b"\r\n")
+            if line.startswith(b"END "):
+                require(line[4:] == wire.hexdigest().encode("ascii") and not proc.stdout.read(1),
+                        "BAD_BACKUP", ERRORS["BAD_BACKUP"])
+                break
+            try:
+                chunk = base64.b64decode(line, validate=True)
+            except binascii.Error as exc:
+                raise Fault("BAD_BACKUP", ERRORS["BAD_BACKUP"]) from exc
+            require(0 < len(chunk) <= 512 * 1024, "BAD_BACKUP", ERRORS["BAD_BACKUP"])
+            wire.update(chunk)
+            total += len(chunk)
+            require(total <= 1700 << 20, "BAD_BACKUP", ERRORS["BAD_BACKUP"])
+            yield chunk
+        require(total and proc.wait() == 0, "BAD_BACKUP", "未能完整读取上版系统，原副本已保留。")
+
+
+def exchange(tool, serial, op, device="", params=None):
+    with _channel(tool, serial, op, device, params) as proc:
+        cap = (32 << 20) if op == "export" else (2 << 20)
+        data = proc.stdout.read(cap + 1)
+        require(len(data) <= cap, "BAD_REPLY", "设备返回数据过大。")
+        status = proc.wait()
     try:
         reply = json.loads(data)
     except ValueError:

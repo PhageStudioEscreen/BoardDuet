@@ -44,6 +44,51 @@ class Integration(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
 
+    def test_embedded_upkeep_matches_device_policy(self):
+        vendor = Path(system.__file__).with_name("ota_upkeep.py")
+        self.assertEqual(vendor.read_text(), (PGS / "ota/upkeep.py").read_text())
+
+    def test_compact_adapter_preflights_and_can_take_real_source_lock_in_isolation(self):
+        # Emulate the old launcher layout: no built-in upkeep or ambient PYTHONPATH.
+        # Stop at the real source lock; never request a reboot or access eMMC.
+        adapter = Path(device.__file__)
+        code = adapter.read_text().replace("/usr/lib/pgs/tools", str(TOOLS))
+        code = code.replace("/usr/libexec/pgs/", str(PGS) + "/")
+        code = code.replace(str(PGS / "ota/upkeep.py"), str(self.root / "absent"))
+        for folder in ("apps", "system", "cache", "backups", "ota-v1"):
+            (self.root / "userdata/pgs" / folder).mkdir(parents=True)
+        probe = """
+import sys
+from unittest.mock import patch
+from types import SimpleNamespace
+class Client:
+    folder = Path.cwd() / "userdata/pgs/ota-v1"
+    def status(self):
+        return dict(phase="verified")
+    def request(self, params):
+        from catalog import Catalog
+        with Catalog(Path.cwd()).guard(["sources"]):
+            assert (Path.cwd() / "userdata/pgs/cache/.lock").is_file()
+        return params
+sys.modules["updater"] = SimpleNamespace(device=Client)
+info = lambda: dict(id="fixture")
+req = dict(op="ota", id="fixture", params=dict(op="install", token="a"*64, confirm="0.9.7"))
+free = SimpleNamespace(free=420 << 20)
+with patch("shutil.disk_usage", return_value=free), patch("subprocess.run", side_effect=AssertionError):
+    try:
+        main(req)
+    except Refused as exc:
+        assert str(exc) == "NO_SPACE"
+    else:
+        raise AssertionError("unexpected install")
+    assert not (Path.cwd() / "userdata/pgs/cache/.lock").exists()
+    free.free = 2**32
+    assert main(req) == req["params"]
+"""
+        helper = adapter.with_name("ota_upkeep.py").read_bytes()
+        script = f"__name__ = 'isolated'\n_OTA_HELPER={helper!r}\n" + code + "\n" + probe
+        subprocess.run([sys.executable, "-IB", "-"], input=script.encode(), cwd=self.root, check=True, timeout=15)
+
     def test_signed_media_and_bootstrap_record(self):
         # The build fixture uses its own disposable signing identity and ext4 images.
         import types
@@ -152,6 +197,14 @@ class Integration(unittest.TestCase):
                             self.assertEqual(blocked.exception.code, "BLOCKED_FIRMWARE")
                         session.call.assert_called_once_with("local.review", params)
                         session.prepare.assert_not_called()
+                        with patch("shutil.disk_usage", return_value=SimpleNamespace(free=420 << 20)):
+                            with self.assertRaises(Fault) as short:
+                                prepare(session, Path(z.filename))
+                            self.assertEqual(short.exception.code, "NO_SPACE")
+                            session.prepare.assert_not_called()
+                            with self.assertRaisesRegex(tx_error(), "NO_SPACE"):
+                                device.local_update("local.begin", dict(params, nonce="2"*32))
+                            self.assertFalse(list(folder.glob("incoming-*")))
                         with self.assertRaises(device.Refused):
                             device.local_update(
                                 "local.review",
