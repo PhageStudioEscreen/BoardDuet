@@ -227,6 +227,38 @@ class SimpleTests(unittest.TestCase):
             self.assertFalse(self.req("confirmUsbErase", review=good)["ok"])
             apply.assert_called_once()
 
+            expired = prepare()
+            apply.side_effect = Fault("RESULT_UNKNOWN", "timeout")
+            self.assertEqual(self.req("confirmUsbErase", review=expired)["code"], "RESULT_UNKNOWN")
+            self.assertEqual(self.req("check")["code"], "NO_DEVICE")
+            self.info.update(fixture())
+            self.assertEqual(self.req("detect")["result"]["layout"], "compact")
+            self.assertFalse(self.req("confirmUsbErase", review=expired)["ok"])
+            self.assertEqual(apply.call_count, 2)
+
+    def test_reboot_wait_only_confirms_matching_device_layout_and_version(self):
+        d = dict(device="a" * 64, adb="ADB1", layout="legacy", version="")
+        target = dict(layout="compact", version="0.9.5")
+        ready = dict(d, **target)
+        offline = Fault("NO_DEVICE", "offline")
+        progress = []
+        with patch.object(loader, "time") as clock, patch.object(usb, "detect") as detect:
+            clock.monotonic.side_effect = [100, 100, 102, 104, 106]
+            detect.side_effect = [offline, dict(ready, layout="legacy"), dict(ready, version="0.9.4"), ready]
+            result = loader.reboot_wait(self.b, d, target, progress.append)
+            self.assertEqual(result, {"verified": "booted", "version": "0.9.5"})
+            self.assertIn("6 秒", progress[-1])
+            clock.monotonic.side_effect = [100, 100, 460]
+            detect.side_effect = [offline]
+            with self.assertRaises(Fault) as exc:
+                loader.reboot_wait(self.b, d, target, progress.append)
+            self.assertEqual(exc.exception.code, "RESULT_UNKNOWN")
+            clock.monotonic.side_effect = [100, 100]
+            detect.side_effect = [dict(ready, device="b" * 64)]
+            with self.assertRaises(Fault) as exc:
+                loader.reboot_wait(self.b, d, target, progress.append)
+            self.assertEqual(exc.exception.code, "TARGET_CHANGED")
+
     def test_gpt_retains_userdata_extent_not_contents(self):
         data = fixture(True)
         a = bytearray(16384)

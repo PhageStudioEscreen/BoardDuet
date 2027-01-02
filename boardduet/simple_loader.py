@@ -181,9 +181,9 @@ def usb_read(board, d, part, n):
 def reboot_wait(board, d, expected, update):
     from boardduet.simple_transport import detect
 
-    update("等待键盘重新连接，正在核对版本…")
-    end = time.monotonic() + 360
-    while time.monotonic() < end:
+    started = time.monotonic()
+    while (elapsed := time.monotonic() - started) < 360:
+        update(f"等待键盘重新连接 · 已等待 {int(elapsed)} 秒。请保持供电，正在核对系统版本。")
         time.sleep(2)
         try:
             now = detect(board)

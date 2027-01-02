@@ -191,7 +191,18 @@ async function confirmPlan(plan){
   }
   const accepted=await modal("review");
   const action=k==="upgrade"?"confirmUsbErase":"confirm";
-  const r=await request(accepted?action:"cancel",{review:plan.review});
+  let r;
+  try{
+    r=await request(accepted?action:"cancel",{review:plan.review});
+  }catch(e){
+    if(accepted&&["upgrade","systemRestore"].includes(k)&&(e.code==="RESULT_UNKNOWN"||!e.code)){
+      showDevice(null);
+      $("connected").textContent="等待重新检测";
+      $("deviceDesc").textContent="未能确认键盘是否已启动。请保持供电，看到桌面后点击「重新检测」。";
+      throw Object.assign(new Error("未能核对系统版本，请勿重复刷写。若键盘显示错误，请记下屏幕提示。"),{code:"RESULT_UNKNOWN"});
+    }
+    throw e;
+  }
   if(!accepted)return "";
   if(r.verified==="clock"){await detect();return "已核对键盘时间。系统仍会在联网后自动校时。";}
   if(r.phase==="rebooting"||r.verified==="restarting"){
