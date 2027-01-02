@@ -1,6 +1,7 @@
 """O2 local package: send only the fixed signed pair. Never accept a key from an archive."""
 
 import base64
+import json
 import secrets
 import shutil
 import tempfile
@@ -8,6 +9,7 @@ from pathlib import Path
 import zipfile
 
 from boardduet.simple_loader import check
+from boardduet.simple_system import check_firmware
 
 NAMES = {part: f"escreen-191-emmc-{part}.img.gz" for part in ("boot", "rootfs")}
 
@@ -24,6 +26,9 @@ def prepare(session, path):
         data = header(z)
         sizes = {k: z.getinfo(v).file_size for k, v in NAMES.items()}
     request = session.call("local.review", data)
+    # The keyboard has authenticated both signatures over this exact header.
+    release = json.loads(base64.b64decode(data["channel.json"]))["signed"]["release"]
+    check_firmware(rootfs=release["images"]["rootfs"]["raw_sha256"])
     check(request["sizes"] == sizes)
 
     def send():

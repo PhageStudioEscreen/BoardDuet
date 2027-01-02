@@ -60,6 +60,11 @@ class Integration(unittest.TestCase):
             d = {"device": "0" * 64, "layout": "legacy", "version": "0.9.2"}
             with patch.object(system, "TRUST", t.etc / "escreen-ota.pub"):
                 view = system.inspect_file(doc, d)
+                rootfs = view["images"]["rootfs"]["sha256"]
+                with patch.object(system, "BROKEN_ROOTFS", rootfs):
+                    with self.assertRaises(Fault) as blocked:
+                        system.inspect_file(doc, d)
+                    self.assertEqual(blocked.exception.code, "BLOCKED_FIRMWARE")
                 system.extract(doc, self.root, d, view)
                 self.assertEqual(view["version"], "0.9.3")
                 self.assertIs(view["wipe_userdata"], True)
@@ -125,7 +130,8 @@ class Integration(unittest.TestCase):
                         script.bootstrap(fd, job)
                         self.assertEqual(tx.read_journal(fd)["phase"], "provisioned")
                         self.assertEqual(tx.chunk(fd, 32, tx.BCB), bytes(32))
-                from boardduet.simple_offline import header
+                from boardduet.simple_offline import header, prepare
+                from unittest.mock import Mock
                 import updater, handoff
 
                 with zipfile.ZipFile(kit / "escreen-191-emmc-offline.zip") as z:
@@ -138,6 +144,14 @@ class Integration(unittest.TestCase):
                         patch.object(handoff, "recovery_config", return_value={"channel": "stable"}),
                     ):
                         self.assertEqual(device.local_update("local.review", params)["version"], "0.9.3")
+                        session = Mock()
+                        session.call.side_effect = device.local_update
+                        with patch.object(system, "BROKEN_ROOTFS", rootfs):
+                            with self.assertRaises(Fault) as blocked:
+                                prepare(session, Path(z.filename))
+                            self.assertEqual(blocked.exception.code, "BLOCKED_FIRMWARE")
+                        session.call.assert_called_once_with("local.review", params)
+                        session.prepare.assert_not_called()
                         with self.assertRaises(device.Refused):
                             device.local_update(
                                 "local.review",

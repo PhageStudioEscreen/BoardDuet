@@ -32,6 +32,20 @@ LIMITS = {
 }
 TRUST = ROOT / "boardduet/escreen-ota.pub"
 
+# The first signed 0.9.5 rootfs lacks modules.dep. Withdrawing the channel
+# cannot revoke local copies. Do not block repaired builds or device backups
+# by version. For online updates the device exposes only the signed feed ID.
+BROKEN_ROOTFS = "4451b775e87abc1d24f0de60a49be443e4e2ee387bbec464da5ec4e71f0f2a8f"
+BROKEN_FEED = "8d5244070d91b7830c362c04510e32198f77cfb96c7eeab23a71df69912d4ce9"
+
+
+def check_firmware(*, rootfs=None, feed=None):
+    require(
+        rootfs != BROKEN_ROOTFS and feed != BROKEN_FEED,
+        "BLOCKED_FIRMWARE",
+        "这份固件缺少驱动，安装后会导致 USB 和键盘通信中断。已停止安装，请选择新版固件。",
+    )
+
 
 def safe_url(url):
     p = urlsplit(url)
@@ -114,6 +128,7 @@ def verify_manifest(raw, device):
             and row["bytes"] % 512 == 0
             and usb.HEX.fullmatch(row["sha256"])
         )
+    check_firmware(rootfs=obj["images"]["rootfs"]["sha256"])
     return obj
 
 
@@ -215,8 +230,10 @@ def request(session, op, p, d):
         row = session.call("ota", {"op": op})
         if row.get("phase") == "error":
             raise Fault("UPDATE_FAILED", usb.ERRORS.get(row.get("code"), "暂时无法核对固件，请稍后重试。"))
+        check_firmware(feed=row.get("token"))
         return row
     require(usb.HEX.fullmatch(p["token"]), "BAD_INPUT", "请重新检查更新。")
+    check_firmware(feed=p["token"])
     if op == "download":
         return session.call("ota", dict(op="download", token=p["token"]))
     require(op == "installFirmware" and version_tuple(p["version"]), "BAD_INPUT", "请重新核对版本。")

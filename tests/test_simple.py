@@ -178,6 +178,24 @@ class SimpleTests(unittest.TestCase):
             self.assertEqual(len(loader.unpack_backup(self.b, p, d, self.home)), 512)
         self.assertEqual((self.home / "rootfs.img").read_bytes(), root)
 
+    def test_faulty_signed_ota_cannot_be_replayed_through_the_workbench(self):
+        from unittest.mock import Mock
+        from boardduet import simple_system as system
+
+        token = "8d5244070d91b7830c362c04510e32198f77cfb96c7eeab23a71df69912d4ce9"
+        device = dict(layout="compact", ota=True)
+        s = Mock()
+        s.call.return_value = dict(phase="verified", token=token, version="0.9.5")
+        for op, params in (("status", {}), ("download", dict(token=token)),
+                           ("installFirmware", dict(token=token, version="0.9.5"))):
+            with self.assertRaises(Fault) as error:
+                system.request(s, op, params, device)
+            self.assertEqual(error.exception.code, "BLOCKED_FIRMWARE")
+        s.call.assert_called_once_with("ota", {"op": "status"})
+        s.prepare.assert_not_called()
+        s.call.return_value = dict(phase="verified", token="a" * 64, version="0.9.5")
+        self.assertEqual(system.request(s, "status", {}, device), s.call.return_value)
+
     def test_renewed_media_must_match_the_reviewed_receipt(self):
         from types import SimpleNamespace
         from boardduet import simple_system as system

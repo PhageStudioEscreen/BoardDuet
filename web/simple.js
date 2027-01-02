@@ -103,6 +103,7 @@ async function readUpdate(){
     // A previous OTA failure must not turn a successful USB connection or
     // clock adjustment into an error. Keep it on the firmware card.
     if(e.code==="UPDATE_FAILED")return {phase:"error",message:e.message};
+    if(e.code==="BLOCKED_FIRMWARE")return {phase:"blocked",message:e.message};
     throw e;
   }
 }
@@ -120,6 +121,7 @@ function renderUpdate(r){
   let title="检查官方系统版本",note="只检查版本，不会自动安装。",action="检查更新";
   $("meter").hidden=true;
   if(phase==="error"){title="上次更新检查未完成";note=r.message;action="重新检查";}
+  if(phase==="blocked"){title="此固件有已知问题，已停止安装";note=r.message;action="重新检查";}
   if(phase==="current"){title="已是最新版本";note="当前系统已与官方更新目录核对。";}
   if(phase==="withdrawn"){title="当前没有可用更新";note="请稍后重新检查。";}
   if(phase==="available"||phase==="verified"){
